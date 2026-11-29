@@ -5820,3 +5820,68 @@ FS_TEST(uiapp_tool_rows_are_memoised) {
   H d = comp::tool_block_cached(tb, nullptr, nullptr, "g2");
   EXPECT_TRUE(d.get() != c.get());
 }
+
+// ---- frameless window / custom title bar ----
+// The bar exists only when the adapter reports an applied frameless window; the
+// buttons drive WindowAction and the maximize glyph follows the live state.
+FS_TEST(uiapp_frameless_window_titlebar_and_buttons) {
+  NullDom dom;
+  WindowCaps caps;
+  caps.frameless_supported = true;
+  caps.frameless_default = true;
+  caps.frameless = true;
+  dom.set_window_caps_for_test(caps);
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  EXPECT_TRUE(dump_has(dom, "titlebar"));
+  EXPECT_TRUE(dump_has(dom, "关闭窗口"));
+  EXPECT_TRUE(dump_has(dom, "最大化"));
+
+  int close_hid = click_hid_in(app.tree_for_test(), "titlebar-btn", "\u2715");
+  ASSERT_TRUE(close_hid != 0);
+  bus().fire(close_hid, "");
+  ASSERT_TRUE(!dom.window_actions_for_test().empty());
+  EXPECT_TRUE(dom.window_actions_for_test().back() == WindowAction::kClose);
+
+  int max_hid = click_hid_in(app.tree_for_test(), "titlebar-btn", "\u25a1");
+  ASSERT_TRUE(max_hid != 0);
+  bus().fire(max_hid, "");
+  EXPECT_TRUE(dom.window_caps().is_maximized);
+  // The glyph flips to restore after the action's render.
+  EXPECT_TRUE(dump_has(dom, "\u2750"));
+}
+
+FS_TEST(uiapp_no_titlebar_without_frameless_caps) {
+  NullDom dom;  // default caps: unsupported (browser / macOS / null)
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  EXPECT_FALSE(dump_has(dom, "titlebar"));
+  EXPECT_FALSE(dump_has(dom, "关闭窗口"));
+}
+
+// The settings row is offered only where the adapter can actually do it.
+FS_TEST(uiapp_remove_titlebar_setting_is_platform_gated) {
+  {
+    NullDom dom;
+    WindowCaps caps;
+    caps.frameless_supported = true;
+    caps.frameless_default = true;
+    caps.frameless = true;
+    dom.set_window_caps_for_test(caps);
+    AppState st = AppState::make();
+    UiApp app(dom, st, nullptr);
+    app.mount();
+    app.open_modal_page("settings");
+    EXPECT_TRUE(dump_has(dom, "\u79fb\u9664\u6807\u9898\u680f"));  // 移除标题栏
+  }
+  {
+    NullDom dom;  // unsupported platform
+    AppState st = AppState::make();
+    UiApp app(dom, st, nullptr);
+    app.mount();
+    app.open_modal_page("settings");
+    EXPECT_FALSE(dump_has(dom, "\u79fb\u9664\u6807\u9898\u680f"));
+  }
+}

@@ -127,6 +127,37 @@ stub 会把 `wasmExports[name]`（实例化前是 undefined）写回 `Module[nam
 `__fsServerMoved` 负责（先比较当前 URL，相同直接返回；不同则先探测新端口再
 `location.replace`）。
 
+## 1.2 无边框窗口（移除标题栏）
+
+`设置-通用-常规-窗口` 里的 **移除标题栏**（`ui.removeTitlebar`）只在 **Webview 变体、
+Windows / Linux** 上出现；浏览器（Web 变体）和 macOS 不显示这一项（macOS 的窗口装饰
+不归应用管，按用户要求先不做）。支持平台的默认值是**开启**，只有用户写过 false 才关。
+
+- **应用时机**：宿主在 `webview_create` 之后、第一次 `set_html` 之前读设置并去掉系统
+  装饰（GTK：`gtk_window_set_decorated(FALSE)`；Win32：去掉 `WS_CAPTION`，换成
+  `WS_POPUP | WS_THICKFRAME`）。UI 的第一次 render 通过 `IDom::window_caps()` 知道
+  该不该画自己的标题栏；设置页切换时 `IDom::set_frameless()` 立即生效，下一次 render
+  增删标题栏。
+- **标题栏几何**：`.titlebar` 在 `.shell` 顶部（顶栏/左栏模式都在最上面），高 36px
+  （`kTitleBarHeight`），右侧三个 36px 按钮（`kTitleBarButtonsWidth = 108`）。这些数字
+  C++ 与 CSS 必须一致，宿主的拖动命中区按它们划分；按钮走
+  `IDom::window_action(kMinimize / kToggleMaximize / kClose)`，双击拖动区切最大化。
+- **拖动（Windows）**：WebView2 的内容在**子窗口**里，子窗口的 `WM_NCHITTEST` 返回
+  `HTCLIENT`，顶层窗口收不到标题栏区域的 hit test（WebView2Feedback #446）。所以由页面
+  自己命中拖动区：`mousedown` → `IDom::begin_window_move()` → 宿主
+  `ReleaseCapture(); SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)`，移动与 caption
+  双击最大化交给系统。
+- **拖动（GTK / X11 + Wayland）**：宿主在 WebKit 控件上装 capture 阶段的
+  `GtkGestureDrag`；拖动开始时若起点在顶部 36px 且不在右侧 108px 内，调
+  `gdk_toplevel_begin_move()`（带手势事件的时间戳）。X11 下 GDK 走
+  `_NET_WM_MOVERESIZE`，Wayland 下是 `xdg_toplevel.move` 这个 compositor hint。单击/双击
+  不会被手势吃掉，双击由页面 `dblclick` 切最大化。
+- **模态页不被标题栏盖住**：设置/套餐是整窗 `modal-layer`。无边框时
+  `.window[data-frameless="1"] > .modal-layer { top: var(--titlebar-h); }`，否则打开的
+  设置页会盖住标题栏，窗口按钮随之消失（用户明确指出的问题）。
+- **限制**：无边框后 X11 没有 WM 的缩放边框，边缘缩放交给 tiling WM / 合成器；浮动 WM
+  下可能只能靠最大化/还原。macOS 不提供该设置。
+
 ## 2. 静态资源内嵌
 
 三个变体都内嵌 `web/`（xmake 的 `pack_web_assets` 在 `fs_ui` 的 `before_build`

@@ -58,6 +58,17 @@
 namespace fs {
 namespace ui {
 
+// Frameless-window support, implemented near the bottom of this file (after the
+// glue) and used by WebViewDom itself. Declared at namespace scope because the
+// host (ui_main_webview.cpp) has to apply the decoration BEFORE the DOM exists,
+// so it cannot go through IDom.
+bool webview_frameless_supported();
+bool webview_frameless_default();
+void webview_apply_frameless(webview_t w, bool on);
+bool webview_window_is_maximized(webview_t w);
+void webview_window_action(webview_t w, WindowAction a);
+void webview_begin_window_move(webview_t w);
+
 namespace {
 
 #ifdef _WIN32
@@ -297,7 +308,7 @@ const char* kGlueJs = R"JS(
 
   var NAMES = ['click', 'input', 'change', 'keydown', 'keyenter', 'submit',
                'dblclick', 'contextmenu', 'scroll', 'mouseenter', 'mouseleave',
-               'blur', 'auxclick'];
+               'blur', 'auxclick', 'mousedown'];
 
   function eventValue(kind, el, evt) {
     var name = NAMES[kind] || 'click';
@@ -1038,6 +1049,171 @@ const char* kPostJs = R"JS(
 })();
 )JS";
 
+// ---------------------------------------------------------------------------
+// Frameless window / custom title bar.
+//
+// The app draws its own title bar (web UI) when `ui.removeTitlebar` is on. This
+// block removes the system decoration and provides the two things a frameless
+// window still needs:
+//
+//   * dragging  - Windows: WM_NCHITTEST returning HTCAPTION for the title strip,
+//                 so the OS moves the window and double-click maximizes it.
+//                 GTK (X11 and Wayland): a drag gesture over the title strip
+//                 calls gdk_toplevel_begin_move(); X11 gets _NET_WM_MOVERESIZE,
+//                 Wayland the xdg_toplevel.move hint the compositor wants.
+//   * buttons   - the web UI's buttons call window_action() (minimize /
+//                 maximize-restore / close) below.
+//
+// The strip geometry is kTitleBarHeight / kTitleBarButtonsWidth from ui_dom.hpp;
+// web/style.css keeps `.titlebar` in sync. The rightmost buttons are EXCLUDED
+// from the drag hit test so their clicks reach the page.
+// ---------------------------------------------------------------------------
+bool g_frameless_active = false;  // one native window per process
+
+#if defined(_WIN32)
+
+void apply_frameless(webview_t w, bool on) {
+  HWND hwnd = static_cast<HWND>(webview_get_window(w));
+  if (!hwnd) return;
+  const bool was_maximized = ::IsZoomed(hwnd) != 0;
+  if (was_maximized) ::ShowWindow(hwnd, SW_RESTORE);
+  LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+  if (on) {
+    style &= ~(WS_CAPTION | WS_SYSMENU);
+    style |= WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+  } else {
+    style &= ~WS_POPUP;
+    style |= WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX |
+             WS_MAXIMIZEBOX;
+  }
+  ::SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+  ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
+  if (was_maximized) ::ShowWindow(hwnd, SW_MAXIMIZE);
+}
+
+bool is_maximized(webview_t w) {
+  HWND hwnd = static_cast<HWND>(webview_get_window(w));
+  return hwnd && ::IsZoomed(hwnd) != 0;
+}
+
+void do_window_action(webview_t w, WindowAction a) {
+  if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+    std::fprintf(stderr, "[webview] window_action=%d\n", static_cast<int>(a));
+  }
+  HWND hwnd = static_cast<HWND>(webview_get_window(w));
+  if (!hwnd) return;
+  switch (a) {
+    case WindowAction::kMinimize: ::ShowWindow(hwnd, SW_MINIMIZE); break;
+    case WindowAction::kToggleMaximize:
+      ::ShowWindow(hwnd, ::IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+      break;
+    case WindowAction::kClose: ::PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
+  }
+}
+
+// WebView2 renders into a CHILD window that returns HTCLIENT from WM_NCHITTEST,
+// so a top-level WM_NCHITTEST never sees the title strip (WebView2Feedback
+// #446). The page therefore hit-tests its own drag area and reports the press;
+// turning that into a caption move lets the OS do the dragging, and a second
+// press within the double-click time behaves like a caption double-click.
+void begin_move(webview_t w) {
+  HWND hwnd = static_cast<HWND>(webview_get_window(w));
+  if (!hwnd) return;
+  ::ReleaseCapture();
+  ::SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+}
+
+#elif defined(__APPLE__)
+
+// macOS keeps its own title bar (the request explicitly excludes it).
+void apply_frameless(webview_t, bool) {}
+bool is_maximized(webview_t) { return false; }
+void do_window_action(webview_t, WindowAction) {}
+void begin_move(webview_t) {}
+
+#else  // GTK 4: X11 and Wayland
+
+GtkGesture* g_title_drag = nullptr;
+
+// Drag on the custom title strip. The threshold makes this fire only on a real
+// drag, so a click/double-click in the strip still reaches the web page (which
+// toggles maximize on dblclick). gdk_toplevel_begin_move is the platform hint:
+// _NET_WM_MOVERESIZE on X11, xdg_toplevel.move on Wayland.
+void on_title_drag_begin(GtkGestureDrag* g, double sx, double sy, gpointer) {
+  if (!g_frameless_active) return;
+  if (sy < 0 || sy > kTitleBarHeight) return;
+  GtkWidget* widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
+  if (!widget) return;
+  if (sx > gtk_widget_get_width(widget) - kTitleBarButtonsWidth) return;
+  GtkNative* native = gtk_widget_get_native(widget);
+  if (!native) return;
+  GdkSurface* surface = gtk_native_get_surface(native);
+  if (!surface || !GDK_IS_TOPLEVEL(surface)) return;
+  GdkDevice* device = gtk_gesture_get_device(GTK_GESTURE(g));
+  if (!device) return;
+  // Use the gesture's event time when there is one: X11's _NET_WM_MOVERESIZE
+  // wants a real timestamp, and 0 (GDK_CURRENT_TIME) is rejected by some WMs.
+  guint32 ts = GDK_CURRENT_TIME;
+  GdkEvent* ev = gtk_gesture_get_last_event(
+      GTK_GESTURE(g),
+      gtk_gesture_single_get_current_sequence(GTK_GESTURE_SINGLE(g)));
+  if (ev) ts = gdk_event_get_time(ev);
+  gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), device, 1, sx, sy, ts);
+  gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+}
+
+void install_frameless_hit_test(webview_t w) {
+  if (g_title_drag) return;
+  GtkWidget* view = static_cast<GtkWidget*>(
+      webview_get_native_handle(w, WEBVIEW_NATIVE_HANDLE_KIND_UI_WIDGET));
+  if (!view) return;
+  GtkGesture* g = gtk_gesture_drag_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 1);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(g),
+                                             GTK_PHASE_CAPTURE);
+  g_signal_connect(g, "drag-begin", G_CALLBACK(on_title_drag_begin), nullptr);
+  gtk_widget_add_controller(view, GTK_EVENT_CONTROLLER(g));
+  g_title_drag = g;
+}
+
+void apply_frameless(webview_t w, bool on) {
+  GtkWindow* win = static_cast<GtkWindow*>(webview_get_window(w));
+  if (!win) return;
+  gtk_window_set_decorated(win, on ? FALSE : TRUE);
+  // Install the drag gesture even when the system bar is on: the setting can be
+  // toggled live and the callback checks g_frameless_active.
+  install_frameless_hit_test(w);
+}
+
+bool is_maximized(webview_t w) {
+  GtkWindow* win = static_cast<GtkWindow*>(webview_get_window(w));
+  return win && gtk_window_is_maximized(win);
+}
+
+void do_window_action(webview_t w, WindowAction a) {
+  if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+    std::fprintf(stderr, "[webview] window_action=%d\n", static_cast<int>(a));
+  }
+  GtkWindow* win = static_cast<GtkWindow*>(webview_get_window(w));
+  if (!win) return;
+  switch (a) {
+    case WindowAction::kMinimize: gtk_window_minimize(win); break;
+    case WindowAction::kToggleMaximize:
+      if (gtk_window_is_maximized(win)) gtk_window_unmaximize(win);
+      else gtk_window_maximize(win);
+      break;
+    case WindowAction::kClose: gtk_window_close(win); break;
+  }
+}
+
+// The GTK path moves from the drag gesture (it has the real event sequence and
+// timestamp Wayland needs); a page-side press must not start a second move.
+void begin_move(webview_t) {}
+
+#endif  // platform
+
 class WebViewDom : public IDom {
  public:
   WebViewDom(webview_t w) : w_(w) {
@@ -1057,6 +1233,23 @@ class WebViewDom : public IDom {
 
   ~WebViewDom() override {
     if (g_dom == this) g_dom = nullptr;
+  }
+
+  // ---- native window chrome ----------------------------------------------
+  WindowCaps window_caps() const override {
+    WindowCaps c;
+    c.frameless_supported = webview_frameless_supported();
+    c.frameless_default = webview_frameless_default();
+    c.frameless = g_frameless_active;
+    c.is_maximized = is_maximized(w_);
+    return c;
+  }
+  void window_action(WindowAction a) override { do_window_action(w_, a); }
+  void begin_window_move() override { begin_move(w_); }
+  bool set_frameless(bool on) override {
+    if (!webview_frameless_supported()) return false;
+    webview_apply_frameless(w_, on);
+    return true;
   }
 
   // ---- structure ---------------------------------------------------------
@@ -1929,6 +2122,32 @@ void webview_debug_probe(webview_t w, void* /*dom*/) {
       "fs_ui_fire(-6,'after click active='+(a?a.textContent:'?'));}"
       "})()");
 }
+
+// ---- frameless window (public wrappers) -----------------------------------
+// Declared at fs::ui scope at the top of the file; the host calls them before
+// WebViewDom exists, so they cannot live on the adapter.
+bool webview_frameless_supported() {
+#if defined(__APPLE__)
+  return false;  // macOS keeps its native title bar (explicitly out of scope)
+#else
+  return true;   // Win32 + GTK4 (X11 and Wayland)
+#endif
+}
+
+bool webview_frameless_default() { return webview_frameless_supported(); }
+
+void webview_apply_frameless(webview_t w, bool on) {
+  g_frameless_active = on;
+  apply_frameless(w, on);
+}
+
+bool webview_window_is_maximized(webview_t w) { return is_maximized(w); }
+
+void webview_window_action(webview_t w, WindowAction a) {
+  do_window_action(w, a);
+}
+
+void webview_begin_window_move(webview_t w) { begin_move(w); }
 
 }  // namespace ui
 }  // namespace fs

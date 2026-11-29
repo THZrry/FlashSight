@@ -900,6 +900,17 @@ void UiApp::call_async(const std::string& method, const Json& args,
 
 void UiApp::pump() {
   if (backend_) backend_->poll();
+  // Native frameless windows: a WM-driven maximize (Windows caption double-click
+  // or a compositor action) never tells the app. One cheap platform query per tick, and
+  // a render only when the state really changed, keeps the maximize/restore
+  // glyph honest.
+  {
+    const WindowCaps wc = dom_.window_caps();
+    if (wc.frameless && wc.is_maximized != last_window_maximized_) {
+      last_window_maximized_ = wc.is_maximized;
+      render();
+    }
+  }
   // Flush a delta that the paint floor held back. Deltas normally paint from the
   // SSE frame itself (see apply_session_event) - this is only the tail of a
   // burst, and it is the last paint of a streaming turn.
@@ -6512,6 +6523,12 @@ const char* page_anim_for(const std::string& page) {
 VNodePtr UiApp::build_shell() {
   H win = el("div", "window");
   win.key("drop-zone");  // drag & drop a folder anywhere on the window
+  const WindowCaps wcaps = dom_.window_caps();
+  // CSS needs to know that the custom title bar is present: the settings/new
+  // modal layer must not cover it, or the min/max/close buttons disappear while
+  // a modal page is open.
+  win.attr("data-frameless", wcaps.frameless ? "1" : "0");
+  last_window_maximized_ = wcaps.is_maximized;
 
   // 设置/新建是"整窗"级别的页面：盖在标签栏之上，而不是缩在标签栏下面。
   // 它们作为最后一层（在 overlays 之上）叠进来，底下的 shell 保持原样：
@@ -6547,6 +6564,13 @@ VNodePtr UiApp::build_shell() {
 // The normal window content (tab strip / nav rail + page slot). Split out of
 // build_shell so a modal page can sit ON TOP of it instead of replacing it.
 void UiApp::build_shell_into(H& win) {
+  // Frameless windows draw their own title bar. It is INSIDE the shell (which
+  // is always a column), so it sits above both the tab strip and the left
+  // navigation rail; .modal-layer gets top: var(--titlebar-h) when
+  // data-frameless=1 so a modal page cannot hide the window buttons.
+  const WindowCaps wcaps = dom_.window_caps();
+  if (wcaps.frameless) win.add(build_title_bar(wcaps));
+
   // ---- top tab strip ----
   // 标签位置=左侧时，标签条不再是一排可关闭的工作标签，而是"项目导航栏"：
   // 按项目列出全部会话（见 build_nav_rail）。两者是两种不同的导航模式，不能
@@ -6644,6 +6668,60 @@ void UiApp::build_shell_into(H& win) {
   // becoming a tab of its own: it is opened, used, and closed, and having it in
   // the strip (and in the visit stack) made closing tabs fall back into settings.
   win.add(build_page_slot());
+}
+
+// The app's own title bar for frameless windows (Windows / GTK). Dragging is
+// handled by the HOST (a caption move started from the drag area's mousedown on
+// Windows; a GTK drag gesture over the top kTitleBarHeight pixels elsewhere), so
+// this bar only has to put the buttons exactly where the hit test expects them:
+// the rightmost kTitleBarButtonsWidth pixels, outside the drag area. The
+// double-click handler below is the GTK path; on Windows the caption move owns
+// the double-click.
+VNodePtr UiApp::build_title_bar(const WindowCaps& caps) {
+  H bar = el("div", "titlebar");
+  bar.key("titlebar");
+
+  H drag = el("div", "titlebar-drag");
+  drag.on(EventKind::kDblClick, [this](const std::string&) {
+    dom_.window_action(WindowAction::kToggleMaximize);
+    render();
+  });
+  // Windows: the host turns this press into a caption move (WebView2's child
+  // window hides the top-level WM_NCHITTEST). GTK ignores it: its drag gesture
+  // needs the real event sequence/timestamp and starts the move itself.
+  drag.on(EventKind::kMouseDown, [this](const std::string&) {
+    dom_.begin_window_move();
+  });
+  drag.add(el("span", "titlebar-name").text("FlashSight"));
+  bar.add(drag);
+
+  H minb = comp::icon_button("\u2212", tr("最小化"), [this](const std::string&) {
+    dom_.window_action(WindowAction::kMinimize);
+  });
+  minb.cls("titlebar-btn");
+  minb.key("win-min");
+  bar.add(minb);
+
+  // One glyph that toggles: □ maximize, ❐ restore. The state is re-read every
+  // render (window_caps), and pump() repaints when the OS changes it.
+  H maxb = comp::icon_button(caps.is_maximized ? "\u2750" : "\u25a1",
+                             caps.is_maximized ? tr("还原") : tr("最大化"),
+                             [this](const std::string&) {
+    dom_.window_action(WindowAction::kToggleMaximize);
+    render();
+  });
+  maxb.cls("titlebar-btn");
+  maxb.key("win-max");
+  bar.add(maxb);
+
+  H closeb = comp::icon_button("\u2715", tr("关闭窗口"),
+                               [this](const std::string&) {
+    dom_.window_action(WindowAction::kClose);
+  });
+  closeb.cls("titlebar-btn close");
+  closeb.key("win-close");
+  bar.add(closeb);
+  return bar.get();
 }
 
 // The page area is its own slot: a leaving page is positioned absolutely INSIDE
@@ -13399,6 +13477,26 @@ VNodePtr UiApp::build_settings() {
     // always there, so a cap only hid tabs the user had open.
     // 过拟合检测 was removed too: it was never wired into a real behavior and its
     // hint fought auto-continue. The setting key is ignored by the backend.
+
+    // Window chrome. Only the native window adapters can drop the system title
+    // bar; in the browser and on macOS the row is not shown, and the default is
+    // the platform's (off where unsupported). The toggle applies LIVE: the
+    // adapter re-decorates the window and the next render adds/removes the bar.
+    const WindowCaps wc = dom_.window_caps();
+    if (wc.frameless_supported) {
+      body.add(comp::section_title(tr("窗口")));
+      body.add(comp::field(tr("移除标题栏"), comp::toggle(
+          sv_bool(st_.settings_values, "ui.removeTitlebar", wc.frameless_default),
+          "",
+          [this](const std::string&) {
+        const WindowCaps c = dom_.window_caps();
+        const bool cur = sv_bool(st_.settings_values, "ui.removeTitlebar",
+                                 c.frameless_default);
+        const bool next = !cur;
+        if (!dom_.set_frameless(next)) return;  // platform refused: keep the value
+        set_setting("ui.removeTitlebar", next);
+      }), tr("用应用内标题栏代替系统标题栏；窗口按钮在右上角。立即生效。")));
+    }
 
     body.add(comp::section_title(tr("数据保留")));
     H days_row = el("div", "stepper");

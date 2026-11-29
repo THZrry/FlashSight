@@ -69,6 +69,16 @@ webview` 只重编 `ui_server.cpp`（资源头变了）+ 两个后端 + `main.cp
 "webview 资源没嵌入"的直接原因）。目录**跨变体固定**，否则 include 路径变化
 同样会让整个 `fs_ui` 重编。
 
+### 2.1.1 不要在构建进行中改头文件
+
+xmake 按 mtime 判断是否重编。构建已经在编译某个 `.cpp` 时改写它 include 的头
+（尤其是**加虚函数、改结构体/枚举**），那个 `.o` 可能是用旧头编译的，而它的
+mtime 又比头文件新，后续构建会认为它是最新的、不再重编。`fs_ui` 与
+`fs_ui_host_webview` 用不同头版本链接时，vtable/结构体布局错位，表现为
+`std::bad_alloc`、虚调用落到别的函数或随机崩溃（本机见过一次 `set_appearance`
+申请 5.6TB，见 notes <159>）。改头文件前先等构建结束；怀疑错位时清掉
+`build/.objs/<target>` 和对应 `.a` 后重编。
+
 ## 2.2 CI 与发布包
 
 `.github/workflows/build.yml` 按 tag（`v*`）与 `release: published` 触发，

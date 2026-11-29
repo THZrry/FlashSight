@@ -1458,6 +1458,9 @@ class UiApp {
   int64_t last_wake_refresh_ms_ = 0;
   // Last repaint of the live "generating for 12s" counter (once a second).
   int64_t last_stream_tick_ms_ = 0;
+  // Last seen window maximized state, so a WM-driven maximize (Windows
+  // HTCAPTION double-click) repaints the maximize/restore glyph.
+  bool last_window_maximized_ = false;
   // Stream text arrived since the last paint, and when that paint happened. See
   // pump(): deltas are coalesced instead of rendering once per token.
   bool stream_dirty_ = false;
@@ -1643,6 +1646,9 @@ class UiApp {
   // the normal window content (tab strip / nav rail + page slot), split out so
   // a modal page can be layered ON TOP of it without replacing it
   void build_shell_into(H& win);
+  // The app's own title bar, drawn only when the window is frameless. Carries
+  // the drag area (double-click maximizes) and the min/max/close buttons.
+  VNodePtr build_title_bar(const WindowCaps& caps);
   // the content area both navigation modes share (also the frame the leaving
   // page is pinned to during a two-view transition)
   VNodePtr build_page_slot();

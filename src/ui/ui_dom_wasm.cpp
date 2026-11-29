@@ -145,7 +145,7 @@ EM_JS(void, fs_dom_bind, (int node_id, int kind, int hid), {
   if (store[kind]) el.removeEventListener(store[kind][0], store[kind][1], false);
   var names = ['click', 'input', 'change', 'keydown', 'keyenter', 'submit',
                'dblclick', 'contextmenu', 'scroll', 'mouseenter', 'mouseleave',
-               'blur', 'auxclick'];
+               'blur', 'auxclick', 'mousedown'];
   var name = names[kind] || 'click';
   var evName = (name === 'keyenter') ? 'keydown' : name;
   // IME: compositionstart/end are the reliable signal. The final `input` event

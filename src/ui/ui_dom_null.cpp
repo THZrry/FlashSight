@@ -23,6 +23,7 @@ const char* event_kind_name(EventKind k) {
     case EventKind::kMouseLeave: return "mouseleave";
     case EventKind::kBlur: return "blur";
     case EventKind::kAuxClick: return "auxclick";
+    case EventKind::kMouseDown: return "mousedown";
   }  return "?";
 }
 
@@ -89,6 +90,25 @@ NullDom::NullDom() : impl_(new Impl()) {
 }
 
 NullDom::~NullDom() {}
+
+void NullDom::window_action(WindowAction a) {
+  const char* name = a == WindowAction::kMinimize
+                         ? "minimize"
+                         : (a == WindowAction::kToggleMaximize ? "toggleMaximize"
+                                                               : "close");
+  if (a == WindowAction::kToggleMaximize) {
+    window_caps_.is_maximized = !window_caps_.is_maximized;
+  }
+  window_actions_.push_back(a);
+  calls_.push_back(Call{"window_action", 0, name});
+}
+
+bool NullDom::set_frameless(bool on) {
+  if (!window_caps_.frameless_supported) return false;
+  window_caps_.frameless = on;
+  calls_.push_back(Call{"set_frameless", 0, on ? "1" : "0"});
+  return true;
+}
 
 Node NullDom::create_element(const std::string& tag) {
   Node n{next_id_++};

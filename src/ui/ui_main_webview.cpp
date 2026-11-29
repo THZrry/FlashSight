@@ -56,6 +56,12 @@ namespace ui {
 IDom* make_webview_dom(webview_t w);              // ui_dom_webview.cpp
 void webview_install_glue(webview_t w);           // ui_dom_webview.cpp
 void webview_debug_probe(webview_t w, void* dom); // ui_dom_webview.cpp
+// Frameless-window support (ui_dom_webview.cpp). Applied before the page loads:
+// the app's first render decides whether it draws a custom title bar from these
+// capabilities, so the decoration must be set first.
+bool webview_frameless_supported();
+bool webview_frameless_default();
+void webview_apply_frameless(webview_t w, bool on);
 
 namespace {
 
@@ -182,6 +188,27 @@ int run_webview_ui(FsApi* api) {
     return 1;
   }
   webview_set_title(w, "FlashSight");
+
+  // ui.removeTitlebar: the app's own title bar instead of the system one.
+  // Read BEFORE the first page load, because the UI decides on its first render
+  // (from the adapter capabilities) whether to draw the bar.
+  bool frameless = false;
+  if (webview_frameless_supported()) {
+    frameless = webview_frameless_default();
+    if (api) {
+      FsResult r = api->settings_get("ui.removeTitlebar", "");
+      if (r.ok() && r.data.is_object()) {
+        const Json& v = r.data.contains("value") ? r.data["value"] : r.data;
+        if (v.is_boolean()) frameless = v.get<bool>();
+      }
+    }
+  }
+  webview_apply_frameless(w, frameless);
+  if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+    std::fprintf(stderr, "[webview] frameless=%d supported=%d\n",
+                 frameless ? 1 : 0, webview_frameless_supported() ? 1 : 0);
+  }
+
   webview_set_size(w, 1280, 820, WEBVIEW_HINT_NONE);
   apply_window_icon(w);
 
@@ -287,8 +314,25 @@ int run_webview_ui(FsApi* api) {
               std::fprintf(stderr, "[webview] mounting (page ready)\n");
               std::fflush(stderr);
             }
-            c->app->mount();
+            // A throwing renderer must not unwind through the GTK idle
+            // callback (GLib is C): catch it here and say so, instead of the
+            // whole process vanishing with webview_run()'s -1.
+            try {
+              c->app->mount();
+            } catch (const std::exception& e) {
+              std::fprintf(stderr, "[webview] mount threw: %s\n", e.what());
+              std::fflush(stderr);
+              throw;
+            } catch (...) {
+              std::fprintf(stderr, "[webview] mount threw (unknown)\n");
+              std::fflush(stderr);
+              throw;
+            }
             c->mounted->store(true);
+            if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+              std::fprintf(stderr, "[webview] mount returned\n");
+              std::fflush(stderr);
+            }
             if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
               // A deliberately simple probe first: if even this produces no
               // output, the eval path/bindings are missing rather than the big

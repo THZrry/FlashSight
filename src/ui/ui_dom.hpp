@@ -47,6 +47,9 @@ enum class EventKind {
   kBlur = 11,
   // Middle click (auxclick with button 1). Browser-like tab closing.
   kAuxClick = 12,
+  // Button press. The frameless title bar uses it to start a window move; it is
+  // NOT a click (a click fires on release and is useless for dragging).
+  kMouseDown = 13,
 };
 
 const char* event_kind_name(EventKind k);
@@ -68,6 +71,36 @@ struct KeyInput {
   bool meta = false;
   bool paste = false;
 };
+
+// ---- native window chrome ------------------------------------------------
+// The WebView adapter can drop the system title bar on Windows and on GTK
+// (X11 + Wayland) and let the app draw its own. macOS keeps the system one:
+// the CUOC (client-side) chrome there is not ours to replace.
+enum class WindowAction {
+  kMinimize = 0,
+  kToggleMaximize = 1,
+  kClose = 2,
+};
+
+struct WindowCaps {
+  // Platform CAN run without a system title bar.
+  bool frameless_supported = false;
+  // Default when the user never wrote `ui.removeTitlebar`.
+  bool frameless_default = false;
+  // Currently applied: no system title bar, the app draws its own.
+  bool frameless = false;
+  // Live state (for the maximize/restore glyph).
+  bool is_maximized = false;
+};
+
+// The custom title bar metrics, in CSS/logical pixels. The host's drag hit test
+// (Windows WM_NCHITTEST / GTK gesture) uses these numbers; web/style.css keeps
+// `.titlebar` at the same height and the three window buttons at the same
+// width. Changing one without the other makes a button draggable or a drag
+// region clickable.
+constexpr int kTitleBarHeight = 36;
+constexpr int kTitleBarButtonsWidth = 108;  // 3 * 36
+
 
 // Full DOM surface the framework needs. Handlers are passed as integer ids
 // into the framework's own registry (see EventBus in ui_vdom.hpp) so the
@@ -333,6 +366,21 @@ class IDom {
   // Port the page itself was loaded from ("" = default port).
   virtual std::string location_port() const { return std::string(); }
 
+  // --- native window chrome (frameless / custom title bar) ---
+  // Only a native-window adapter implements these; browser/null adapters keep
+  // the defaults (no title bar, no window buttons).
+  virtual WindowCaps window_caps() const { return WindowCaps(); }
+  virtual void window_action(WindowAction) {}
+  // Start a window drag from the app's own title bar. Windows has no way to
+  // hit-test a WebView2 child from the top-level window (the child returns
+  // HTCLIENT), so the page reports the press and the host turns it into a
+  // caption move. GTK does this with its own drag gesture, so this is a no-op
+  // there (the gesture has the real event timestamp Wayland needs).
+  virtual void begin_window_move() {}
+  // Apply `ui.removeTitlebar` live. False when the platform cannot do it (the
+  // caller must then leave the setting alone).
+  virtual bool set_frameless(bool) { return false; }
+
   // --- file picker (upload) ---
   // Clicking `node` opens the OS file chooser. The picked files are sent to the
   // backend (which stores them inside the project, where the model's file tools
@@ -515,6 +563,15 @@ class NullDom : public IDom {
   void fire_key_for_test(const std::string& key) {
     if (key_cb_) key_cb_(key);
   }
+  // ---- native window chrome (test doubles) ----
+  WindowCaps window_caps() const override { return window_caps_; }
+  void window_action(WindowAction a) override;
+  bool set_frameless(bool on) override;
+  // test hook: install the capabilities of a platform/adapter under test
+  void set_window_caps_for_test(const WindowCaps& c) { window_caps_ = c; }
+  const std::vector<WindowAction>& window_actions_for_test() const {
+    return window_actions_;
+  }
   Node root() override { return Node{1}; }
   const char* backend_name() const override { return "null"; }
 
@@ -558,6 +615,8 @@ class NullDom : public IDom {
   std::function<void(bool)> scroll_pin_cb_;
   std::function<void(bool, bool)> scroll_edges_cb_;
   std::vector<std::string> played_anims_;
+  WindowCaps window_caps_;
+  std::vector<WindowAction> window_actions_;
   Appearance appearance_;
   // test hook: the node the app treats as focused
   uint64_t focused_for_test_ = 0;

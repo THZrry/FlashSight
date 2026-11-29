@@ -96,6 +96,7 @@ const char* dom_name(EventKind k) {
     case EventKind::kMouseLeave: return "mouseleave";
     case EventKind::kBlur: return "blur";
     case EventKind::kAuxClick: return "auxclick";
+    case EventKind::kMouseDown: return "mousedown";
   }
   return "click";
 }

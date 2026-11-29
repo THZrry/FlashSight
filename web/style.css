@@ -28,6 +28,9 @@
   --radius: 6px;
   --radius-sm: 4px;
   --pop: var(--shadow-2);
+  /* Custom title bar height when the native window is frameless. Must match
+     kTitleBarHeight in src/ui/ui_dom.hpp (the host hit test uses it). */
+  --titlebar-h: 36px;
 }
 
 /* ---- default palette: neutral greys + a single blue accent ---- */
@@ -3544,6 +3547,53 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .icon-btn:active { background: var(--active); }
 /* Font Awesome glyph inside an icon button: same box, no baseline drift */
 .icon-btn .fa { font-size: 12px; line-height: 1; }
+
+/* ---- frameless custom title bar (webview on Windows / GTK) ----
+ * Height and the three button widths MUST match kTitleBarHeight /
+ * kTitleBarButtonsWidth in src/ui/ui_dom.hpp: the host hit test (WM_NCHITTEST
+ * on Windows, a GTK drag gesture elsewhere) treats the top strip as a window
+ * drag area and leaves exactly the rightmost 3*36 px to the page. */
+.titlebar {
+  flex: none;
+  height: var(--titlebar-h);
+  display: flex;
+  align-items: stretch;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.titlebar-drag {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  cursor: default;
+}
+.titlebar-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  letter-spacing: .02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.titlebar .titlebar-btn {
+  width: 36px;
+  height: var(--titlebar-h);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+}
+.titlebar .titlebar-btn:hover { background: var(--hover); color: var(--text); }
+.titlebar .titlebar-btn.close:hover { background: #c42b1c; color: #fff; }
+/* Settings / plan modals are full-window layers, but they must not cover the
+ * custom title bar: the window buttons have to stay reachable while a modal
+ * page is open. (The bar lives inside .shell, above this layer.) */
+.window[data-frameless="1"] > .modal-layer { top: var(--titlebar-h); }
 
 input.text-input, input.search-input, select.select, textarea.text-area {
   font-family: var(--font);
