@@ -2023,3 +2023,11 @@ The process of project: P0 环境搭建
   - 验证：WebKitGTK 截图确认普通顶栏（FlashSight+主页+−□✕ 同一 40px band）和设置 chrome（← 常规 + −□✕ 同一 band，下面直接是设置导航/内容）；设置态 probe 文本以“常规 − □ ✕ …”开头（返回箭头是图标、无文本，不在 innerText）。Web 版（浏览器）设置页仍有自己的头部行（无 chrome），后退按钮可用。
   - 测试：524 用例 4596 检查，只剩 2 条 GBK Windows-only 失败；frameless 设置态断言 settings-chrome 存在/settings-head 不存在/返回存在，decorated 设置态断言 settings-head 存在。
   - Windows 分支仍未在本机编译（无 mingw）。
+<162>(UX/FIX): chrome 高度统一 40；设置页彻底没有自己的栏（返回+分区标题就在标题栏）；修 GTK 拖动区 x 起点导致返回按钮被当拖动；去掉 GDK Wayland 头依赖。
+  - **高度统一**：`kTitleBarHeight` 也是 40（`kTopBarHeight = kTitleBarHeight`，CSS `--titlebar-h: 40px`）。左栏标题栏、顶栏 band、设置 chrome 三处同高，切换布局/打开设置不再变高；窗口按钮同高。
+  - **设置 chrome**：无边框时打开设置，chrome = `[← 返回][分区标题 拖动区][−□✕]`，设置页从导航/内容直接开始；浏览器/有系统标题栏的窗口仍用 `.settings-head`。返回按钮在拖动区外。
+  - **返回按钮不响应的根因**：`set_window_drag_region(36,0,-1,h)` 的 `w=-1` 只表示“到右边按钮前”，但手势代码只在 `w>0` 时检查 x，导致 x<36 的返回按钮也落在拖动区内，一按就变成窗口拖动。现在 x 起点无条件检查（`sx < g_drag_x` 直接 return），设置态只有 36px 之后可拖。
+  - **去掉 Wayland 依赖**：删掉 `<gdk/wayland/gdkwayland.h>` 和 `GDK_IS_WAYLAND_DISPLAY`；unmaximize 后所有平台都 `gtk_window_set_default_size(saved)`——Wayland 生效，X11 对已显示窗口忽略、由 WM 还原。位置仍交给合成器/WM，不自己存。
+  - **调试钩子清除**：移除 `FS_UI_WEBVIEW_MAX_TEST` / `FS_UI_WEBVIEW_SETTINGS_TEST` 和 `webview_debug_window_info`（它们只在验证时用，避免把平台相关测试代码带进产物）。
+  - **验证**：524 用例 4596 检查（仅 2 条 GBK）；WebKitGTK 截图确认普通顶栏与设置 chrome 都是 40px；设置 chrome 的返回用 DOM 点击验证 `settings=closed chrome=0`；Web 版设置头返回正常。
+  - **CI（49 批）**：failed run 46288149034，`Build selected targets` 约 38s 失败，三平台 exit 127/255；本机用 CI 同版本 emsdk 3.1.61 重建 96aef60 的 `fs_ui_wasm` 成功（exit 0），本地全目标/测试通过。已移除唯一新增的系统头依赖；若仍失败需要日志里第一条 `error:`（或失败前 30 行）定位，可能是 CI 工具链/emsdk 环境而非源码。

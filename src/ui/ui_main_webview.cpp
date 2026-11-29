@@ -64,8 +64,6 @@ bool webview_frameless_default();
 void webview_apply_frameless(webview_t w, bool on);
 void webview_begin_window_move(webview_t w);
 void webview_window_action(webview_t w, WindowAction a);
-void webview_debug_window_info(webview_t w, int* out_w, int* out_h,
-                               int* out_max);
 
 namespace {
 
@@ -333,11 +331,25 @@ int run_webview_ui(FsApi* api) {
               throw;
             }
             c->mounted->store(true);
-            if (std::getenv("FS_UI_WEBVIEW_SETTINGS_TEST")) {
-              // Open settings once so the merged chrome can be inspected/shot
-              // without a real click (headless verification).
-              c->app->open_modal_page("settings");
+            if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+              std::fprintf(stderr, "[webview] mounting (page ready)\n");
+              std::fflush(stderr);
             }
+            // A throwing renderer must not unwind through the GTK idle
+            // callback (GLib is C): catch it here and say so, instead of the
+            // whole process vanishing with webview_run()'s -1.
+            try {
+              c->app->mount();
+            } catch (const std::exception& e) {
+              std::fprintf(stderr, "[webview] mount threw: %s\n", e.what());
+              std::fflush(stderr);
+              throw;
+            } catch (...) {
+              std::fprintf(stderr, "[webview] mount threw (unknown)\n");
+              std::fflush(stderr);
+              throw;
+            }
+            c->mounted->store(true);
             if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
               std::fprintf(stderr, "[webview] mount returned\n");
               std::fflush(stderr);
@@ -405,33 +417,6 @@ int run_webview_ui(FsApi* api) {
         }, &ctx);
       }
     });
-
-    if (std::getenv("FS_UI_WEBVIEW_MAX_TEST")) {
-      struct MaxStep {
-        std::string tag;
-        int action;
-      };
-      std::thread([w]() {
-        auto step = [w](const char* tag, int action) {
-          std::this_thread::sleep_for(std::chrono::seconds(2));
-          webview_dispatch(w, [](webview_t wv, void* ud) {
-            MaxStep* s = static_cast<MaxStep*>(ud);
-            int ww = 0, hh = 0, mm = 0;
-            webview_debug_window_info(wv, &ww, &hh, &mm);
-            std::fprintf(stderr, "[max-test] %s %dx%d maximized=%d\n",
-                         s->tag.c_str(), ww, hh, mm);
-            std::fflush(stderr);
-            if (s->action) {
-              webview_window_action(wv, WindowAction::kToggleMaximize);
-            }
-            delete s;
-          }, new MaxStep{tag, action});
-        };
-        step("before", 1);     // log floating size, then maximize
-        step("maximized", 1);  // log, then unmaximize
-        step("restored", 0);
-      }).detach();
-    }
 
     rc = webview_run(w);  // blocks until the window closes
 

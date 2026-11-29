@@ -30,7 +30,7 @@
   --pop: var(--shadow-2);
   /* Custom title bar height when the native window is frameless. Must match
      kTitleBarHeight in src/ui/ui_dom.hpp (the host hit test uses it). */
-  --titlebar-h: 36px;
+  --titlebar-h: 40px;
   /* Top-tabs mode merges the title bar and the tab strip into one band; its
      height and the drag handle width must match kTopBarHeight / kDragHandle-
      Width in src/ui/ui_dom.hpp. */

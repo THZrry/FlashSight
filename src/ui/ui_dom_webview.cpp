@@ -43,11 +43,6 @@
 #include <shellapi.h>
 #endif
 
-// GDK_IS_WAYLAND_DISPLAY lives in the Wayland backend header, not gdk.h.
-#ifdef GDK_WINDOWING_WAYLAND
-#include <gdk/wayland/gdkwayland.h>
-#endif
-
 #include <cstdio>
 #include <cstdlib>
 #include <cstdlib>
@@ -1157,7 +1152,11 @@ void on_title_drag_begin(GtkGestureDrag* g, double sx, double sy, gpointer) {
   // left handle; the rest of the band holds real tab buttons.
   if (g_drag_h <= 0) return;
   if (sy < g_drag_y || sy >= g_drag_y + g_drag_h) return;
-  if (g_drag_w > 0 && (sx < g_drag_x || sx >= g_drag_x + g_drag_w)) return;
+  // x is a START, not only meaningful when a width is given: the settings chrome
+  // reports x = kWindowButtonWidth, w = -1 ("to the buttons"), and the back
+  // arrow at x < start must not start a window drag.
+  if (sx < g_drag_x) return;
+  if (g_drag_w > 0 && sx >= g_drag_x + g_drag_w) return;
   GtkWidget* widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
   if (!widget) return;
   // The rightmost window buttons are never a drag target, even for a
@@ -1240,12 +1239,12 @@ void do_window_action(webview_t w, WindowAction a) {
     case WindowAction::kToggleMaximize:
       if (gtk_window_is_maximized(win)) {
         gtk_window_unmaximize(win);
-        GdkDisplay* display = gdk_display_get_default();
-        bool on_wayland = false;
-#ifdef GDK_WINDOWING_WAYLAND
-        on_wayland = GDK_IS_WAYLAND_DISPLAY(display);
-#endif
-        if (on_wayland && g_restore_w > 0 && g_restore_h > 0) {
+        // Ask for the floating size on every platform. On Wayland GTK applies
+        // it to the shown window (the compositor otherwise keeps the maximized
+        // size); on X11 a shown window ignores the default size, and the WM's
+        // own unmaximize restores size+position. So this needs no GDK backend
+        // header or display-type check.
+        if (g_restore_w > 0 && g_restore_h > 0) {
           restore_floating_size(win, g_restore_w, g_restore_h);
         }
       } else {
@@ -2208,34 +2207,6 @@ void webview_window_action(webview_t w, WindowAction a) {
 }
 
 void webview_begin_window_move(webview_t w) { begin_move(w); }
-
-// Debug only (FS_UI_WEBVIEW_MAX_TEST): current client size + maximized state.
-void webview_debug_window_info(webview_t w, int* out_w, int* out_h,
-                               int* out_max) {
-  int ww = 0, hh = 0, mm = 0;
-#if defined(_WIN32)
-  HWND hwnd = static_cast<HWND>(webview_get_window(w));
-  if (hwnd) {
-    RECT rc;
-    ::GetClientRect(hwnd, &rc);
-    ww = static_cast<int>(rc.right - rc.left);
-    hh = static_cast<int>(rc.bottom - rc.top);
-    mm = ::IsZoomed(hwnd) ? 1 : 0;
-  }
-#elif defined(__APPLE__)
-  (void)w;
-#else
-  GtkWindow* win = static_cast<GtkWindow*>(webview_get_window(w));
-  if (win) {
-    ww = gtk_widget_get_width(GTK_WIDGET(win));
-    hh = gtk_widget_get_height(GTK_WIDGET(win));
-    mm = gtk_window_is_maximized(win) ? 1 : 0;
-  }
-#endif
-  if (out_w) *out_w = ww;
-  if (out_h) *out_h = hh;
-  if (out_max) *out_max = mm;
-}
 
 }  // namespace ui
 }  // namespace fs
