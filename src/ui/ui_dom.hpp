@@ -100,6 +100,11 @@ struct WindowCaps {
 // region clickable.
 constexpr int kTitleBarHeight = 36;
 constexpr int kTitleBarButtonsWidth = 108;  // 3 * 36
+// Top-tab mode merges the title bar with the tab strip: one band, with a fixed
+// drag handle on the left (the app identity), the tabs, then the window
+// buttons. The host's GTK hit test uses these numbers; CSS mirrors them.
+constexpr int kTopBarHeight = 46;
+constexpr int kDragHandleWidth = 132;
 
 
 // Full DOM surface the framework needs. Handlers are passed as integer ids
@@ -377,6 +382,17 @@ class IDom {
   // caption move. GTK does this with its own drag gesture, so this is a no-op
   // there (the gesture has the real event timestamp Wayland needs).
   virtual void begin_window_move() {}
+  // The draggable rectangle inside the web view (CSS px). The GTK gesture uses
+  // it instead of assuming the whole top strip is draggable: with top tabs the
+  // strip also contains tab buttons, which must not move the window. w <= 0
+  // means "the full width, except the window buttons". Called by the UI after
+  // it knows the tab layout.
+  virtual void set_window_drag_region(int x, int y, int w, int h) {
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+  }
   // Apply `ui.removeTitlebar` live. False when the platform cannot do it (the
   // caller must then leave the setting alone).
   virtual bool set_frameless(bool) { return false; }
@@ -567,6 +583,7 @@ class NullDom : public IDom {
   WindowCaps window_caps() const override { return window_caps_; }
   void window_action(WindowAction a) override;
   bool set_frameless(bool on) override;
+  void set_window_drag_region(int x, int y, int w, int h) override;
   // test hook: install the capabilities of a platform/adapter under test
   void set_window_caps_for_test(const WindowCaps& c) { window_caps_ = c; }
   const std::vector<WindowAction>& window_actions_for_test() const {

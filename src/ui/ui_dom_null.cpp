@@ -103,6 +103,12 @@ void NullDom::window_action(WindowAction a) {
   calls_.push_back(Call{"window_action", 0, name});
 }
 
+void NullDom::set_window_drag_region(int x, int y, int w, int h) {
+  calls_.push_back(Call{"set_window_drag_region", 0,
+                        std::to_string(x) + "," + std::to_string(y) + "," +
+                            std::to_string(w) + "," + std::to_string(h)});
+}
+
 bool NullDom::set_frameless(bool on) {
   if (!window_caps_.frameless_supported) return false;
   window_caps_.frameless = on;

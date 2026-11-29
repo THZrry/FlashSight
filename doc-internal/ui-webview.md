@@ -138,23 +138,38 @@ Windows / Linux** 上出现；浏览器（Web 变体）和 macOS 不显示这一
   `WS_POPUP | WS_THICKFRAME`）。UI 的第一次 render 通过 `IDom::window_caps()` 知道
   该不该画自己的标题栏；设置页切换时 `IDom::set_frameless()` 立即生效，下一次 render
   增删标题栏。
-- **标题栏几何**：`.titlebar` 在 `.shell` 顶部（顶栏/左栏模式都在最上面），高 36px
-  （`kTitleBarHeight`），右侧三个 36px 按钮（`kTitleBarButtonsWidth = 108`）。这些数字
-  C++ 与 CSS 必须一致，宿主的拖动命中区按它们划分；按钮走
-  `IDom::window_action(kMinimize / kToggleMaximize / kClose)`，双击拖动区切最大化。
+- **两种 chrome 布局**（按 `ui.tabs`）：
+  - **顶栏模式**：标题栏和标签栏**融为一条 46px 的 `.topbar`**：
+    `[FlashSight 拖动柄 132px] [标签条（含 +、侧栏开关）] [最小化 最大化 关闭]`。
+    标签条不再是单独一行，内容紧接 band 下方。
+  - **左侧栏模式**：顶栏保持一条 36px 的 `.titlebar`（名称 + 右侧三个按钮），下面是
+    nav-rail。
+  常量：`kTopBarHeight=46`、`kDragHandleWidth=132`、`kTitleBarHeight=36`、
+  `kTitleBarButtonsWidth=108`，C++ 与 `web/style.css` 的 `--topbar-h` /
+  `--drag-handle-w` / `--titlebar-h` 必须一致。
 - **拖动（Windows）**：WebView2 的内容在**子窗口**里，子窗口的 `WM_NCHITTEST` 返回
   `HTCLIENT`，顶层窗口收不到标题栏区域的 hit test（WebView2Feedback #446）。所以由页面
   自己命中拖动区：`mousedown` → `IDom::begin_window_move()` → 宿主
   `ReleaseCapture(); SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)`，移动与 caption
-  双击最大化交给系统。
+  双击最大化交给系统。只有拖动柄绑定了 mousedown，标签/按钮不受影响。
 - **拖动（GTK / X11 + Wayland）**：宿主在 WebKit 控件上装 capture 阶段的
-  `GtkGestureDrag`；拖动开始时若起点在顶部 36px 且不在右侧 108px 内，调
+  `GtkGestureDrag`。手势不能假设“整个顶栏都能拖”（顶栏模式里有标签），所以 UI 通过
+  `IDom::set_window_drag_region(x,y,w,h)` 报告**可拖矩形**：顶栏模式是左侧 132×46，
+  左栏模式是整宽×36（`w <= 0` 表示除右侧按钮外全宽）。命中后调
   `gdk_toplevel_begin_move()`（带手势事件的时间戳）。X11 下 GDK 走
   `_NET_WM_MOVERESIZE`，Wayland 下是 `xdg_toplevel.move` 这个 compositor hint。单击/双击
   不会被手势吃掉，双击由页面 `dblclick` 切最大化。
-- **模态页不被标题栏盖住**：设置/套餐是整窗 `modal-layer`。无边框时
-  `.window[data-frameless="1"] > .modal-layer { top: var(--titlebar-h); }`，否则打开的
-  设置页会盖住标题栏，窗口按钮随之消失（用户明确指出的问题）。
+- **模态页不被 chrome 盖住**：设置/套餐是整窗 `modal-layer`。无边框时
+  `.window[data-frameless="left"] > .modal-layer { top: var(--titlebar-h); }`、
+  `.window[data-frameless="top"] > .modal-layer { top: var(--topbar-h); }`，否则打开的
+  设置页会盖住窗口按钮（用户明确指出的问题）。设置页自身改成**左上角返回箭头 + 当前
+  分区标题**（标题直接用左栏那个 label，不再固定写“设置”，也没有右上角关闭叉）。
+- **Wayland 最大化还原**：`gtk_window_unmaximize()` 之后 Wayland 合成器可能仍保持
+  最大化时的尺寸；宿主在最大化前记住浮动尺寸，还原时在 Wayland 上
+  `gtk_window_set_default_size(saved_w, saved_h)`（GTK 文档：Wayland 上对已显示的窗口
+  有效，X11 反而无效），并在一次 idle 后再设一遍。**位置不自己保存**：Wayland 客户端
+  没有设置窗口位置的能力（合成器拥有布局），X11/Windows 的 WM/系统本来就会在还原时
+  同时恢复位置和尺寸；应用没有持久化窗口几何。
 - **限制**：无边框后 X11 没有 WM 的缩放边框，边缘缩放交给 tiling WM / 合成器；浮动 WM
   下可能只能靠最大化/还原。macOS 不提供该设置。
 

@@ -5834,9 +5834,12 @@ FS_TEST(uiapp_frameless_window_titlebar_and_buttons) {
   AppState st = AppState::make();
   UiApp app(dom, st, nullptr);
   app.mount();
-  EXPECT_TRUE(dump_has(dom, "titlebar"));
+  // Top-tabs mode merges the title bar and the tab strip into one band.
+  EXPECT_TRUE(dump_has(dom, "topbar"));
   EXPECT_TRUE(dump_has(dom, "关闭窗口"));
   EXPECT_TRUE(dump_has(dom, "最大化"));
+  // The host is told which CSS-px rectangle drags the window (the left handle).
+  EXPECT_TRUE(dom.count_of("set_window_drag_region") > 0);
 
   int close_hid = click_hid_in(app.tree_for_test(), "titlebar-btn", "\u2715");
   ASSERT_TRUE(close_hid != 0);
@@ -5850,6 +5853,24 @@ FS_TEST(uiapp_frameless_window_titlebar_and_buttons) {
   EXPECT_TRUE(dom.window_caps().is_maximized);
   // The glyph flips to restore after the action's render.
   EXPECT_TRUE(dump_has(dom, "\u2750"));
+}
+
+// Left-tabs mode keeps the full-width title row above the nav rail.
+FS_TEST(uiapp_frameless_left_tabs_keep_full_titlebar) {
+  NullDom dom;
+  WindowCaps caps;
+  caps.frameless_supported = true;
+  caps.frameless_default = true;
+  caps.frameless = true;
+  dom.set_window_caps_for_test(caps);
+  AppState st = AppState::make();
+  st.settings_values["ui.tabs"] = Json("left");
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  EXPECT_TRUE(dump_has(dom, "titlebar"));
+  EXPECT_TRUE(dump_has(dom, "nav-row"));
+  EXPECT_FALSE(dump_has(dom, "topbar"));
+  EXPECT_TRUE(dom.count_of("set_window_drag_region") > 0);
 }
 
 FS_TEST(uiapp_no_titlebar_without_frameless_caps) {

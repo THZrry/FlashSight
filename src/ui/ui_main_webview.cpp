@@ -62,6 +62,10 @@ void webview_debug_probe(webview_t w, void* dom); // ui_dom_webview.cpp
 bool webview_frameless_supported();
 bool webview_frameless_default();
 void webview_apply_frameless(webview_t w, bool on);
+void webview_begin_window_move(webview_t w);
+void webview_window_action(webview_t w, WindowAction a);
+void webview_debug_window_info(webview_t w, int* out_w, int* out_h,
+                               int* out_max);
 
 namespace {
 
@@ -396,6 +400,33 @@ int run_webview_ui(FsApi* api) {
         }, &ctx);
       }
     });
+
+    if (std::getenv("FS_UI_WEBVIEW_MAX_TEST")) {
+      struct MaxStep {
+        std::string tag;
+        int action;
+      };
+      std::thread([w]() {
+        auto step = [w](const char* tag, int action) {
+          std::this_thread::sleep_for(std::chrono::seconds(2));
+          webview_dispatch(w, [](webview_t wv, void* ud) {
+            MaxStep* s = static_cast<MaxStep*>(ud);
+            int ww = 0, hh = 0, mm = 0;
+            webview_debug_window_info(wv, &ww, &hh, &mm);
+            std::fprintf(stderr, "[max-test] %s %dx%d maximized=%d\n",
+                         s->tag.c_str(), ww, hh, mm);
+            std::fflush(stderr);
+            if (s->action) {
+              webview_window_action(wv, WindowAction::kToggleMaximize);
+            }
+            delete s;
+          }, new MaxStep{tag, action});
+        };
+        step("before", 1);     // log floating size, then maximize
+        step("maximized", 1);  // log, then unmaximize
+        step("restored", 0);
+      }).detach();
+    }
 
     rc = webview_run(w);  // blocks until the window closes
 

@@ -610,6 +610,8 @@ const Entry kEnTable[] = {
      "Session name tooltips"},
     {"窗口",
      "Window"},
+    {"返回",
+     "Back"},
     {"移除标题栏",
      "Remove title bar"},
     {"用应用内标题栏代替系统标题栏；窗口按钮在右上角。立即生效。",

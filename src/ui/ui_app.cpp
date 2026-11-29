@@ -6524,11 +6524,23 @@ VNodePtr UiApp::build_shell() {
   H win = el("div", "window");
   win.key("drop-zone");  // drag & drop a folder anywhere on the window
   const WindowCaps wcaps = dom_.window_caps();
-  // CSS needs to know that the custom title bar is present: the settings/new
-  // modal layer must not cover it, or the min/max/close buttons disappear while
-  // a modal page is open.
-  win.attr("data-frameless", wcaps.frameless ? "1" : "0");
+  const bool left_tabs = sv_str(st_.settings_values, "ui.tabs", "top") == "left";
+  // CSS needs to know which chrome is present: the settings/new modal layer
+  // must not cover it (or the min/max/close buttons disappear while a modal
+  // page is open), and the merged top band is taller than the left-mode bar.
+  win.attr("data-frameless",
+           wcaps.frameless ? (left_tabs ? "left" : "top") : "0");
   last_window_maximized_ = wcaps.is_maximized;
+  // The GTK drag gesture is a host-side hit test, so tell it exactly which
+  // CSS-px rectangle is draggable. Top mode: the left handle only (the rest of
+  // the band holds real tab buttons). Left-tabs mode: the full width of the
+  // title bar; w <= 0 means "full width except the window buttons".
+  if (wcaps.frameless) {
+    if (left_tabs) dom_.set_window_drag_region(0, 0, 0, kTitleBarHeight);
+    else dom_.set_window_drag_region(0, 0, kDragHandleWidth, kTopBarHeight);
+  } else {
+    dom_.set_window_drag_region(0, 0, 0, 0);
+  }
 
   // 设置/新建是"整窗"级别的页面：盖在标签栏之上，而不是缩在标签栏下面。
   // 它们作为最后一层（在 overlays 之上）叠进来，底下的 shell 保持原样：
@@ -6564,18 +6576,18 @@ VNodePtr UiApp::build_shell() {
 // The normal window content (tab strip / nav rail + page slot). Split out of
 // build_shell so a modal page can sit ON TOP of it instead of replacing it.
 void UiApp::build_shell_into(H& win) {
-  // Frameless windows draw their own title bar. It is INSIDE the shell (which
-  // is always a column), so it sits above both the tab strip and the left
-  // navigation rail; .modal-layer gets top: var(--titlebar-h) when
-  // data-frameless=1 so a modal page cannot hide the window buttons.
   const WindowCaps wcaps = dom_.window_caps();
-  if (wcaps.frameless) win.add(build_title_bar(wcaps));
+  const bool left_tabs = sv_str(st_.settings_values, "ui.tabs", "top") == "left";
+
+  // Left-tabs mode: the title bar is its own full-width row above the nav rail.
+  // Top-tabs mode does not add it here - it merges with the tab strip below, so
+  // one band carries the app identity, the tabs and the window buttons.
+  if (wcaps.frameless && left_tabs) win.add(build_title_bar(wcaps));
 
   // ---- top tab strip ----
   // 标签位置=左侧时，标签条不再是一排可关闭的工作标签，而是"项目导航栏"：
   // 按项目列出全部会话（见 build_nav_rail）。两者是两种不同的导航模式，不能
   // 混用——所以这里按设置二选一，而不是把同一排标签竖过来。
-  const bool left_tabs = sv_str(st_.settings_values, "ui.tabs", "top") == "left";
   if (left_tabs) {
     H row = el("div", "nav-row");
     row.key("nav-row");
@@ -6601,6 +6613,34 @@ void UiApp::build_shell_into(H& win) {
     return;
   }
 
+  H strip = build_tab_strip();
+  if (wcaps.frameless) {
+    // One band: [drag handle] [tabs ...] [side toggle] [min max close]. The
+    // handle is the only draggable part (the host's GTK hit test uses the same
+    // rectangle), so a press on a tab still selects that tab.
+    H topbar = el("div", "topbar");
+    topbar.key("topbar");
+    topbar.add(build_drag_handle());
+    topbar.add(strip);
+    add_window_buttons(topbar, wcaps);
+    win.add(topbar);
+  } else {
+    win.add(strip);
+  }
+
+  // ---- page ----
+  // keyed by tab so switching pages replaces the subtree instead of patching
+  // unrelated content into it
+  //
+  // A modal page (设置 / 新建) covers whatever tab is underneath instead of
+  // becoming a tab of its own: it is opened, used, and closed, and having it in
+  // the strip (and in the visit stack) made closing tabs fall back into settings.
+  win.add(build_page_slot());
+}
+
+// The tab strip itself, in both frameless and decorated windows. Split out so
+// top-tabs mode can put it INSIDE the title bar band.
+H UiApp::build_tab_strip() {
   std::vector<TabSpec> tabs;
   for (size_t i = 0; i < st_.tab_ids.size(); ++i) {
     const std::string& id = st_.tab_ids[i];
@@ -6658,30 +6698,14 @@ void UiApp::build_shell_into(H& win) {
     side_toggle.key("tabbar-side-toggle");
     strip.add(side_toggle);
   }
-  win.add(strip);
-
-  // ---- page ----
-  // keyed by tab so switching pages replaces the subtree instead of patching
-  // unrelated content into it
-  //
-  // A modal page (设置 / 新建) covers whatever tab is underneath instead of
-  // becoming a tab of its own: it is opened, used, and closed, and having it in
-  // the strip (and in the visit stack) made closing tabs fall back into settings.
-  win.add(build_page_slot());
+  return strip;
 }
 
-// The app's own title bar for frameless windows (Windows / GTK). Dragging is
-// handled by the HOST (a caption move started from the drag area's mousedown on
-// Windows; a GTK drag gesture over the top kTitleBarHeight pixels elsewhere), so
-// this bar only has to put the buttons exactly where the hit test expects them:
-// the rightmost kTitleBarButtonsWidth pixels, outside the drag area. The
-// double-click handler below is the GTK path; on Windows the caption move owns
-// the double-click.
-VNodePtr UiApp::build_title_bar(const WindowCaps& caps) {
-  H bar = el("div", "titlebar");
-  bar.key("titlebar");
-
+// The app identity + drag area. In top-tabs mode this is the fixed left segment
+// of the merged band; in left-tabs mode it fills the title bar.
+H UiApp::build_drag_handle() {
   H drag = el("div", "titlebar-drag");
+  drag.key("titlebar-drag");
   drag.on(EventKind::kDblClick, [this](const std::string&) {
     dom_.window_action(WindowAction::kToggleMaximize);
     render();
@@ -6693,8 +6717,13 @@ VNodePtr UiApp::build_title_bar(const WindowCaps& caps) {
     dom_.begin_window_move();
   });
   drag.add(el("span", "titlebar-name").text("FlashSight"));
-  bar.add(drag);
+  return drag;
+}
 
+// Min / maximize-restore / close, shared by the full title bar and the merged
+// top band. The maximize glyph follows the live window state (caps is re-read
+// every render; pump() repaints when the OS changes it).
+void UiApp::add_window_buttons(H& bar, const WindowCaps& caps) {
   H minb = comp::icon_button("\u2212", tr("最小化"), [this](const std::string&) {
     dom_.window_action(WindowAction::kMinimize);
   });
@@ -6702,8 +6731,6 @@ VNodePtr UiApp::build_title_bar(const WindowCaps& caps) {
   minb.key("win-min");
   bar.add(minb);
 
-  // One glyph that toggles: □ maximize, ❐ restore. The state is re-read every
-  // render (window_caps), and pump() repaints when the OS changes it.
   H maxb = comp::icon_button(caps.is_maximized ? "\u2750" : "\u25a1",
                              caps.is_maximized ? tr("还原") : tr("最大化"),
                              [this](const std::string&) {
@@ -6721,6 +6748,15 @@ VNodePtr UiApp::build_title_bar(const WindowCaps& caps) {
   closeb.cls("titlebar-btn close");
   closeb.key("win-close");
   bar.add(closeb);
+}
+
+// Full-width title bar for left-tabs mode. Top-tabs mode reuses the same parts
+// inside build_shell_into (the merged band).
+VNodePtr UiApp::build_title_bar(const WindowCaps& caps) {
+  H bar = el("div", "titlebar");
+  bar.key("titlebar");
+  bar.add(build_drag_handle());
+  add_window_buttons(bar, caps);
   return bar.get();
 }
 
@@ -11715,13 +11751,23 @@ void UiApp::load_skills() {
 
 VNodePtr UiApp::build_settings() {
   H wrap = el("div", "page settings-page");
-  // 设置不是标签页，所以它需要一个明确的关闭出口（没有标签可点 ×）。
+  // 设置不是标签页，所以它需要一个明确的出口（没有标签可点 ×）。用左上角
+  // 返回箭头而不是右上角关闭叉：这是"窗口里的一个子页"，不是第二个应用。
   H head = el("div", "settings-head");
-  head.add(el("div", "settings-head-title").text(tr("设置")));
-  head.add(el("span", "grow"));
-  head.add(comp::icon_button("\u2715", tr("关闭设置"), [this](const std::string&) {
+  head.add(comp::icon_button("arrow-left", tr("返回"), [this](const std::string&) {
     close_modal_page();
   }));
+  // 标题直接用当前分区的标签（而不是固定的"设置"）：左栏已经说明了分组，
+  // 这里显示用户点的那个条目。
+  std::string sec_title = tr("设置");
+  for (size_t i = 0; i < kSettingsNavCount; ++i) {
+    if (st_.settings_nav == kSettingsNav[i].key) {
+      sec_title = tr(kSettingsNav[i].title);
+      break;
+    }
+  }
+  head.add(el("div", "settings-head-title").text(sec_title));
+  head.add(el("span", "grow"));
   wrap.add(head);
   H cols = el("div", "settings-cols");
   H nav = el("div", "settings-nav");

@@ -31,6 +31,11 @@
   /* Custom title bar height when the native window is frameless. Must match
      kTitleBarHeight in src/ui/ui_dom.hpp (the host hit test uses it). */
   --titlebar-h: 36px;
+  /* Top-tabs mode merges the title bar and the tab strip into one band; its
+     height and the drag handle width must match kTopBarHeight / kDragHandle-
+     Width in src/ui/ui_dom.hpp. */
+  --topbar-h: 46px;
+  --drag-handle-w: 132px;
 }
 
 /* ---- default palette: neutral greys + a single blue accent ---- */
@@ -3580,7 +3585,8 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.titlebar .titlebar-btn {
+.titlebar .titlebar-btn,
+.topbar .titlebar-btn {
   width: 36px;
   height: var(--titlebar-h);
   border: 0;
@@ -3588,12 +3594,43 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   background: transparent;
   font-size: 12px;
 }
-.titlebar .titlebar-btn:hover { background: var(--hover); color: var(--text); }
-.titlebar .titlebar-btn.close:hover { background: #c42b1c; color: #fff; }
+.titlebar .titlebar-btn:hover,
+.topbar .titlebar-btn:hover { background: var(--hover); color: var(--text); }
+.titlebar .titlebar-btn.close:hover,
+.topbar .titlebar-btn.close:hover { background: #c42b1c; color: #fff; }
 /* Settings / plan modals are full-window layers, but they must not cover the
  * custom title bar: the window buttons have to stay reachable while a modal
- * page is open. (The bar lives inside .shell, above this layer.) */
-.window[data-frameless="1"] > .modal-layer { top: var(--titlebar-h); }
+ * page is open. (The chrome lives inside .shell, above this layer.) */
+.window[data-frameless="left"] > .modal-layer { top: var(--titlebar-h); }
+.window[data-frameless="top"] > .modal-layer { top: var(--topbar-h); }
+
+/* Top-tabs mode: title bar + tab strip in ONE band. The drag handle is a fixed
+ * left segment (kDragHandleWidth); the tabs, side toggle and window buttons stay
+ * interactive, so the host's drag hit test only covers the handle. */
+.topbar {
+  flex: none;
+  height: var(--topbar-h);
+  display: flex;
+  align-items: stretch;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.topbar .titlebar-drag {
+  flex: none;
+  width: var(--drag-handle-w);
+  padding: 0 12px;
+  border-right: 1px solid var(--border);
+}
+.topbar .tabs {
+  flex: 1 1 auto;
+  height: 100%;
+  min-width: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+.topbar .titlebar-btn { height: var(--topbar-h); }
 
 input.text-input, input.search-input, select.select, textarea.text-area {
   font-family: var(--font);

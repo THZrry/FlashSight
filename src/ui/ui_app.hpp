@@ -1646,8 +1646,16 @@ class UiApp {
   // the normal window content (tab strip / nav rail + page slot), split out so
   // a modal page can be layered ON TOP of it without replacing it
   void build_shell_into(H& win);
-  // The app's own title bar, drawn only when the window is frameless. Carries
-  // the drag area (double-click maximizes) and the min/max/close buttons.
+  // The tab strip on its own, so top-tabs mode can place it inside the merged
+  // title band while the decorated window uses it as the first row.
+  H build_tab_strip();
+  // The app identity + drag area (double-click maximizes; Windows starts a
+  // caption move from here).
+  H build_drag_handle();
+  // min / maximize-restore / close buttons, shared by both chrome layouts.
+  void add_window_buttons(H& bar, const WindowCaps& caps);
+  // Full-width title bar for left-tabs mode; top mode merges its parts into the
+  // band (build_drag_handle + tab strip + add_window_buttons).
   VNodePtr build_title_bar(const WindowCaps& caps);
   // the content area both navigation modes share (also the frame the leaving
   // page is pinned to during a two-view transition)
