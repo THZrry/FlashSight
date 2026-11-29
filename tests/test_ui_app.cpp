@@ -5896,6 +5896,11 @@ FS_TEST(uiapp_remove_titlebar_setting_is_platform_gated) {
     app.mount();
     app.open_modal_page("settings");
     EXPECT_TRUE(dump_has(dom, "\u79fb\u9664\u6807\u9898\u680f"));  // 移除标题栏
+    // Frameless: settings has NO header row of its own - the back arrow and
+    // section label are part of the program chrome.
+    EXPECT_TRUE(dump_has(dom, "settings-chrome"));
+    EXPECT_FALSE(dump_has(dom, "settings-head"));
+    EXPECT_TRUE(dump_has(dom, "\u8fd4\u56de"));  // 返回
   }
   {
     NullDom dom;  // unsupported platform
@@ -5904,5 +5909,8 @@ FS_TEST(uiapp_remove_titlebar_setting_is_platform_gated) {
     app.mount();
     app.open_modal_page("settings");
     EXPECT_FALSE(dump_has(dom, "\u79fb\u9664\u6807\u9898\u680f"));
+    // Browser / decorated window: no app chrome, so settings keeps a header row.
+    EXPECT_TRUE(dump_has(dom, "settings-head"));
+    EXPECT_TRUE(dump_has(dom, "\u8fd4\u56de"));  // 返回
   }
 }

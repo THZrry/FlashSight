@@ -34,8 +34,8 @@
   /* Top-tabs mode merges the title bar and the tab strip into one band; its
      height and the drag handle width must match kTopBarHeight / kDragHandle-
      Width in src/ui/ui_dom.hpp. */
-  --topbar-h: 46px;
-  --drag-handle-w: 132px;
+  --topbar-h: 40px;
+  --drag-handle-w: 100px;
 }
 
 /* ---- default palette: neutral greys + a single blue accent ---- */
@@ -3631,6 +3631,15 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   background: transparent;
 }
 .topbar .titlebar-btn { height: var(--topbar-h); }
+
+/* Settings chrome: the settings page has no header row of its own. The back
+ * arrow and the section label live here, with the rest of the band draggable. */
+.topbar.settings-chrome .titlebar-drag {
+  flex: 1 1 auto;
+  width: auto;
+  border-right: 0;
+}
+.settings-chrome .chrome-back { border-right: 1px solid var(--border); }
 
 input.text-input, input.search-input, select.select, textarea.text-area {
   font-family: var(--font);

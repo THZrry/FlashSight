@@ -333,6 +333,11 @@ int run_webview_ui(FsApi* api) {
               throw;
             }
             c->mounted->store(true);
+            if (std::getenv("FS_UI_WEBVIEW_SETTINGS_TEST")) {
+              // Open settings once so the merged chrome can be inspected/shot
+              // without a real click (headless verification).
+              c->app->open_modal_page("settings");
+            }
             if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
               std::fprintf(stderr, "[webview] mount returned\n");
               std::fflush(stderr);

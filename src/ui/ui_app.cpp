@@ -6534,10 +6534,19 @@ VNodePtr UiApp::build_shell() {
   // The GTK drag gesture is a host-side hit test, so tell it exactly which
   // CSS-px rectangle is draggable. Top mode: the left handle only (the rest of
   // the band holds real tab buttons). Left-tabs mode: the full width of the
-  // title bar; w <= 0 means "full width except the window buttons".
+  // title bar; w <= 0 means "full width except the window buttons". The
+  // settings chrome is [back 36][title/drag ...], so its drag region starts
+  // after the back button.
   if (wcaps.frameless) {
-    if (left_tabs) dom_.set_window_drag_region(0, 0, 0, kTitleBarHeight);
-    else dom_.set_window_drag_region(0, 0, kDragHandleWidth, kTopBarHeight);
+    const bool settings_open = st_.modal_page == "settings";
+    const int h = left_tabs ? kTitleBarHeight : kTopBarHeight;
+    if (settings_open) {
+      dom_.set_window_drag_region(kWindowButtonWidth, 0, -1, h);
+    } else if (left_tabs) {
+      dom_.set_window_drag_region(0, 0, -1, h);
+    } else {
+      dom_.set_window_drag_region(0, 0, kDragHandleWidth, h);
+    }
   } else {
     dom_.set_window_drag_region(0, 0, 0, 0);
   }
@@ -6578,11 +6587,17 @@ VNodePtr UiApp::build_shell() {
 void UiApp::build_shell_into(H& win) {
   const WindowCaps wcaps = dom_.window_caps();
   const bool left_tabs = sv_str(st_.settings_values, "ui.tabs", "top") == "left";
+  // 设置不是第二个应用：它没有自己的头部栏，返回箭头和分区标题直接长在程序
+  // 标题栏里。设置打开时 chrome 取代标签条（下面的页面本来就被模态盖住）。
+  const bool settings_open = st_.modal_page == "settings";
 
   // Left-tabs mode: the title bar is its own full-width row above the nav rail.
   // Top-tabs mode does not add it here - it merges with the tab strip below, so
   // one band carries the app identity, the tabs and the window buttons.
-  if (wcaps.frameless && left_tabs) win.add(build_title_bar(wcaps));
+  if (wcaps.frameless && left_tabs) {
+    win.add(settings_open ? build_settings_chrome(wcaps, false)
+                          : build_title_bar(wcaps));
+  }
 
   // ---- top tab strip ----
   // 标签位置=左侧时，标签条不再是一排可关闭的工作标签，而是"项目导航栏"：
@@ -6613,19 +6628,25 @@ void UiApp::build_shell_into(H& win) {
     return;
   }
 
-  H strip = build_tab_strip();
-  if (wcaps.frameless) {
-    // One band: [drag handle] [tabs ...] [side toggle] [min max close]. The
-    // handle is the only draggable part (the host's GTK hit test uses the same
-    // rectangle), so a press on a tab still selects that tab.
-    H topbar = el("div", "topbar");
-    topbar.key("topbar");
-    topbar.add(build_drag_handle());
-    topbar.add(strip);
-    add_window_buttons(topbar, wcaps);
-    win.add(topbar);
+  if (wcaps.frameless && settings_open) {
+    // Settings chrome: back arrow + section label, no tabs. The settings nav is
+    // inside the modal page below this band.
+    win.add(build_settings_chrome(wcaps, true));
   } else {
-    win.add(strip);
+    H strip = build_tab_strip();
+    if (wcaps.frameless) {
+      // One band: [drag handle] [tabs ...] [side toggle] [min max close]. The
+      // handle is the only draggable part (the host's GTK hit test uses the same
+      // rectangle), so a press on a tab still selects that tab.
+      H topbar = el("div", "topbar");
+      topbar.key("topbar");
+      topbar.add(build_drag_handle());
+      topbar.add(strip);
+      add_window_buttons(topbar, wcaps);
+      win.add(topbar);
+    } else {
+      win.add(strip);
+    }
   }
 
   // ---- page ----
@@ -6758,6 +6779,36 @@ VNodePtr UiApp::build_title_bar(const WindowCaps& caps) {
   bar.add(build_drag_handle());
   add_window_buttons(bar, caps);
   return bar.get();
+}
+
+// The settings page's header, merged into the program chrome: [← 返回][分区标题
+// 拖动区][窗口按钮]. The back button stays OUTSIDE the drag region (the GTK hit
+// test starts after kWindowButtonWidth), so clicking it never moves the window.
+H UiApp::build_settings_chrome(const WindowCaps& caps, bool top) {
+  H bar = el("div", top ? "topbar settings-chrome" : "titlebar settings-chrome");
+  bar.key(top ? "topbar" : "titlebar");
+
+  H back = comp::icon_button("arrow-left", tr("返回"), [this](const std::string&) {
+    close_modal_page();
+  });
+  back.cls("titlebar-btn chrome-back");
+  back.key("chrome-back");
+  bar.add(back);
+
+  H drag = el("div", "titlebar-drag");
+  drag.key("titlebar-drag");
+  drag.on(EventKind::kDblClick, [this](const std::string&) {
+    dom_.window_action(WindowAction::kToggleMaximize);
+    render();
+  });
+  drag.on(EventKind::kMouseDown, [this](const std::string&) {
+    dom_.begin_window_move();
+  });
+  drag.add(el("span", "titlebar-name").text(settings_nav_title()));
+  bar.add(drag);
+
+  add_window_buttons(bar, caps);
+  return bar;
 }
 
 // The page area is its own slot: a leaving page is positioned absolutely INSIDE
@@ -11749,26 +11800,31 @@ void UiApp::load_skills() {
   });
 }
 
-VNodePtr UiApp::build_settings() {
-  H wrap = el("div", "page settings-page");
-  // 设置不是标签页，所以它需要一个明确的出口（没有标签可点 ×）。用左上角
-  // 返回箭头而不是右上角关闭叉：这是"窗口里的一个子页"，不是第二个应用。
-  H head = el("div", "settings-head");
-  head.add(comp::icon_button("arrow-left", tr("返回"), [this](const std::string&) {
-    close_modal_page();
-  }));
-  // 标题直接用当前分区的标签（而不是固定的"设置"）：左栏已经说明了分组，
-  // 这里显示用户点的那个条目。
-  std::string sec_title = tr("设置");
+// Label of the settings section currently shown (its nav item). Used as the
+// chrome title while settings is open, and by the decorated window's header.
+std::string UiApp::settings_nav_title() const {
   for (size_t i = 0; i < kSettingsNavCount; ++i) {
     if (st_.settings_nav == kSettingsNav[i].key) {
-      sec_title = tr(kSettingsNav[i].title);
-      break;
+      return tr(kSettingsNav[i].title);
     }
   }
-  head.add(el("div", "settings-head-title").text(sec_title));
-  head.add(el("span", "grow"));
-  wrap.add(head);
+  return tr("设置");
+}
+
+VNodePtr UiApp::build_settings() {
+  H wrap = el("div", "page settings-page");
+  // 无边框窗口里设置没有自己的头部栏：返回箭头和分区标题已经在程序标题栏
+  // （build_settings_chrome）里，模态层从 chrome 下方开始。浏览器/有系统标题栏
+  // 的窗口没有这条 chrome，仍保留一个头部行作为返回出口。
+  if (!dom_.window_caps().frameless) {
+    H head = el("div", "settings-head");
+    head.add(comp::icon_button("arrow-left", tr("返回"), [this](const std::string&) {
+      close_modal_page();
+    }));
+    head.add(el("div", "settings-head-title").text(settings_nav_title()));
+    head.add(el("span", "grow"));
+    wrap.add(head);
+  }
   H cols = el("div", "settings-cols");
   H nav = el("div", "settings-nav");
   std::string last_group;

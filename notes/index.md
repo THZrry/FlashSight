@@ -2016,3 +2016,10 @@ The process of project: P0 环境搭建
   - **Wayland 头文件**：`GDK_IS_WAYLAND_DISPLAY` 在 `<gdk/wayland/gdkwayland.h>` 里（`gdk.h` 不带），按 `GDK_WINDOWING_WAYLAND` 条件 include，否则 Linux 编译失败。
   - **诊断**：新增 `FS_UI_WEBVIEW_MAX_TEST=1`（webview）在启动后 2s/4s/6s 打印 `[max-test] 宽x高 maximized` 并切换最大化，用于验证 floating 环境；本机测试窗口被 tiling 合成器当成平铺窗口，maximize 被忽略（三次数值相同），需在用户已设浮动规则的环境复测。
   - **验证**：524 用例 4591 检查（新增左栏模式 titlebar 用例），只剩 2 条 GBK Windows-only 失败；WebKitGTK 实测顶栏 band（截图：FlashSight + 主页 + 最小化/最大化/关闭 同一行，无 CSD）；Web 版设置头 title=General / 只有 Back；Wayland 还原尺寸待浮动环境确认。Windows 分支仍未在本机编译（无 mingw）。
+<161>(UX): 顶栏 band 回到 40px、拖动柄收到 100px；设置页彻底去掉自己的头部栏，返回箭头+分区标题并入程序标题栏（设置打开时 chrome 取代标签条）。
+  - 用户澄清：“二合一”指设置不要单独一条栏，而不是把设置标题做得更大。现在无边框时打开设置，chrome 变成 `[← 返回][分区标题 拖动区][窗口按钮]`，设置页从导航/内容直接开始；关闭后恢复 `[FlashSight][标签…][窗口按钮]`。浏览器 / 有系统标题栏的窗口没有这条 chrome，设置页仍保留自带头部行（返回+标题）。
+  - `build_settings_chrome(caps, top)`：返回按钮在拖动区外（GTK 命中区从 x=36 开始），标题/空白处可拖；`build_shell` 按 `modal_page=="settings"` 报告 `36,0,-1,h`。设置页 builder 在 frameless 时不再生成 `.settings-head`；分区标题由 `settings_nav_title()` 统一。
+  - 顶栏高度 46 → **40**（原标签条高度）。用户当初加高只是为了拖动的横向空间；现在有专用拖动柄，不需要加高。`kTopBarHeight=40`、`kDragHandleWidth=100`（原 132，“FlashSight”右侧空白过大）。
+  - 验证：WebKitGTK 截图确认普通顶栏（FlashSight+主页+−□✕ 同一 40px band）和设置 chrome（← 常规 + −□✕ 同一 band，下面直接是设置导航/内容）；设置态 probe 文本以“常规 − □ ✕ …”开头（返回箭头是图标、无文本，不在 innerText）。Web 版（浏览器）设置页仍有自己的头部行（无 chrome），后退按钮可用。
+  - 测试：524 用例 4596 检查，只剩 2 条 GBK Windows-only 失败；frameless 设置态断言 settings-chrome 存在/settings-head 不存在/返回存在，decorated 设置态断言 settings-head 存在。
+  - Windows 分支仍未在本机编译（无 mingw）。

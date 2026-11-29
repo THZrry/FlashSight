@@ -98,13 +98,16 @@ struct WindowCaps {
 // `.titlebar` at the same height and the three window buttons at the same
 // width. Changing one without the other makes a button draggable or a drag
 // region clickable.
+constexpr int kWindowButtonWidth = 36;
 constexpr int kTitleBarHeight = 36;
-constexpr int kTitleBarButtonsWidth = 108;  // 3 * 36
+constexpr int kTitleBarButtonsWidth = 3 * kWindowButtonWidth;
 // Top-tab mode merges the title bar with the tab strip: one band, with a fixed
 // drag handle on the left (the app identity), the tabs, then the window
-// buttons. The host's GTK hit test uses these numbers; CSS mirrors them.
-constexpr int kTopBarHeight = 46;
-constexpr int kDragHandleWidth = 132;
+// buttons. The band is the tab strip's own height - the handle supplies the
+// drag space horizontally, so it does not need to be taller. The host's GTK
+// hit test uses these numbers; CSS mirrors them.
+constexpr int kTopBarHeight = 40;
+constexpr int kDragHandleWidth = 100;
 
 
 // Full DOM surface the framework needs. Handlers are passed as integer ids

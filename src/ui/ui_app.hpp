@@ -1657,6 +1657,13 @@ class UiApp {
   // Full-width title bar for left-tabs mode; top mode merges its parts into the
   // band (build_drag_handle + tab strip + add_window_buttons).
   VNodePtr build_title_bar(const WindowCaps& caps);
+  // The settings page has no header row of its own: its back arrow and section
+  // label live in the program chrome. `top` picks the top band vs. the left-mode
+  // title bar (same parts, different height/classes).
+  H build_settings_chrome(const WindowCaps& caps, bool top);
+  // Label of the current settings section (its nav item), used as the chrome
+  // title and by the decorated window's settings header.
+  std::string settings_nav_title() const;
   // the content area both navigation modes share (also the frame the leaving
   // page is pinned to during a two-view transition)
   VNodePtr build_page_slot();

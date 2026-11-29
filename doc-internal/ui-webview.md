@@ -139,13 +139,14 @@ Windows / Linux** 上出现；浏览器（Web 变体）和 macOS 不显示这一
   该不该画自己的标题栏；设置页切换时 `IDom::set_frameless()` 立即生效，下一次 render
   增删标题栏。
 - **两种 chrome 布局**（按 `ui.tabs`）：
-  - **顶栏模式**：标题栏和标签栏**融为一条 46px 的 `.topbar`**：
-    `[FlashSight 拖动柄 132px] [标签条（含 +、侧栏开关）] [最小化 最大化 关闭]`。
+  - **顶栏模式**：标题栏和标签栏**融为一条 40px 的 `.topbar`**（就是原标签条的高度，
+    不再额外加高——拖动空间由左侧拖动柄横向提供）：
+    `[FlashSight 拖动柄 100px] [标签条（含 +、侧栏开关）] [最小化 最大化 关闭]`。
     标签条不再是单独一行，内容紧接 band 下方。
   - **左侧栏模式**：顶栏保持一条 36px 的 `.titlebar`（名称 + 右侧三个按钮），下面是
     nav-rail。
-  常量：`kTopBarHeight=46`、`kDragHandleWidth=132`、`kTitleBarHeight=36`、
-  `kTitleBarButtonsWidth=108`，C++ 与 `web/style.css` 的 `--topbar-h` /
+  常量：`kTopBarHeight=40`、`kDragHandleWidth=100`、`kTitleBarHeight=36`、
+  `kTitleBarButtonsWidth=3*36`，C++ 与 `web/style.css` 的 `--topbar-h` /
   `--drag-handle-w` / `--titlebar-h` 必须一致。
 - **拖动（Windows）**：WebView2 的内容在**子窗口**里，子窗口的 `WM_NCHITTEST` 返回
   `HTCLIENT`，顶层窗口收不到标题栏区域的 hit test（WebView2Feedback #446）。所以由页面
@@ -154,16 +155,21 @@ Windows / Linux** 上出现；浏览器（Web 变体）和 macOS 不显示这一
   双击最大化交给系统。只有拖动柄绑定了 mousedown，标签/按钮不受影响。
 - **拖动（GTK / X11 + Wayland）**：宿主在 WebKit 控件上装 capture 阶段的
   `GtkGestureDrag`。手势不能假设“整个顶栏都能拖”（顶栏模式里有标签），所以 UI 通过
-  `IDom::set_window_drag_region(x,y,w,h)` 报告**可拖矩形**：顶栏模式是左侧 132×46，
-  左栏模式是整宽×36（`w <= 0` 表示除右侧按钮外全宽）。命中后调
+  `IDom::set_window_drag_region(x,y,w,h)` 报告**可拖矩形**：顶栏模式是左侧 100×40，
+  左栏模式是整宽×36（`w <= 0` 表示除右侧按钮外全宽）；设置 chrome 从返回按钮之后
+  （x=36）开始，到窗口按钮之前。命中后调
   `gdk_toplevel_begin_move()`（带手势事件的时间戳）。X11 下 GDK 走
   `_NET_WM_MOVERESIZE`，Wayland 下是 `xdg_toplevel.move` 这个 compositor hint。单击/双击
   不会被手势吃掉，双击由页面 `dblclick` 切最大化。
 - **模态页不被 chrome 盖住**：设置/套餐是整窗 `modal-layer`。无边框时
   `.window[data-frameless="left"] > .modal-layer { top: var(--titlebar-h); }`、
   `.window[data-frameless="top"] > .modal-layer { top: var(--topbar-h); }`，否则打开的
-  设置页会盖住窗口按钮（用户明确指出的问题）。设置页自身改成**左上角返回箭头 + 当前
-  分区标题**（标题直接用左栏那个 label，不再固定写“设置”，也没有右上角关闭叉）。
+  设置页会盖住窗口按钮（用户明确指出的问题）。
+- **设置没有自己的头部栏**（无边框时）：打开设置后 chrome 取代标签条，变成
+  `[← 返回][分区标题 拖动区][窗口按钮]`，设置页直接从设置导航/内容开始；返回箭头在
+  拖动区之外（GTK 的命中区从 `kWindowButtonWidth` 开始），点击不会被当成拖窗口。浏览器 /
+  有系统标题栏的窗口没有这条 chrome，设置页仍保留自己的头部行（返回 + 分区标题）。
+  分区标题用左栏那个 label；文字本身不重要，只是沿用当前条目。
 - **Wayland 最大化还原**：`gtk_window_unmaximize()` 之后 Wayland 合成器可能仍保持
   最大化时的尺寸；宿主在最大化前记住浮动尺寸，还原时在 Wayland 上
   `gtk_window_set_default_size(saved_w, saved_h)`（GTK 文档：Wayland 上对已显示的窗口
