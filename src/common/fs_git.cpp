@@ -27,8 +27,11 @@ namespace {
 //
 // Windows has no fork/exec pair worth using here without adding a dependency,
 // so the command goes through _popen. The argument vector is quoted with the
-// standard Windows rules (double quotes, backslash escaping), and every path
-// passed in is repo-relative, so shell metacharacters cannot appear unescaped.
+// standard Windows rules (double quotes, backslash escaping). On POSIX every
+// argument is single-quoted: the old "quote only if it has whitespace" shortcut
+// left shell metacharacters bare, so `--format=%(HEAD)%1f%(refname:short)` was
+// parsed as a subshell and `git branch` failed as a syntax error on Linux
+// (Windows' cmd.exe has no such parsing, which is why only tests caught it).
 std::string quote_arg(const std::string& a) {
 #if defined(_WIN32)
   if (a.find_first_of(" \t\n\v\"") == std::string::npos) return a;
@@ -54,7 +57,9 @@ std::string quote_arg(const std::string& a) {
   out.push_back('"');
   return out;
 #else
-  if (a.find_first_of(" \t\n'\"\\$`") == std::string::npos) return a;
+  // Single-quote ALWAYS. Shell metacharacters (parentheses, `;`, `|`, `&`, `*`,
+  // `~`, `#`, ...) are not covered by the old whitespace-only condition, and an
+  // unquoted `%(` is a syntax error in sh.
   std::string out = "'";
   for (size_t i = 0; i < a.size(); ++i) {
     if (a[i] == '\'') out += "'\\''";

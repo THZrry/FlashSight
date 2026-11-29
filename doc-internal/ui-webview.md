@@ -110,10 +110,27 @@ wasm 挂载**之前**就能拦住页面。`startApp()` 是唯一的启动入口�
 就加载完了，那时 `onRuntimeInitialized` 会跳过启动，密码通过后必须由 `startApp()`
 补上，否则登录成功但界面空白。
 
+**启动条件必须是 runtime 就绪，不是"导出函数存在"**：emscripten 在 `fs_ui.js`
+解析时就把导出函数装成了转发 stub，wasm 实例化完成前它不是 undefined。此时调用
+stub 会把 `wasmExports[name]`（实例化前是 undefined）写回 `Module[name]` 再抛错，
+之后真正的 `onRuntimeInitialized` 看到导出函数没了直接返回——页面永久空白，连一个
+`/api/call` 都不会发。`index.html` 现在把 `onRuntimeInitialized` 注册放在加载
+`fs_ui.js` **之前**，并用 `__fsRuntimeReady` 而不是 `typeof Module._fs_ui_start`
+判断；`window.load` 在慢引擎（Linux/aarch64）上先到正是全黑的直接原因。
+
+**端口变化只由页面跟随**：`server.moved` 在 C++ 里只更新状态并刷新 `server.status`，
+**不再** `dom_.navigate()`。给 `location.href` 赋一个和当前相同的 URL 会整页重载；
+`--port N` 启动时如果先写设置再 attach 服务器，`restart()` 会把"从停止到启动"误判成
+端口变化并发出一条 `server.moved(N)`，页面每次连上 SSE 都回放它，于是每秒重载一次。
+现在：`--port` 的持久化在 `attach_server` 之前（没有 restart 回调就不会重绑）；
+`UiServer::restart` 只在监听器**已经在运行**且端口真的变化时才发 moved；跟随动作由
+`__fsServerMoved` 负责（先比较当前 URL，相同直接返回；不同则先探测新端口再
+`location.replace`）。
+
 ## 2. 静态资源内嵌
 
 三个变体都内嵌 `web/`（xmake 的 `pack_web_assets` 在 `fs_ui` 的 `before_build`
-里生成 `src/ui/ui_assets_gen.hpp`）：
+里生成 `build/gen/ui_assets_gen.hpp`）：
 
 - **Web**：`ui_server.cpp` 从内嵌表里按 URL 路径取字节（含 `fs_ui.js` / `fs_ui.wasm`）。
 - **Webview**：`ui_main_webview.cpp` 把 `style.css` + 两个图标 CSS 内联进
@@ -159,6 +176,8 @@ webview 只给两个原语：`webview_eval(w, js)`（无返回值）和
 
 | 现象 | 原因 |
 |---|---|
+| 窗口全黑，但事件绑定已建立 | `WebViewDom` 构造（`set_html` 之后、新文档尚未提交）就把节点 1 注册成 root，这次注册落在预导航文档里；真实文档里没有 root，所有 `append` 静默丢失（`bind` 仍会在游离节点上建立）。现在 glue 在 `DOMContentLoaded` 重新绑定 `#fs-root`，且 `N(1)` 每次从当前文档解析 root（`isConnected` 失效即重取），不再依赖那一次注册 |
+| 节点计数正常但页面全黑 | 3 秒超时兜底把“时间”当成“就绪”：本机约 900KB 内联 shell 的 DOMContentLoaded 要 3s 以上，超时每次先到，UI 被建进预导航文档。现在 ticker 每 300ms 用 `webview_eval` 问页面 `readyState!=='loading' && __fsDom && #fs-root`，只有页面报告就绪才挂载；`on_page_ready` 也只接受带 `root=1` 的载荷（预导航文档的 DCL 会被忽略） |
 | 窗口全黑，什么都不显示 | `webview_init()`（注册文档创建脚本）必须在**第一次 `set_html` 之前**调用，否则 glue 不会进入当前文档 |
 | 页面能渲染但点击无反应 | 用 PowerShell 模拟点击时坐标算错（窗口实际 1600x1025，脚本按 1294 算）。程序内 `webview_eval` 触发 `.click()` 是正常的，可用 `FS_UI_WEBVIEW_DEBUG=1` 验证 |
 | 点击后整页变空 | `insert_before` 没把 `ref` 传给 JS，导致 diff 重排时全部追加到末尾。现在 ref 走 `a` 槽位 |
@@ -182,7 +201,7 @@ webview 只给两个原语：`webview_eval(w, js)`（无返回值）和
 |---|---|---|
 | Windows | `3rdparty/mswebview2/include` + `compat-mingw`（补 `EventToken.h`），链 `shlwapi`（内置 loader 用 `PathFindFileNameW`） | WebView2 Runtime |
 | macOS | `add_frameworks("WebKit")` + `dl`（`webview.cc` 是纯 C++ 走 `objc_msgSend`，不需要 .mm） | 系统自带 |
-| Linux | `find_package("pkgconfig::gtk+-3.0")` + `pkgconfig::webkit2gtk-4.1` | `libgtk-3-0` + `libwebkit2gtk-4.1-0` |
+| Linux | `pkgconfig::gtk4` + `pkgconfig::webkitgtk-6.0`（webview 0.12 的 GTK4 分支由 `GTK_MAJOR_VERSION` 选择） | `libgtk-4-1` + `libwebkitgtk-6.0-4` |
 
 pkg-config 的结果按 `links` / `linkdirs` / `includedirs` 结构化传给 xmake，不要手工
 split 输出（会丢链接顺序，且路径含空格时会断）。

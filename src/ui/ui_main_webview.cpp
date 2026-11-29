@@ -153,9 +153,23 @@ void apply_window_icon(webview_t w) {
 }
 
 // JS glue calls this on DOMContentLoaded (before the C++ UI is mounted).
-void on_page_ready(const char*, const char*, void* arg) {
+void on_page_ready(const char* /*id*/, const char* req, void* arg) {
+  // Only a document that actually CONTAINS #fs-root can host the UI. A
+  // DOMContentLoaded in the pre-navigation document must not unlock mounting:
+  // that is exactly the "built the tree, then the real page replaced it"
+  // blank window. The current glue reports "... root=1"; a missing payload
+  // (older glue) is accepted for compatibility.
+  bool has_root = true;
+  if (req && std::strstr(req, "root=")) {
+    has_root = std::strstr(req, "root=1") != nullptr;
+  }
+  if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+    std::fprintf(stderr, "[webview] page_ready has_root=%d payload=%.160s\n",
+                 has_root ? 1 : 0, req ? req : "");
+    std::fflush(stderr);
+  }
   auto* flag = static_cast<std::atomic<bool>*>(arg);
-  if (flag) flag->store(true);
+  if (flag && has_root) flag->store(true);
 }
 
 }  // namespace
@@ -213,7 +227,8 @@ int run_webview_ui(FsApi* api) {
       std::shared_ptr<std::atomic<bool> > alive;
       std::shared_ptr<std::atomic<bool> > page_ready;
       std::shared_ptr<std::atomic<bool> > mounted;
-      std::chrono::steady_clock::time_point started;
+      // Throttle for the "is the document ready yet?" probe (see the ticker).
+      int64_t last_ready_probe_ms = 0;
     };
     std::shared_ptr<std::atomic<bool> > alive =
         std::make_shared<std::atomic<bool> >(true);
@@ -223,7 +238,6 @@ int run_webview_ui(FsApi* api) {
     ctx.alive = alive;
     ctx.page_ready = page_ready;
     ctx.mounted = mounted;
-    ctx.started = std::chrono::steady_clock::now();
     std::atomic<bool> running(true);
     std::thread ticker([&]() {
       while (running.load()) {
@@ -243,18 +257,48 @@ int run_webview_ui(FsApi* api) {
           // WebKit) the old synchronous mount made the real page replace the
           // already-built DOM and the window stayed blank.
           if (!c->mounted->load()) {
-            // Normal path: DOMContentLoaded called fs_ui_ready. Fallback: some
-            // WebKit builds do not run webview_init user scripts reliably; if
-            // the page has had time to load, mount anyway rather than stay
-            // blank forever.
-            const bool ready = c->page_ready->load();
-            const bool timeout =
-                std::chrono::steady_clock::now() - c->started >
-                std::chrono::seconds(3);
-            if (!ready && !timeout) return;
+            if (!c->page_ready->load()) {
+              // NOT a timeout. Building the UI into a document that is still
+              // loading (or that will be replaced) silently discards every DOM
+              // op: the window stays blank while the node counters look healthy.
+              // On this aarch64 box the ~900 KB inlined shell takes >3 s to
+              // reach DOMContentLoaded, so the old 3 s fallback mounted into the
+              // pre-navigation document every single time.
+              //
+              // Ask the page itself instead. The glue's fs_ui_ready binding may
+              // have been missed (it is a one-shot postMessage), but the DOM and
+              // __fsDom existing is real evidence that a mount is safe.
+              const int64_t now_ms = static_cast<int64_t>(
+                  std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count());
+              if (now_ms - c->last_ready_probe_ms >= 300) {
+                c->last_ready_probe_ms = now_ms;
+                webview_eval(wv,
+                    "try{if(typeof fs_ui_ready==='function'"
+                    "&&document.readyState!=='loading'"
+                    "&&globalThis.__fsDom"
+                    "&&document.getElementById('fs-root'))"
+                    "fs_ui_ready(document.URL+' fallback');}catch(e){}");
+              }
+              return;
+            }
+            if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+              std::fprintf(stderr, "[webview] mounting (page ready)\n");
+              std::fflush(stderr);
+            }
             c->app->mount();
             c->mounted->store(true);
             if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+              // A deliberately simple probe first: if even this produces no
+              // output, the eval path/bindings are missing rather than the big
+              // diagnostic script failing to parse.
+              webview_eval(wv,
+                  "try{fs_ui_fire(-7,'root='+(document.getElementById('fs-root')"
+                  "?document.getElementById('fs-root').children.length:-1)"
+                  "+' body='+document.body.innerHTML.length"
+                  "+' glue='+(typeof __fsDomBatch));}"
+                  "catch(e){try{fs_ui_fire(-8,'probe err '+e);}catch(e2){}}");
               webview_debug_probe(wv, c->dom);
             }
             return;

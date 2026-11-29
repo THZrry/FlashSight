@@ -193,9 +193,6 @@ int main(int argc, char** argv) {
   return fs::ui::run_webview_ui(&api);
 #endif
 #else
-  std::shared_ptr<fs::ui::UiServer> server =
-      std::make_shared<fs::ui::UiServer>();
-  attach_server(server, api, true);
   ServerCfg cfg = read_server_cfg(api);
   if (port <= 0) {
     port = cfg.port;
@@ -203,8 +200,16 @@ int main(int argc, char** argv) {
     // A --port on the command line overrides the saved setting, but the saved
     // setting is what every later rebind reads. Persist the override so the
     // config tells the truth (a later host change must not jump back).
+    //
+    // Write it BEFORE attach_server: settings_set on a server key calls
+    // apply_server_settings() -> restart(), which raced the start() below (it
+    // bound the port first, then restart tried to move from 0 to the same port
+    // and retired the SSE listener) and queued a bogus server.moved frame.
     api.settings_set(fs::kKeyServerPort, fs::Json(port), "");
   }
+  std::shared_ptr<fs::ui::UiServer> server =
+      std::make_shared<fs::ui::UiServer>();
+  attach_server(server, api, true);
   fs::FsResult r = server->start(port, cfg.host, cfg.password);
   if (!r.ok() && loopback_host(cfg.host) && port > 0) {
     // LOCAL port is a convenience, not a contract: if the preferred one is

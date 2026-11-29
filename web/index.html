@@ -124,13 +124,25 @@
       window.addEventListener('load', startApp, {once: true});
       return;
     }
-    if (!(window.Module && typeof window.Module._fs_ui_start === 'function')) {
+    // Being present as a function is NOT readiness: emscripten installs the
+    // exported functions as forwarding stubs the moment fs_ui.js is parsed.
+    // Calling a stub before the wasm instance exists makes it assign
+    // `wasmExports[name]` (undefined at that point) over the stub and then
+    // throw - after which onRuntimeInitialized sees no export and returns, so
+    // the UI never starts and not one /api/call is made. On a fast machine
+    // window.load loses that race anyway; on Linux/aarch64 the 2 MB module
+    // instantiates slower than the page loads, so it happened every time.
+    if (!window.__fsRuntimeReady) {
       window.__fsStartWhenReady = true;
       return;
     }
     window.__fsUiStarted = true;
-    gate.hidden = true;
-    window.Module._fs_ui_start();
+    try {
+      window.Module._fs_ui_start();
+    } catch (e) {
+      showFatal('UI start failed: ' + ((e && e.message) || e));
+      throw e;
+    }
   }
   window.__fsStartApp = startApp;
 
@@ -268,13 +280,14 @@
 })();
 </script>
 
-<script src="fs_ui.js"></script>
 <script>
-  // emscripten runtime ready -> start the C++ UI (unless the auth gate is up).
-  // If the gate is up, startApp() starts it once the password is accepted.
-  var Module = Module || {};
+  // Installed BEFORE the bundle. emscripten fires onRuntimeInitialized exactly
+  // once; assigning the callback AFTER fs_ui.js has run can miss it (and a
+  // cached/small module can initialize synchronously). Setting it up front also
+  // lets startApp() trust `__fsRuntimeReady` instead of probing for the
+  // exported function, which exists as a stub before the wasm instance does.
+  var Module = (window.Module = window.Module || {});
   Module.onRuntimeInitialized = function () {
-    if (typeof Module._fs_ui_start !== 'function') return;
     window.__fsRuntimeReady = true;
     var gate = document.getElementById('fs-auth');
     // onRuntimeInitialized can fire before window.load and before the auth
@@ -282,5 +295,6 @@
     if ((!gate || gate.hidden) && window.__fsStartApp) window.__fsStartApp();
   };
 </script>
+<script src="fs_ui.js"></script>
 </body>
 </html>

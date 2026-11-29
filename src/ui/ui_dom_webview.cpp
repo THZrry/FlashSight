@@ -178,7 +178,28 @@ const char* kGlueJs = R"JS(
     ev.preventDefault();
   }, { passive: false });
 
-  function N(i) { return S.nodes[i] || null; }
+  // Node 1 is the ROOT (#fs-root). The host registers it from C++ in the
+  // WebViewDom constructor, which runs right after webview_set_html() - the
+  // navigation has not committed yet, so that eval lands in the pre-navigation
+  // document (or is dropped before document-start scripts run). By the time the
+  // real page exists, the table has no root at all: every append then targets a
+  // null root, so the window stays empty while the event bindings are still
+  // created on detached nodes (exactly the Linux/WebKitGTK blank window; on
+  // WebView2 the eval happened to run after navigation).
+  //
+  // Resolve the root from the LIVE document instead of trusting the entry.
+  // `root` ops still work, they are just no longer the only chance to set it.
+  function rootNode() {
+    var r = S.nodes[1];
+    if (r && r.isConnected) return r;
+    r = document.getElementById('fs-root') || document.body;
+    if (r) { S.nodes[1] = r; r.__fsId = 1; }
+    return r;
+  }
+  function N(i) {
+    if (i === 1) return rootNode();
+    return S.nodes[i] || null;
+  }
   // Call a C++ binding. webview exposes bindings as plain JS functions taking
   // POSITIONAL arguments (it wraps them in a Promise internally), so `args`
   // must be spread - passing the array as one argument would deliver
@@ -984,10 +1005,20 @@ const char* kGlueJs = R"JS(
 })();
 // Tell C++ the document exists before it mounts the UI. On a slow engine the
 // old code built into the pre-navigation document and the real page replaced
-// it, leaving a blank window.
+// it, leaving a blank window. Node 1 is (re)bound to this document's #fs-root
+// here as well: the host's root registration ran before the navigation.
 (function () {
   function ready() {
-    try { if (typeof fs_ui_ready === 'function') fs_ui_ready(); } catch (e) {}
+    var S = globalThis.__fsDom;
+    var r = null;
+    if (S) {
+      r = document.getElementById('fs-root');
+      if (r) { S.nodes[1] = r; r.__fsId = 1; }
+    }
+    try {
+      if (typeof fs_ui_ready === 'function')
+        fs_ui_ready(document.URL + ' root=' + (r ? 1 : 0));
+    } catch (e) {}
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', ready);
@@ -1884,8 +1915,13 @@ void webview_debug_probe(webview_t w, void* /*dom*/) {
       "var nodes=0,binds=0;"
       "for(var k in S.handlers){var h=S.handlers[k];"
       "for(var q in h){if(h[q])binds++;}}"
-      "for(var i=1;i<S.nodes.length;i++){if(S.nodes[i])nodes++;}"
-      "fs_ui_fire(-4,'nodes='+nodes+' binds='+binds);"
+      // nodes is a MAP keyed by id, not an array: the old S.nodes.length loop
+      // counted zero forever and made a fully built UI look empty.
+      "for(var k in S.nodes){if(S.nodes[k])nodes++;}"
+      "var root=document.getElementById('fs-root');"
+      "fs_ui_fire(-4,'nodes='+nodes+' binds='+binds+' rootChildren='+"
+      "(root?root.children.length:-1)+' bodyLen='+document.body.innerHTML.length+"
+      "' text='+(document.body.innerText||'').slice(0,100).replace(/\\s+/g,' '));"
       "var t=document.querySelectorAll('.title-btn');"
       "fs_ui_fire(-5,'titleBtns='+t.length);"
       "if(t.length>1){t[0].click();"

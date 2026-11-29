@@ -5578,20 +5578,20 @@ void UiApp::on_backend_event(const std::string& event, const Json& payload) {
   ++event_count_;
   std::string sid = jsonutil::get<std::string>(payload, "sid", "");
   if (event == "server.moved") {
-    // The Web page is served BY the listener that is moving. Follow it to the
-    // new port using the SAME host the page was loaded from (127.0.0.1 stays
-    // local, a phone's LAN IP stays that IP); 0.0.0.0 is never a destination.
+    // The Web page is served BY the listener that is moving. The PAGE follows
+    // it (web/index.html: window.__fsServerMoved): only the page can probe the
+    // new port before replacing its location, and only the page can tell that
+    // the target is the URL it is already on.
+    //
+    // Do NOT navigate from here. This used to assign location.href, which
+    // reloads the document when the URL is unchanged; a replayed startup frame
+    // then produced an endless blank-page reload loop.
     int port = static_cast<int>(jsonutil::get_int(payload, "port", 0));
     std::string host = jsonutil::get<std::string>(payload, "host", "");
     update([&](AppState& s) {
       s.server_host = host;
       if (port > 0) s.server_port = port;
     });
-    std::string dest = dom_.location_host();
-    if (dest.empty() && host != "0.0.0.0") dest = host;
-    if (port > 0 && !dest.empty() && dest != "0.0.0.0") {
-      dom_.navigate("http://" + dest + ":" + itos(port) + "/");
-    }
     refresh_server_status();
     return;
   }

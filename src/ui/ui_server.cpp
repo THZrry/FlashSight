@@ -614,8 +614,15 @@ FsResult UiServer::restart(int port, const std::string& host,
   // desired settings and wakes it; if a rebind is already in flight the new
   // request replaces the pending one (last write wins - correct for a form).
   int old_port = impl_->port;
+  // A start-from-stopped is NOT a move. `--port N` used to write the setting
+  // before attach_server, which ran this path with old_port = 0 and queued a
+  // "server.moved" frame for the port the process was about to bind anyway.
+  // Every reconnecting page then replayed that frame, navigated to the URL it
+  // was already on, and reloaded in a loop. Only a listener that was serving
+  // something can move.
+  const bool was_running = impl_->running.load();
   int target_port = port > 0 ? port : old_port;
-  bool port_changed = target_port > 0 && target_port != old_port;
+  bool port_changed = was_running && target_port > 0 && target_port != old_port;
 
   // Tell the page where we are going BEFORE dropping the socket it uses. Do this
   // here (not in the worker) because the worker may sleep and coalesce; the frame

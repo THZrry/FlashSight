@@ -1,4 +1,4 @@
-﻿# FlashSight Notes
+# FlashSight Notes
 
 The process of project: P0 环境搭建
 
@@ -1985,4 +1985,16 @@ The process of project: P0 环境搭建
   - **Firefox 无任何 fetch**：`web/index.html` 的 auth IIFE 直接读 `sessionStorage`；在禁用 storage 的 Firefox（或异常隐私配置）会先抛 SecurityError，导致后面的 `/api/auth` fetch 根本不执行。现在读取/写入都 try/catch，并在窗口级 error/unhandledrejection 上显示右下角红色 `fs-fatal` 面板，不再只留空白 DOM。启动仍在 `window.load` 后执行。
   - **WebView 空白**：正常路径等 DOMContentLoaded 的 `fs_ui_ready`；如果某些 WebKitGTK 不执行 webview_init 用户脚本，3 秒后 ticker 兜底挂载 UI，避免永久空白。Windows 独立实例仍正常；Linux 实机需要下一次 CI/机器验证。
   - **验证**：520 用例 4572 断言全过；web/webview 已重链。
+
+<158>(ROOT CAUSE/FIX): Linux/aarch64 全黑的三个独立根因：Web 在 wasm 实例化前调用导出 stub；Webview 在预导航文档注册 root + 3 秒超时提前挂载；启动时的假 server.moved 与同 URL 导航造成整页重载环。附带 Linux 下 `git branch` 的 shell 引号错误。
+  - **Web（Firefox）一个 /api/call 都不发**：`web/index.html` 以 `typeof Module._fs_ui_start === 'function'` 判断 wasm 就绪。emscripten 在 `fs_ui.js` 解析时就把导出函数装成转发 stub；实例化前调用它先执行 `Module[name] = wasmExports[name]`（此时 `wasmExports` 还是 `{}`）再调用，于是 `Module._fs_ui_start` 被写成 undefined 并抛 `Module["_fs_ui_start"] is not a function`，随后真正的 `onRuntimeInitialized` 看到导出没了直接 return。`window.load` 在慢机器（Linux/aarch64 + 2MB wasm）上先到，Windows 上通常先就绪（未在实机复现），所以只在 Linux 暴露。
+  - **修复**：`onRuntimeInitialized` 的注册移到加载 `fs_ui.js` **之前**（缓存/同步初始化也不会漏），`startApp` 只看 `__fsRuntimeReady`，未就绪时只置 `__fsStartWhenReady` 等回调，绝不调用 stub。用 CI 产物的 wasm（emsdk 3.1.47）+ 修好的 index.html 经代理在 Firefox 161.0 实测：`runtimeReady=true`、`startType=function`、`/api/call` 正常、主页渲染。
+  - **Webview（WebKitGTK 6.0）全黑**：`WebViewDom` 在 `webview_set_html()` 之后立刻构造，构造函数 `call("root")` 把节点 1 注册成 `#fs-root`；导航还没提交，这次 eval 落在预导航文档（或 document-start 脚本之前），真实文档里 root 永远是空。mount 的 `append` 全部丢失，节点只留在 JS 表里（`bind` 仍建立，所以表现为“有 11 个绑定但页面空白”）。Windows/WebView2 上未复现（其 ExecuteScript 时机不同，推测执行时导航已提交）。
+  - **修复 1（root）**：glue 的 `N(1)` 每次从当前文档取 root（`isConnected` 失效即重取），`DOMContentLoaded` 的 `ready()` 也重新绑定 root。独立 webview 小程序复现：旧 glue mount 后 `#fs-root.innerHTML` 为空，新 glue 为 `HELLO-FROM-MOUNT`。
+  - **修复 2（挂载时机）**：3 秒超时兜底其实是“把时间当就绪”：本机 ~900KB 内联 shell 的 DOMContentLoaded 要 3s 以上，超时每次先到，UI 必然建进预导航文档。现在 ticker 每 300ms 用 `webview_eval` 检查 `document.readyState!=='loading' && __fsDom && #fs-root`，满足才调 `fs_ui_ready('fallback')`；`on_page_ready` 只接受带 `root=1` 的载荷（预导航文档的 DCL 被忽略）。实测 `page_ready has_root=1` → `mounting (page ready)` → `probe -4: nodes=39 binds=11 rootChildren=1 bodyLen=1227 text=主页 + 探索 项目 用量统计 …`，截图也可见完整主页。
+  - **Web 重载环（修好启动后才暴露）**：`--port N` 时 `main.cpp` 在 `attach_server` 之后写 `server.port`，触发 `apply_server_settings → UiServer::restart`；`old_port=0` 让 `restart` 认为端口变了，向事件环塞 `server.moved(N)`，随后 `start()` 又绑定同一端口。页面每次连上 SSE 都回放这条事件，`UiApp::on_backend_event` 里的 `dom_.navigate(同一 URL)` 等于 `location.href =` 自己 → 整页重载 → 再回放，约 1s 一次。实测 `performance.timeOrigin` 每秒变化、`document.referrer` 是自己。
+  - **修复**：`restart()` 只在“已经在运行且端口真的变化”时发 `server.moved`；`--port` 的持久化移到 `attach_server` 之前（没有 restart 回调时写设置不会重绑）；`UiApp` 不再从 C++ 导航 moved，跟随由页面 `__fsServerMoved` 负责（先比较当前 URL，再探测新端口后 `location.replace`），C++ 只更新状态/刷新 server.status。实测启动后 `/api/stream` 只有 keep-alive、无 moved 帧；页面 6s 内 timeOrigin 不变；`settings.set server.port=18998` 后页面跟到新端口并重新挂载，旧端口关闭。
+  - **Linux `git branch`**：`quote_arg` 的 POSIX 分支只在参数含空白时才加引号，`--format=%(HEAD)%1f%(refname:short)` 的括号被 shell 当成子 shell，`git branch` 直接语法错误（Windows cmd.exe 没这种解析，所以只在 Linux 的测试里暴露）。现在 POSIX 一律单引号。`git_branches` 用例通过。
+  - **构建**：本机 GCC 16 需要 `fs_highlight.cpp` 显式 `#include <cstddef>`（`ptrdiff_t`），否则 `flashsight-web` 直接编译失败（CI 的较旧 GCC 通过间接包含没事）。
+  - **验证**：Linux aarch64 全量构建（emcc 4.24.2，`EM_CACHE` 指到 temp/）通过；520 用例 4569 检查，只剩 2 条 GBK 用例失败（`fs_encoding.cpp` 的 GBK 解码只在 `_WIN32` 下实现，Linux 上“返回中文”的断言本来就过不了，与本轮无关）。Firefox 161.0 headless + Marionette 实测 Web 变体；WebKitGTK 6.0 实测 Webview 变体（`FS_UI_WEBVIEW_DEBUG=1` 的 probe + 截图）。CI aarch64 产物需下一轮 Actions 重新构建验证。
 
