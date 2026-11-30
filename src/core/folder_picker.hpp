@@ -8,6 +8,7 @@
 //   * default_search_roots : candidate roots for the drop resolution
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,11 @@ namespace fs {
 // Shows a folder chooser. Returns true and sets *out on OK; false on cancel
 // or when the platform has no picker.
 bool pick_folder_dialog(std::string* out);
+
+// The host may supply the portal parent window string ("wayland:<handle>" /
+// "x11:<id>"): xdg-desktop-portal uses it to make the chooser transient/modal
+// to the app. The Web server has no window and leaves it unset.
+void set_portal_parent_provider(std::function<std::string()> provider);
 
 // Shows a FILE chooser (same dialog, no FOS_PICKFOLDERS). `filter_desc` /
 // `filter_spec` are an optional Windows filter pair, e.g. ("可执行文件",

@@ -123,6 +123,8 @@ bool pick_file_dialog(std::string* out, const std::string& filter_desc,
   return ok;
 }
 
+void set_portal_parent_provider(std::function<std::string()>) {}
+
 bool reveal_in_file_manager(const std::string& path) {
   if (path.empty()) return false;
   // explorer has quirky exit codes; fire and forget
@@ -238,15 +240,237 @@ std::string find_folder_by_name(const std::vector<std::string>& roots,
 
 #else  // not Windows
 
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+
+#include <ghc/filesystem.hpp>
+
+#if defined(__linux__)
+// The Linux folder picker must run on the user's session: the WebView is GTK4
+// but the Web server is headless, so neither can be assumed to have GTK on the
+// calling thread. xdg-desktop-portal is the common ground: its FileChooser is
+// implemented by the desktop's own file manager (strata here) and GDBus only
+// needs the session bus, not a display connection.
+#include <gio/gio.h>
+#endif
 
 namespace fs {
+
+namespace {
+std::function<std::string()>& portal_parent_provider() {
+  static std::function<std::string()> p;
+  return p;
+}
+}  // namespace
+
+void set_portal_parent_provider(std::function<std::string()> provider) {
+  portal_parent_provider() = std::move(provider);
+}
+
+std::string lower_ascii(const std::string& s) {
+  std::string o = s;
+  std::transform(o.begin(), o.end(), o.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return o;
+}
+
+bool is_noise_dir(const std::string& name) {
+  static const char* noise[] = {
+      ".git", ".svn", ".hg", "node_modules", "build", "dist", ".cache",
+      ".local", ".config", ".npm", ".cargo", ".rustup", "target", ".venv",
+      "venv", "__pycache__", ".idea", ".vscode", "snap", "go", ".gradle",
+  };
+  std::string l = lower_ascii(name);
+  for (size_t i = 0; i < sizeof(noise) / sizeof(noise[0]); ++i) {
+    if (l == noise[i]) return true;
+  }
+  return false;
+}
+
+#if defined(__linux__)
+
+namespace {
+
+// The portal answers asynchronously on the Request object returned by OpenFile.
+struct PortalPick {
+  GMainLoop* loop = nullptr;
+  bool done = false;
+  bool timeout_fired = false;
+  bool ok = false;
+  std::string path;
+};
+
+void portal_response(GDBusConnection*, const gchar*, const gchar*, const gchar*,
+                     const gchar*, GVariant* params, gpointer user_data) {
+  PortalPick* p = static_cast<PortalPick*>(user_data);
+  if (p->done) return;
+  guint response = 2;
+  GVariant* results = nullptr;
+  g_variant_get(params, "(u@a{sv})", &response, &results);
+  if (std::getenv("FS_PORTAL_DEBUG")) {
+    std::fprintf(stderr, "[portal] response=%u\n", response);
+    std::fflush(stderr);
+  }
+  if (response == 0 && results) {
+    GVariant* uris = g_variant_lookup_value(results, "uris",
+                                            G_VARIANT_TYPE_STRING_ARRAY);
+    if (uris) {
+      gsize n = 0;
+      gchar** arr = g_variant_dup_strv(uris, &n);
+      if (n > 0 && arr[0]) {
+        GFile* f = g_file_new_for_uri(arr[0]);
+        if (f) {
+          char* path = g_file_get_path(f);
+          if (path) {
+            p->path = path;
+            p->ok = true;
+            g_free(path);
+          }
+          g_object_unref(f);
+        }
+      }
+      g_strfreev(arr);
+      g_variant_unref(uris);
+    }
+  }
+  if (results) g_variant_unref(results);
+  p->done = true;
+  if (p->loop) g_main_loop_quit(p->loop);
+}
+
+gboolean portal_timeout(gpointer data) {
+  PortalPick* p = static_cast<PortalPick*>(data);
+  p->done = true;
+  p->timeout_fired = true;
+  if (p->loop) g_main_loop_quit(p->loop);
+  return G_SOURCE_REMOVE;
+}
+
+std::string sanitize_sender(const char* unique) {
+  std::string s = unique ? unique : "";
+  if (!s.empty() && s[0] == ':') s.erase(0, 1);
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '.') s[i] = '_';
+  }
+  return s;
+}
+
+}  // namespace
+
+bool portal_pick(bool directory, const char* title, std::string* out) {
+  // A private thread-default context: the caller may be a backend worker or the
+  // GTK main thread, and the portal response must be dispatched where the
+  // subscription was made.
+  GMainContext* mctx = g_main_context_new();
+  g_main_context_push_thread_default(mctx);
+  GError* err = nullptr;
+  GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &err);
+  if (!bus) {
+    if (err) g_error_free(err);
+    g_main_context_pop_thread_default(mctx);
+    g_main_context_unref(mctx);
+    return false;
+  }
+
+  static guint seq = 0;
+  char token[80];
+  g_snprintf(token, sizeof token, "flashsight_folder_%u_%u",
+             static_cast<unsigned>(getpid()), ++seq);
+  // Predicted request path (the portal constructs it from the caller's unique
+  // name and handle_token). Subscribing before OpenFile avoids losing an
+  // immediate Response.
+  std::string request_path =
+      "/org/freedesktop/portal/desktop/request/" +
+      sanitize_sender(g_dbus_connection_get_unique_name(bus)) + "/" + token;
+
+  PortalPick p;
+  p.loop = g_main_loop_new(mctx, FALSE);
+  guint sub_pred = g_dbus_connection_signal_subscribe(
+      bus, "org.freedesktop.portal.Desktop",
+      "org.freedesktop.portal.Request", "Response", request_path.c_str(),
+      nullptr, G_DBUS_SIGNAL_FLAGS_NONE, portal_response, &p, nullptr);
+
+  std::string parent;
+  if (portal_parent_provider()) parent = portal_parent_provider()();
+  if (std::getenv("FS_PORTAL_DEBUG")) {
+    std::fprintf(stderr, "[portal] parent='%s' directory=%d\n",
+                 parent.c_str(), directory ? 1 : 0);
+    std::fflush(stderr);
+  }
+
+  GVariantBuilder opts;
+  g_variant_builder_init(&opts, G_VARIANT_TYPE_VARDICT);
+  g_variant_builder_add(&opts, "{sv}", "handle_token",
+                        g_variant_new_string(token));
+  g_variant_builder_add(&opts, "{sv}", "directory",
+                        g_variant_new_boolean(directory));
+  g_variant_builder_add(&opts, "{sv}", "multiple",
+                        g_variant_new_boolean(FALSE));
+  g_variant_builder_add(&opts, "{sv}", "modal",
+                        g_variant_new_boolean(TRUE));
+
+  GVariant* ret = g_dbus_connection_call_sync(
+      bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+      "org.freedesktop.portal.FileChooser", "OpenFile",
+      g_variant_new("(ssa{sv})", parent.c_str(),
+                    title ? title : "选择文件", &opts),
+      G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, 30000, nullptr, &err);
+  bool call_ok = ret != nullptr;
+  std::string returned;
+  guint sub_ret = 0;
+  if (ret) {
+    const gchar* handle = nullptr;
+    g_variant_get(ret, "(&o)", &handle);
+    if (handle) returned = handle;
+    g_variant_unref(ret);
+    if (!returned.empty() && returned != request_path) {
+      sub_ret = g_dbus_connection_signal_subscribe(
+          bus, "org.freedesktop.portal.Desktop",
+          "org.freedesktop.portal.Request", "Response", returned.c_str(),
+          nullptr, G_DBUS_SIGNAL_FLAGS_NONE, portal_response, &p, nullptr);
+    }
+  } else if (err) {
+    g_error_free(err);
+  }
+
+  if (call_ok) {
+    guint timeout = g_timeout_add_seconds(600, portal_timeout, &p);
+    g_main_loop_run(p.loop);
+    if (!p.timeout_fired) g_source_remove(timeout);
+  }
+  g_dbus_connection_signal_unsubscribe(bus, sub_pred);
+  if (sub_ret) g_dbus_connection_signal_unsubscribe(bus, sub_ret);
+  g_main_loop_unref(p.loop);
+  g_object_unref(bus);
+  g_main_context_pop_thread_default(mctx);
+  g_main_context_unref(mctx);
+  if (p.ok && out) *out = p.path;
+  return p.ok;
+}
+
+bool pick_folder_dialog(std::string* out) {
+  return portal_pick(true, "选择文件夹", out);
+}
+
+bool pick_file_dialog(std::string* out, const std::string& filter_desc,
+                      const std::string&) {
+  return portal_pick(false,
+                     filter_desc.empty() ? "选择文件" : filter_desc.c_str(), out);
+}
+
+#else  // !__linux__
 
 bool pick_folder_dialog(std::string*) { return false; }
 
 bool pick_file_dialog(std::string*, const std::string&, const std::string&) {
   return false;
 }
+
+#endif
 
 bool reveal_in_file_manager(const std::string& path) {
   if (path.empty()) return false;
@@ -269,13 +493,58 @@ bool open_path_with(const std::string& path, const std::string& app) {
 
 std::vector<std::string> default_search_roots() {
   std::vector<std::string> roots;
-  if (const char* home = std::getenv("HOME")) roots.push_back(home);
-  roots.push_back("/");
+  const char* home = std::getenv("HOME");
+  if (!home || !*home) return roots;
+  roots.push_back(home);
+  const char* subs[] = {"Desktop", "Documents", "Downloads", "Projects",
+                        "projects", "src", "code"};
+  for (size_t i = 0; i < sizeof(subs) / sizeof(subs[0]); ++i) {
+    std::string p = std::string(home) + "/" + subs[i];
+    std::error_code ec;
+    if (ghc::filesystem::is_directory(p, ec) && !ec) roots.push_back(p);
+  }
   return roots;
 }
 
-std::string find_folder_by_name(const std::vector<std::string>&,
-                                const std::string&, int) {
+std::string find_folder_by_name(const std::vector<std::string>& roots,
+                                const std::string& name, int depth) {
+  if (name.empty() || depth < 0) return "";
+  const std::string want = lower_ascii(name);
+  std::vector<std::pair<std::string, int> > level;
+  for (size_t i = 0; i < roots.size(); ++i) {
+    std::error_code ec;
+    if (ghc::filesystem::is_directory(roots[i], ec) && !ec) {
+      level.push_back(std::make_pair(roots[i], 0));
+    }
+  }
+  size_t visited = 0;
+  // BFS so shallow hits beat deep ones. The cap matters: a browser drop only
+  // carries the folder NAME, and scanning a whole home directory without a
+  // bound would freeze the backend.
+  while (!level.empty() && visited < 20000) {
+    std::vector<std::pair<std::string, int> > next;
+    for (size_t i = 0; i < level.size(); ++i) {
+      const std::string& dir = level[i].first;
+      int d = level[i].second;
+      std::error_code ec;
+      ghc::filesystem::directory_iterator it(dir, ec), end;
+      if (ec) continue;
+      for (; it != end; it.increment(ec)) {
+        if (ec) break;
+        if (++visited >= 20000) break;
+        ghc::filesystem::path p = it->path();
+        std::string fname = p.filename().string();
+        std::error_code ec2;
+        if (!ghc::filesystem::is_directory(p, ec2) || ec2) continue;
+        if (lower_ascii(fname) == want) return p.string();
+        if (d < depth && !is_noise_dir(fname)) {
+          next.push_back(std::make_pair(p.string(), d + 1));
+        }
+      }
+      if (visited >= 20000) break;
+    }
+    level.swap(next);
+  }
   return "";
 }
 

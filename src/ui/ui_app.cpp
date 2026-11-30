@@ -15933,6 +15933,20 @@ void UiApp::reopen_terminal_tab(const std::string& tid) {
   });
 }
 
+void UiApp::handle_native_drop(const std::string& kind, const std::string& path) {
+  if (path.empty()) return;
+  if (kind == "dir") {
+    // GTK gave us the real path, so there is nothing to resolve: open it.
+    call_async("project.open", Json{{"path", path}},
+               [this](const BackendResult& r) {
+      if (r.ok) toast(tr("已打开拖入的项目"));
+      load_projects();
+    });
+    return;
+  }
+  handle_drop("file", path);
+}
+
 void UiApp::handle_dropped_folder(const std::string& name) {  if (name.empty()) return;
   call_async("project.resolveDrop", Json{{"name", name}}, [this, name](const BackendResult& r) {
     if (!r.ok) return;

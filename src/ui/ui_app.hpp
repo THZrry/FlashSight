@@ -1295,6 +1295,10 @@ class UiApp {
   // (a folder is opened as a project; a file name / url / text goes to the
   // composer as an attachment reference)
   void handle_drop(const std::string& kind, const std::string& value);
+  // A drop that already carries an absolute path (GTK native DnD on the
+  // WebView). Unlike the DOM drop, a directory is opened directly instead of
+  // being resolved by name; the DOM (browser) path still uses handle_drop.
+  void handle_native_drop(const std::string& kind, const std::string& path);
   // handle a dropped folder name: resolve to a path, then open as project
   void handle_dropped_folder(const std::string& name);
   // an upload finished: insert the saved files' paths into the composer so the

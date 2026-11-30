@@ -2040,3 +2040,11 @@ The process of project: P0 环境搭建
   - **cursor**：`.tabs .tab` 从 `grab` 改为 `default`，只有 `.dragging` 才是 `grabbing`；不再 hover 就出现抓手。
   - **验证**：524 用例 4599 断言全过；web/webview/whaleui 重链；Windows 独立 webview 实例确认 topbar=32px、fill 存在、body 正常。Mac 链接仍待 CI。
 - <164> 套餐卡片移入供应商新建页；Windows 无边框/动画/双击；CI 发布 AppImage+zsync、dmg。
+<163>(FIX): Linux 文件夹/文件选择器改走 xdg-desktop-portal（GDBus）+ Webview 原生 GtkDropTarget + POSIX 名字搜索；修“打开文件夹/新建项目”在 Linux 上完全没反应、文件夹 DnD 丢绝对路径。
+  - **根因**：`src/core/folder_picker.cpp` 的非 Windows 分支 `pick_folder_dialog` 直接 `return false`，`find_folder_by_name` 直接 `return ""`；`project.pickFolder` 永远 `{cancelled:true}`，UI 静默返回。DnD glue 只取 `entry.name`/`files[0].name`，WebKit 的目录在 DOM 里拿不到路径，所以 strata 拖入也没反应/只得到名字。
+  - **文件夹/文件选择器**：Linux 用 GDBus 调 `org.freedesktop.portal.FileChooser.OpenFile`（`directory=true/false`，`handle_token`、`modal`），订阅 `org.freedesktop.portal.Request.Response`，解析 `uris` 得到绝对路径；GMainContext 用私有 thread-default，worker 线程/主线程都可调。Webview 导出 Wayland parent（`gdk_wayland_toplevel_export_handle` → `wayland:<handle>`）并通过 `set_portal_parent_provider` 传给 portal，strata 弹框正常、有 parent。Web 端没有窗口，parent 为空；portal 仍会弹 host 的框（远程用户看不到，这是语义/部署问题，不是浏览器选择器）。
+  - **xmake**：Linux 给 `fs_core` 和 `flashsight-web`/`flashsight-webview`/`fs_tests`/whaleui 加 `pkgconfig::glib-2.0`/`gio-2.0`（静态库的包链接不传播，exe 也要加）。
+  - **Webview DnD**：`ui_main_webview.cpp` 在 WebKit 子 widget 上装 capture 阶段 `GtkDropTarget`（`G_TYPE_FILE`/`GDK_TYPE_FILE_LIST`），`g_file_get_path` 得到绝对路径，目录判断后调新 public `UiApp::handle_native_drop`：目录 `project.open`，文件复用 `handle_drop("file", abs_path)`。
+  - **POSIX 名字搜索**：`find_folder_by_name` 有界 BFS（HOME + Desktop/Documents/Downloads/Projects/src/code，20000 项上限，跳过 build/node_modules 等），Web 端按名字 drop 不再必然 `notFound`。
+  - **实测**：strata → GTK4 probe：`ENTER formats=(null)`，`DROP type=GFile`（文件和目录都带绝对路径）→ 合成器/原生 DnD 正常，不是 compositor 缺失；应用内“打开文件夹”触发 `[portal] parent='wayland:...'` 并弹出 strata 框（截图 temp/wv-pick3.png）。524 用例 4597 检查，仅 2 条 GBK Windows-only 失败。
+  - **仍有限制**：Web DnD 只有浏览器给的 name（客户端文件不在 host 上时需上传）；附件 `<input type=file>` 仍只传 `f.name`；远程访问的 portal 框在 host 屏幕；Windows/macOS 未在本机编译（Linux-only 代码已用 `__linux__`/GTK guard 包住）。

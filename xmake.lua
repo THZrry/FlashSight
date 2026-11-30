@@ -182,6 +182,12 @@ if is_plat("linux", "bsd") then
     add_requires("pkgconfig::gtk4", "pkgconfig::webkitgtk-6.0",
                  {optional = true})
 end
+-- The Linux folder picker talks to xdg-desktop-portal over GDBus (glib/gio),
+-- so both fs_core itself and every executable linking it need these packages:
+-- xmake does not propagate package link lines through static dependencies.
+if is_plat("linux") then
+    add_requires("pkgconfig::glib-2.0", "pkgconfig::gio-2.0")
+end
 
 -- wasm needs a smaller include set (no mbedtls/httplib/md4c/reproc)
 wasm_includedirs = {
@@ -550,6 +556,9 @@ target("fs_core")
     set_kind("static")
     set_languages("c++14")
     add_includedirs(includedirs)
+    if is_plat("linux") then
+        add_packages("pkgconfig::glib-2.0", "pkgconfig::gio-2.0")
+    end
     add_files(dir_files("src/core", "src/agent", "src/tools",
                         "src/provider", "src/storage", "src/common", "src/term"))
     add_files("3rdparty/md4c-master/src/md4c.c",
@@ -885,6 +894,9 @@ target("flashsight-web")
     add_files("src/main.cpp")
     add_deps("fs_ui", "fs_core", "mbedtls_src")
     add_cxxflags("-Wall")
+    if is_plat("linux") then
+        add_packages("pkgconfig::glib-2.0", "pkgconfig::gio-2.0")
+    end
     if is_plat("macosx") then
         -- Symbols from fs_core: CFConstantString (CoreFoundation), CGWindow
         -- (CoreGraphics) and kSecPolicy* (Security). Frameworks on a static
@@ -919,6 +931,9 @@ target("flashsight-webview")
     if is_plat("linux", "bsd") then
         add_packages("pkgconfig::gtk4", "pkgconfig::webkitgtk-6.0")
     end
+    if is_plat("linux") then
+        add_packages("pkgconfig::glib-2.0", "pkgconfig::gio-2.0")
+    end
     if is_plat("macosx") then
         add_frameworks("Foundation", "CoreFoundation", "CoreGraphics", "Security",
                        "WebKit")
@@ -942,6 +957,9 @@ target("flashsight-whaleui")
     add_files("src/main.cpp")
     add_defines("FS_UI_WHALEUI")
     add_deps("fs_ui_host_whaleui", "fs_ui", "fs_core", "mbedtls_src")
+    if is_plat("linux") then
+        add_packages("pkgconfig::glib-2.0", "pkgconfig::gio-2.0")
+    end
     add_headerfiles(web_assets)
     add_cxxflags("-Wall")
     if is_plat("macosx") then
@@ -1019,6 +1037,9 @@ target("fs_tests")
     add_deps("fs_ui", "fs_core")
     add_deps("mbedtls_src")
     add_cxxflags("-Wall")
+    if is_plat("linux") then
+        add_packages("pkgconfig::glib-2.0", "pkgconfig::gio-2.0")
+    end
     if is_plat("macosx") then
         add_frameworks("Foundation", "CoreFoundation", "CoreGraphics", "Security")
     end
