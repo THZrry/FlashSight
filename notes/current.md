@@ -3661,3 +3661,11 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **调试钩子清除**：移除 `FS_UI_WEBVIEW_MAX_TEST` / `FS_UI_WEBVIEW_SETTINGS_TEST` 和 `webview_debug_window_info`（它们只在验证时用，避免把平台相关测试代码带进产物）。
   - **验证**：524 用例 4596 检查（仅 2 条 GBK）；WebKitGTK 截图确认普通顶栏与设置 chrome 都是 40px；设置 chrome 的返回用 DOM 点击验证 `settings=closed chrome=0`；Web 版设置头返回正常。
   - **CI（49 批）**：failed run 46288149034，`Build selected targets` 约 38s 失败，三平台 exit 127/255；本机用 CI 同版本 emsdk 3.1.61 重建 96aef60 的 `fs_ui_wasm` 成功（exit 0），本地全目标/测试通过。已移除唯一新增的系统头依赖；若仍失败需要日志里第一条 `error:`（或失败前 30 行）定位，可能是 CI 工具链/emsdk 环境而非源码。
+
+
+<163>(CI/UI): mbedTLS 线程层；顶栏回到 32px + 空白拖动区；标签 hover 不再 grab。
+  - **httplib/mbedTLS 编译错误**：新版 cpp-httplib 要求 mbedTLS 带 `MBEDTLS_THREADING_C`。应用确实从 server/provider/plan 多线程用 TLS，所以没有用 `CPPHTTPLIB_MBEDTLS_SINGLE_THREADED` 掩盖；改为全局 `MBEDTLS_THREADING_C` + `MBEDTLS_THREADING_ALT`，新增 `src/common/threading_alt.h`（C 兼容 `void*`），`fs_net_http.cpp` 用 `std::mutex` 实现四个回调并在第一个 TLS client 前调用 `mbedtls_threading_set_alt`。MinGW/llvm-mingw/POSIX 同一实现。
+  - **顶栏高度**：按用户要求从 40 回到 32px（`kTitleBarHeight` 与 CSS `--titlebar-h/--topbar-h` 同步），标签 26px；普通标题栏、topbar、设置 chrome 统一。
+  - **标签栏拖动窗口**：topbar 的 tabs 改为内容宽度，后面新增 `topbar-drag-fill`（剩余空白）作为真正的拖动区，双击最大化；拖动 tab 仍是重排，fill 不覆盖 tab。GTK `begin_move` 也实现了 pointer→`gdk_toplevel_begin_move`，并跳过已有 gesture 的矩形避免双移动。
+  - **cursor**：`.tabs .tab` 从 `grab` 改为 `default`，只有 `.dragging` 才是 `grabbing`；不再 hover 就出现抓手。
+  - **验证**：524 用例 4599 断言全过；web/webview/whaleui 重链；Windows 独立 webview 实例确认 topbar=32px、fill 存在、body 正常。Mac 链接仍待 CI。

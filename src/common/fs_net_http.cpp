@@ -5,14 +5,58 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <thread>
 
 #include "httplib.h"
 
+extern "C" {
+#include <mbedtls/threading.h>
+}
+
 namespace fs {
 
 namespace {
+
+// mbedtls is built with MBEDTLS_THREADING_C + ALT so httplib's TLS client can
+// be used from the server/provider/plan threads. std::mutex keeps the backend
+// identical on MinGW, llvm-mingw and POSIX; installed once before any TLS
+// context is created.
+void alt_mutex_init(mbedtls_threading_mutex_t* m) {
+  if (m) m->mutex = new std::mutex();
+}
+void alt_mutex_free(mbedtls_threading_mutex_t* m) {
+  if (!m) return;
+  delete static_cast<std::mutex*>(m->mutex);
+  m->mutex = nullptr;
+}
+int alt_mutex_lock(mbedtls_threading_mutex_t* m) {
+  if (!m || !m->mutex) return -1;
+  try {
+    static_cast<std::mutex*>(m->mutex)->lock();
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+int alt_mutex_unlock(mbedtls_threading_mutex_t* m) {
+  if (!m || !m->mutex) return -1;
+  try {
+    static_cast<std::mutex*>(m->mutex)->unlock();
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+void ensure_mbedtls_threading() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    mbedtls_threading_set_alt(alt_mutex_init, alt_mutex_free, alt_mutex_lock,
+                              alt_mutex_unlock);
+  });
+}
 
 // Closes the socket when the caller cancels. `on_chunk` is not invoked while a
 // read is blocked, so without this an idle/hung SSE stream could only be
@@ -124,7 +168,9 @@ FsResult execute_stream(Cli& cli, const HttpRequest& req, const std::string& pat
 
 }  // namespace
 
-HttplibNetClient::HttplibNetClient(const HttpRequest&) {}
+HttplibNetClient::HttplibNetClient(const HttpRequest&) {
+  ensure_mbedtls_threading();
+}
 HttplibNetClient::~HttplibNetClient() {}
 
 FsResult HttplibNetClient::request(const HttpRequest& req, HttpResponse* out) const {

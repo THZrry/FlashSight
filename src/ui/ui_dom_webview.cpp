@@ -1261,9 +1261,30 @@ void do_window_action(webview_t w, WindowAction a) {
   }
 }
 
-// The GTK path moves from the drag gesture (it has the real event sequence and
-// timestamp Wayland needs); a page-side press must not start a second move.
-void begin_move(webview_t) {}
+// The left handle/title strip is moved by the GTK gesture (it has the real
+// event sequence and timestamp Wayland wants). The merged top band's empty
+// fill has no gesture rectangle, so a page-side press there starts the move
+// explicitly; skip presses already inside the gesture rectangle to avoid a
+// double move.
+void begin_move(webview_t w) {
+  GtkWidget* widget = GTK_WIDGET(webview_get_window(w));
+  if (!widget) return;
+  GtkNative* native = gtk_widget_get_native(widget);
+  if (!native) return;
+  GdkSurface* surface = gtk_native_get_surface(native);
+  if (!surface || !GDK_IS_TOPLEVEL(surface)) return;
+  GdkSeat* seat = gdk_display_get_default_seat(gtk_widget_get_display(widget));
+  GdkDevice* device = seat ? gdk_seat_get_pointer(seat) : nullptr;
+  if (!device) return;
+  double x = 0, y = 0;
+  gdk_surface_get_device_position(surface, device, &x, &y, nullptr);
+  const bool in_gesture =
+      g_drag_h > 0 && y >= g_drag_y && y < g_drag_y + g_drag_h &&
+      x >= g_drag_x && (g_drag_w <= 0 || x < g_drag_x + g_drag_w);
+  if (in_gesture) return;
+  gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), device, 1, x, y,
+                          GDK_CURRENT_TIME);
+}
 
 #endif  // platform
 

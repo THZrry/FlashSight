@@ -6642,6 +6642,18 @@ void UiApp::build_shell_into(H& win) {
       topbar.key("topbar");
       topbar.add(build_drag_handle());
       topbar.add(strip);
+      // The tabs are content-sized; the empty part of the band is a real drag
+      // surface, so dragging anywhere that is not a tab/button moves the window.
+      H fill = el("div", "topbar-drag-fill");
+      fill.key("topbar-drag-fill");
+      fill.on(EventKind::kMouseDown, [this](const std::string&) {
+        dom_.begin_window_move();
+      });
+      fill.on(EventKind::kDblClick, [this](const std::string&) {
+        dom_.window_action(WindowAction::kToggleMaximize);
+        render();
+      });
+      topbar.add(fill);
       add_window_buttons(topbar, wcaps);
       win.add(topbar);
     } else {

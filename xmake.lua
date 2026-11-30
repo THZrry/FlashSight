@@ -258,6 +258,11 @@ end
 -- every HTTPS request failed with "Could not establish connection" while a
 -- standalone request in the same process succeeded.
 add_defines("CPPHTTPLIB_MBEDTLS_SUPPORT")
+-- Current cpp-httplib refuses to compile against a non-threaded mbedTLS. The
+-- app really does use TLS from the server, provider and plan threads, so enable
+-- the threading layer; fs_net_http.cpp installs std::mutex callbacks through
+-- MBEDTLS_THREADING_ALT (portable across MinGW/llvm-mingw/POSIX).
+add_defines("MBEDTLS_THREADING_C", "MBEDTLS_THREADING_ALT")
 
 -- collect cpp files of dirs that exist (empty dirs are not errors)
 function dir_files(...)
@@ -422,7 +427,7 @@ target("mbedtls_src")
     set_kind("static")
     set_languages("c99")
     add_includedirs("3rdparty/mbedtls-3.6.4/include",
-                    "3rdparty/mbedtls-3.6.4/library")
+                    "3rdparty/mbedtls-3.6.4/library", "src/common")
     add_files("3rdparty/mbedtls-3.6.4/library/*.c")
     -- mbedtls is third-party C: warnings here are not ours to fix.
     set_warnings("none")

@@ -102,7 +102,7 @@ constexpr int kWindowButtonWidth = 36;
 // ONE chrome height for every mode: the left-tabs title bar, the merged
 // top-tabs band and the settings chrome all use this, so switching layout or
 // opening settings never changes the band height.
-constexpr int kTitleBarHeight = 40;
+constexpr int kTitleBarHeight = 32;
 constexpr int kTitleBarButtonsWidth = 3 * kWindowButtonWidth;
 // Top-tab mode merges the title bar with the tab strip: one band, with a fixed
 // drag handle on the left (the app identity), the tabs, then the window

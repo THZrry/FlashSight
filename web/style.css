@@ -30,11 +30,11 @@
   --pop: var(--shadow-2);
   /* Custom title bar height when the native window is frameless. Must match
      kTitleBarHeight in src/ui/ui_dom.hpp (the host hit test uses it). */
-  --titlebar-h: 40px;
+  --titlebar-h: 32px;
   /* Top-tabs mode merges the title bar and the tab strip into one band; its
      height and the drag handle width must match kTopBarHeight / kDragHandle-
      Width in src/ui/ui_dom.hpp. */
-  --topbar-h: 40px;
+  --topbar-h: 32px;
   --drag-handle-w: 100px;
 }
 
@@ -449,7 +449,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 40px;
+  height: var(--topbar-h);
   background: var(--panel);
   border-bottom: 1px solid var(--border);
   padding: 0 8px;
@@ -487,7 +487,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 28px;
+  height: 26px;
   padding: 0 10px 0 12px;
   border: 1px solid transparent;
   border-radius: var(--radius);
@@ -526,7 +526,10 @@ html, body {
 .tabs .spacer { flex: 1; }
 
 /* --- tab drag: the dragged tab and its landing spot must be visible --- */
-.tabs .tab { cursor: grab; }
+/* A tab is clickable, not a grab handle: the hand/grab cursor only appeared on
+   hover and made every tab look draggable. Switch to grabbing only while an
+   actual drag is in progress. */
+.tabs .tab { cursor: default; }
 .tabs .tab.dragging { opacity: .35; cursor: grabbing; }
 .tabs .tab.drop-target {
   box-shadow: inset 2px 0 0 var(--accent), inset -2px 0 0 var(--accent);
@@ -3624,11 +3627,20 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   border-right: 1px solid var(--border);
 }
 .topbar .tabs {
-  flex: 1 1 auto;
+  /* Content-sized, so the blank area after the tabs belongs to the new drag
+     fill rather than being swallowed by the tab strip. */
+  flex: 0 1 auto;
   height: 100%;
   min-width: 0;
   border-bottom: 0;
   background: transparent;
+}
+/* Dragging this empty part of the merged band moves the window; dragging a tab
+   still reorders the tab (the fill never overlaps a tab). */
+.topbar-drag-fill {
+  flex: 1 1 0;
+  min-width: 12px;
+  cursor: default;
 }
 .topbar .titlebar-btn { height: var(--topbar-h); }
 
