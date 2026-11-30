@@ -3669,3 +3669,11 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **标签栏拖动窗口**：topbar 的 tabs 改为内容宽度，后面新增 `topbar-drag-fill`（剩余空白）作为真正的拖动区，双击最大化；拖动 tab 仍是重排，fill 不覆盖 tab。GTK `begin_move` 也实现了 pointer→`gdk_toplevel_begin_move`，并跳过已有 gesture 的矩形避免双移动。
   - **cursor**：`.tabs .tab` 从 `grab` 改为 `default`，只有 `.dragging` 才是 `grabbing`；不再 hover 就出现抓手。
   - **验证**：524 用例 4599 断言全过；web/webview/whaleui 重链；Windows 独立 webview 实例确认 topbar=32px、fill 存在、body 正常。Mac 链接仍待 CI。
+<164>(UI/CI): 套餐卡片移入“设置>供应商>新建”；Windows 无边框去掉空白边框并恢复系统动画；tag/release 发布 AppImage+zsync / dmg。
+  - **套餐位置**：`build_new_tab` 不再渲染 `build_plan_box`；卡片现在在 `设置 > 供应商 > 新建` 的右栏顶部（模板选择器之前）。三个入口都会 `load_plans()`：供应商标头的「新建」、无供应商时自动打开的创建页、点模板进入表单。会话新建页只剩项目卡片。测试改名 `uiapp_provider_new_shows_plan_cards_and_quota`，并断言 New 页没有 `plan-section`。
+  - **Windows 空白边框**：`WS_POPUP|WS_THICKFRAME` 仍保留（resize 需要），但子类化 `WM_NCCALCSIZE` 在 `wParam=true` 时返回 0，让客户区覆盖整个窗口；5px 边缘带由页面 `fs_ui_resize` → `WM_NCLBUTTONDOWN HTLEFT..HTBOTTOMRIGHT` 触发。最大化时 `WS_THICKFRAME` 会把窗口放大到工作区之外（实测 2061x1293 @ -6,-6，工作区 2048x1232），所以最大化分支把 `rgrc[0]` 夹到 `MONITORINFO::rcWork`；实测客户区正好等于工作区，内容不被裁切。
+  - **窗口动画**：最小化/最大化/还原改走 `PostMessage(WM_SYSCOMMAND, SC_MINIMIZE/SC_MAXIMIZE/SC_RESTORE)`，DWM 动画恢复（`ShowWindow` 不触发）。
+  - **双击最大化**：标题栏第一次 mousedown 已进入系统拖动循环，JS 的 `dblclick` 不可靠；`begin_move` 自己按 `GetDoubleClickTime()` 识别第二次按下并发送 `SC_MAXIMIZE/SC_RESTORE`，同时设 400ms 抑制窗，避免随后的 JS dblclick 再切回去。
+  - **边缘 resize 的平台边界**：边缘带只在 Windows/GTK 注入（`__fsEdgeResize`），且 `__fsFrameless !== 0` 时才生效；macOS 保留原生边框，不安装，避免吞掉客户区边缘 5px 的点击。光标用 `html[data-fs-edge="w"] * { cursor: w-resize !important }`，否则标签页自己的 `cursor:default` 会盖掉提示。GTK 新增真正的 `begin_resize`：HT 码映射 `GdkSurfaceEdge`，调用 `gdk_toplevel_begin_resize`。
+  - **GitHub 发布**：tag push 与 release 都发布（`draft:false`，tag 自动生成 release notes）。Linux 产出 AppImage + `zsyncmake` 生成的 `.zsync` 并删除 tar.gz；macOS 用 `hdiutil` 从暂存目录生成 web/webview 两个 dmg；上传前删除暂存目录，release 只挂载 zip/AppImage/.zsync/dmg。WhaleUI 全平台支持仍在，但 CI 矩阵继续禁用。
+  - **验证**：web/webview/whaleui 三目标重编，524 用例 4600 检查全过；workflow YAML 解析通过；独立数据根启动 webview，CDP 实测 topbar=32px、供应商新建页套餐卡片在顶部、New 页 `plan-section=false`、左右边缘光标与 `data-fs-edge` 正确翻转、最大化客户区=工作区。GTK/macOS 编译与动画观感仍需 CI/真机确认。

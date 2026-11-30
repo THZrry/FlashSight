@@ -3487,6 +3487,7 @@ void UiApp::load_providers() {
       }
     }
     bool picker_wants_default = false;
+    bool want_plans = false;
     std::string select_default;
     update([&](AppState& s) {
       s.providers = rows;
@@ -3511,8 +3512,13 @@ void UiApp::load_providers() {
                  rows.empty() && !provider_auto_opened_) {
         provider_auto_opened_ = true;
         s.provider_creating = true;
+        // The create pane shows the subscription cards at its top. This path
+        // (no providers yet) is an entry point too, so fetch them here as the
+        // 新建 button does.
+        want_plans = true;
       }
     });
+    if (want_plans) load_plans();
     if (picker_wants_default) load_picker_models(rows[0].id);
     if (!select_default.empty()) select_provider(select_default);
   });
@@ -7252,11 +7258,6 @@ VNodePtr UiApp::build_new_tab() {
   wrap.add(head);
   H body = el("div", "new-body");
   if (st_.search_query.empty()) {
-    // Connects first: a subscription is the top-level source of models, and a
-    // connected plan is mirrored into the provider list in Settings.
-    VNodePtr plans = build_plan_box();
-    plans->key = "new:plans";
-    body.add(plans);
     VNodePtr cards = build_home_projects();
     cards->key = "new:projects";
     body.add(cards);
@@ -11892,6 +11893,9 @@ VNodePtr UiApp::build_settings() {
         s.provider_creating = true;
         s.provider_selected.clear();
       });
+      // The subscription cards are part of the provider CREATE flow, not the
+      // New-session page: load them when this form becomes visible.
+      load_plans();
       fsdbg("provider new applied (creating %d)", static_cast<int>(st_.provider_creating));
     }, "primary"));
     list.add(lhead);
@@ -11933,6 +11937,14 @@ VNodePtr UiApp::build_settings() {
 
     H detail = el("div", "pv-detail");
     detail.key("pv-detail");
+    // Subscription plans are a LOGIN, so they belong at the top of the provider
+    // CREATE pane (before the template chooser and the form). A connected plan
+    // still appears in the left provider list; it is not on the New-session page.
+    if (st_.provider_creating) {
+      VNodePtr plans = build_plan_box();
+      plans->key = "provider:plans";
+      detail.add(plans);
+    }
 
     // The form is shared by "new" and "edit": 格式 is a fixed dropdown, the
     // template only pre-fills endpoint + headers, and 高级 holds headers.
@@ -14315,8 +14327,6 @@ void UiApp::open_modal_page(const std::string& page) {
   // build_settings must stay a pure function of state: when it kicked off a
   // load whose reply re-renders, the Web-service page looped forever.
   if (page == "settings" && backend_) load_settings_section(st_.settings_nav);
-  // Same rule for New: opening the page is the effect, build_* stays pure.
-  if (page == "new" && backend_) load_plans();
   render();
 }
 
@@ -14527,6 +14537,9 @@ void UiApp::select_provider(const std::string& id) {
 }
 
 void UiApp::begin_new_provider(const std::string& template_id) {
+  // The create pane leads with the subscription cards; a template click can be
+  // the first entry into this pane, so make sure they are fetched.
+  load_plans();
   // template picked: pre-fill endpoint + headers, then show the form. The
   // template only seeds values; 格式 stays user-editable in the dropdown.
   for (size_t i = 0; i < st_.provider_templates.size(); ++i) {

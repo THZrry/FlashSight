@@ -204,7 +204,7 @@ jobs:
           # GTK4 + WebKitGTK 6.0 are what the Linux webview backend compiles
           # against (see the webview_host target in xmake.lua).
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config file curl \
+            build-essential pkg-config file curl zsync \
             libgtk-4-dev libwebkitgtk-6.0-dev
 
       - name: Install Emscripten
@@ -425,6 +425,8 @@ jobs:
               "dist/flashsight-${VERSION}-${{ matrix.name }}-webview.AppImage" \
               "$VERSION" "${{ matrix.arch }}"
           fi
+          # Linux releases ship AppImage + zsync, not the generic tarball.
+          rm -f dist/*.tar.gz
 
       - name: Verify AppImages (Linux)
         if: startsWith(matrix.name, 'linux-')
@@ -433,7 +435,40 @@ jobs:
             size=$(stat -c%s "$f")
             echo "$f $size bytes"
             test "$size" -gt 1000000
+            # Delta-update metadata for installed AppImages.
+            zsyncmake -u "$(basename "$f")" -o "$f.zsync" "$f"
+            test -s "$f.zsync"
           done
+          ls -lh dist/*.AppImage dist/*.zsync
+
+      # macOS release artifact: dmg with the staged exe + README.
+      - name: Build DMGs (macOS)
+        if: startsWith(matrix.name, 'macos-')
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          if [ "${{ steps.want.outputs.web }}" = "1" ]; then
+            stage="dist/flashsight-${VERSION}-${{ matrix.name }}-web"
+            test -d "$stage"
+            hdiutil create -volname "FlashSight (web)" -srcfolder "$stage" \
+              -ov -format UDZO "dist/flashsight-${VERSION}-${{ matrix.name }}-web.dmg"
+          fi
+          if [ "${{ steps.want.outputs.webview }}" = "1" ]; then
+            stage="dist/flashsight-${VERSION}-${{ matrix.name }}-webview"
+            test -d "$stage"
+            hdiutil create -volname "FlashSight (webview)" -srcfolder "$stage" \
+              -ov -format UDZO "dist/flashsight-${VERSION}-${{ matrix.name }}-webview.dmg"
+          fi
+          # macOS releases ship dmg, not the generic tarball.
+          rm -f dist/*.tar.gz
+          ls -lh dist/*.dmg
+
+      # The staged directories are INPUT to the AppImage/dmg step, not release
+      # assets. Leaving them in dist made upload-artifact store folders; the
+      # release then expanded them instead of attaching just the archives.
+      - name: Normalize release assets
+        run: |
+          find dist -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+          ls -lh dist
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -465,7 +500,8 @@ jobs:
         with:
           files: dist/*
           tag_name: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
-          # A tag push has no release object yet; create one as a draft so the
-          # notes can be written before it goes public.
-          draft: ${{ github.event_name != 'release' }}
+          # A tag push has no release object yet; publish it directly (the
+          # release body is generated from commits). A release event attaches
+          # to the existing published release.
+          draft: false
           generate_release_notes: true

@@ -2958,9 +2958,9 @@ FS_TEST(uiapp_providers_page_auto_selects) {
   EXPECT_EQ(app.state().provider_selected, std::string("pr_a"));
 }
 
-// 新建页最上面是套餐连接卡片；连上的套餐显示套餐名、5h/周额度与剩余重置次数，
-// 未连接的显示连接/添加密钥。The plan cards used to live in Settings > 供应商.
-FS_TEST(uiapp_new_page_shows_plan_cards_and_quota) {
+// 套餐连接卡片在“设置 > 供应商 > 新建”顶部（不是新建会话页）；连上的套餐显示
+// 套餐名、5h/周额度与剩余重置次数，未连接的显示连接/添加密钥。
+FS_TEST(uiapp_provider_new_shows_plan_cards_and_quota) {
   NullDom dom;
   AppState st = AppState::make();
   class PlanUiBackend : public IUiBackend {
@@ -2998,7 +2998,14 @@ FS_TEST(uiapp_new_page_shows_plan_cards_and_quota) {
   } backend;
   UiApp app(dom, st, &backend);
   app.mount();
-  app.open_new_tab();
+  app.update([](AppState& s) {
+    s.modal_page = "settings";
+    s.settings_nav = "providers";
+    s.providers_loaded = true;
+    s.provider_creating = true;
+    s.pv_template_picked = false;
+  });
+  app.load_plans();
   EXPECT_TRUE(dump_has(dom, "plan-tile connected"));
   EXPECT_TRUE(dump_has(dom, "Claude Max"));
   EXPECT_TRUE(dump_has(dom, "5h"));
@@ -3007,6 +3014,10 @@ FS_TEST(uiapp_new_page_shows_plan_cards_and_quota) {
   EXPECT_TRUE(dump_has(dom, "Qwen Coding"));
   EXPECT_TRUE(dump_has(dom, "未连接"));
   EXPECT_TRUE(dump_has(dom, "添加密钥"));
+  // The New-session page must NOT show the provider login cards any more.
+  app.close_modal_page();
+  app.open_new_tab();
+  EXPECT_FALSE(dump_has(dom, "plan-section"));
 }
 
 FS_TEST(uiapp_side_panel_defaults_to_usage) {

@@ -1037,6 +1037,79 @@ const char* kGlueJs = R"JS(
     ready();
   }
 })();
+// Resize edges. The custom window covers the frame (WM_NCCALCSIZE on Windows,
+// gtk_window_set_decorated(FALSE) on GTK), so the native non-client edge is not
+// hit-testable. These 5px edge bands use the same "begin a resize" path as a
+// real frame; no blank border is reserved in the layout.
+// Only installed where the HOST says the window is frameless (Win32/GTK4): on
+// macOS the native frame still owns resizing, and an active band would swallow
+// presses in the 5px inside the client edge.
+(function () {
+  if (!window.__fsEdgeResize) return;
+  var edge = 0;
+  var names = {
+    10: 'w', 11: 'e', 12: 'n', 13: 'nw', 14: 'ne', 15: 's', 16: 'sw', 17: 'se'
+  };
+  var cursorFor = {
+    10: 'w-resize', 11: 'e-resize', 12: 'n-resize', 13: 'nw-resize',
+    14: 'ne-resize', 15: 's-resize', 16: 'sw-resize', 17: 'se-resize'
+  };
+  var styled = false;
+  // !important on DESCENDANTS: a child with its own cursor (tabs use
+  // cursor:default, buttons use pointer) would otherwise keep it inside the
+  // band, so the resize affordance would be invisible over the top strip.
+  function ensureStyle() {
+    if (styled || !document.documentElement) return;
+    styled = true;
+    var css = '';
+    for (var k in names) {
+      css += 'html[data-fs-edge="' + names[k] + '"],html[data-fs-edge="' +
+             names[k] + '"] *{cursor:' + cursorFor[k] + '!important}';
+    }
+    var st = document.createElement('style');
+    st.textContent = css;
+    (document.head || document.documentElement).appendChild(st);
+  }
+  function paint(e) {
+    if (e === edge) return;
+    edge = e;
+    ensureStyle();
+    if (!document.documentElement) return;
+    if (e) document.documentElement.setAttribute('data-fs-edge', names[e]);
+    else document.documentElement.removeAttribute('data-fs-edge');
+  }
+  function pick(ev) {
+    var x = ev.clientX, y = ev.clientY;
+    var w = window.innerWidth, h = window.innerHeight, b = 5;
+    var left = x < b, right = x >= w - b, top = y < b, bottom = y >= h - b;
+    if (top && left) return 13;
+    if (top && right) return 14;
+    if (bottom && left) return 16;
+    if (bottom && right) return 17;
+    if (left) return 10;
+    if (right) return 11;
+    if (top) return 12;
+    if (bottom) return 15;
+    return 0;
+  }
+  document.addEventListener('mousemove', function (ev) {
+    // The titlebar setting can be toggled live; never claim the edge while the
+    // native frame is back.
+    paint(window.__fsFrameless === 0 ? 0 : pick(ev));
+  }, true);
+  document.addEventListener('mousedown', function (ev) {
+    if (window.__fsFrameless === 0) return;
+    var e = pick(ev);
+    if (!e) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    paint(0);
+    try { if (typeof fs_ui_resize === 'function') fs_ui_resize(e); }
+    catch (err) {}
+  }, true);
+  document.addEventListener('mouseup', function () { paint(0); }, true);
+  window.addEventListener('blur', function () { paint(0); });
+})();
 )JS";
 
 // The glue above uses `post(name, args)` to call back into C++. webview exposes
@@ -1048,6 +1121,11 @@ const char* kPostJs = R"JS(
   globalThis.__fsPostReady = 1;
 })();
 )JS";
+
+// Opt-in flag for the border resize bands. Injected only on platforms whose
+// frameless window has no native resize edge (Win32 / GTK4), so the same glue
+// can serve macOS without swallowing presses inside its native frame.
+const char* kResizeInitJs = "window.__fsEdgeResize = 1;";
 
 // ---------------------------------------------------------------------------
 // Frameless window / custom title bar.
@@ -1077,6 +1155,40 @@ int g_drag_h = 0;
 
 #if defined(_WIN32)
 
+// A frameless WS_POPUP|WS_THICKFRAME window still reserves the thickframe
+// outside the client area: that was the blank band used only for resizing.
+// Keep WS_THICKFRAME (so WM_NCLBUTTONDOWN HTLEFT/... resizes), but make the
+// client cover the whole window with WM_NCCALCSIZE; the resize hit area is then
+// transparently overlaid by the JS edge handles.
+WNDPROC g_old_wndproc = nullptr;
+// Native caption double-click. The page's mousedown starts a caption move
+// immediately, so a JS dblclick is not reliable; track the two presses here.
+ULONGLONG g_last_title_down = 0;
+ULONGLONG g_suppress_toggle_until = 0;
+
+LRESULT CALLBACK frameless_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_NCCALCSIZE && wp) {
+    // Client = whole window for a floating window (removes the blank resize
+    // band). A MAXIMIZED WS_THICKFRAME window is inflated by the frame outside
+    // the work area, so keeping that rect would clip the top/left of the UI
+    // behind the screen edge; clamp the client to the monitor's work area.
+    if (::IsZoomed(hwnd)) {
+      NCCALCSIZE_PARAMS* p = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+      MONITORINFO mi;
+      mi.cbSize = sizeof(mi);
+      if (::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                            &mi)) {
+        p->rgrc[0] = mi.rcWork;
+      }
+    }
+    return 0;
+  }
+  if (g_old_wndproc) {
+    return ::CallWindowProcW(g_old_wndproc, hwnd, msg, wp, lp);
+  }
+  return ::DefWindowProcW(hwnd, msg, wp, lp);
+}
+
 void apply_frameless(webview_t w, bool on) {
   HWND hwnd = static_cast<HWND>(webview_get_window(w));
   if (!hwnd) return;
@@ -1086,10 +1198,19 @@ void apply_frameless(webview_t w, bool on) {
   if (on) {
     style &= ~(WS_CAPTION | WS_SYSMENU);
     style |= WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    if (!g_old_wndproc) {
+      g_old_wndproc = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(
+          hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(frameless_wndproc)));
+    }
   } else {
     style &= ~WS_POPUP;
     style |= WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX |
              WS_MAXIMIZEBOX;
+    if (g_old_wndproc) {
+      ::SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
+                          reinterpret_cast<LONG_PTR>(g_old_wndproc));
+      g_old_wndproc = nullptr;
+    }
   }
   ::SetWindowLongPtrW(hwnd, GWL_STYLE, style);
   ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
@@ -1109,10 +1230,18 @@ void do_window_action(webview_t w, WindowAction a) {
   }
   HWND hwnd = static_cast<HWND>(webview_get_window(w));
   if (!hwnd) return;
+  // WM_SYSCOMMAND, not ShowWindow: Windows runs its DWM minimize/maximize
+  // animation (and honors the user's animation setting) for the system command.
   switch (a) {
-    case WindowAction::kMinimize: ::ShowWindow(hwnd, SW_MINIMIZE); break;
+    case WindowAction::kMinimize:
+      ::PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+      break;
     case WindowAction::kToggleMaximize:
-      ::ShowWindow(hwnd, ::IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+      // A native double-click already toggled; the browser's dblclick event
+      // arrives just after and must not undo it.
+      if (::GetTickCount64() < g_suppress_toggle_until) break;
+      ::PostMessageW(hwnd, WM_SYSCOMMAND,
+                     ::IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
       break;
     case WindowAction::kClose: ::PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
   }
@@ -1126,8 +1255,29 @@ void do_window_action(webview_t w, WindowAction a) {
 void begin_move(webview_t w) {
   HWND hwnd = static_cast<HWND>(webview_get_window(w));
   if (!hwnd) return;
+  const ULONGLONG now = ::GetTickCount64();
+  if (g_last_title_down != 0 &&
+      now - g_last_title_down <= ::GetDoubleClickTime()) {
+    g_last_title_down = 0;
+    g_suppress_toggle_until = now + 400;
+    ::PostMessageW(hwnd, WM_SYSCOMMAND,
+                   ::IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+    return;
+  }
+  g_last_title_down = now;
   ::ReleaseCapture();
   ::SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+}
+
+// Edge overlays in the page report HTLEFT/HTTOP/...; WS_THICKFRAME is still
+// present, so this is a normal Windows resize with no reserved blank border.
+void begin_resize(webview_t w, int edge) {
+  if (edge < HTLEFT || edge > HTBOTTOMRIGHT) return;
+  if (!g_frameless_active) return;
+  HWND hwnd = static_cast<HWND>(webview_get_window(w));
+  if (!hwnd) return;
+  ::ReleaseCapture();
+  ::SendMessageW(hwnd, WM_NCLBUTTONDOWN, static_cast<WPARAM>(edge), 0);
 }
 
 #elif defined(__APPLE__)
@@ -1137,6 +1287,7 @@ void apply_frameless(webview_t, bool) {}
 bool is_maximized(webview_t) { return false; }
 void do_window_action(webview_t, WindowAction) {}
 void begin_move(webview_t) {}
+void begin_resize(webview_t, int) {}
 
 #else  // GTK 4: X11 and Wayland
 
@@ -1286,6 +1437,35 @@ void begin_move(webview_t w) {
                           GDK_CURRENT_TIME);
 }
 
+void begin_resize(webview_t w, int edge) {
+  if (!g_frameless_active) return;
+  GdkSurfaceEdge se;
+  switch (edge) {
+    case 10: se = GDK_SURFACE_EDGE_WEST; break;       // HTLEFT
+    case 11: se = GDK_SURFACE_EDGE_EAST; break;       // HTRIGHT
+    case 12: se = GDK_SURFACE_EDGE_NORTH; break;      // HTTOP
+    case 13: se = GDK_SURFACE_EDGE_NORTH_WEST; break; // HTTOPLEFT
+    case 14: se = GDK_SURFACE_EDGE_NORTH_EAST; break; // HTTOPRIGHT
+    case 15: se = GDK_SURFACE_EDGE_SOUTH; break;      // HTBOTTOM
+    case 16: se = GDK_SURFACE_EDGE_SOUTH_WEST; break; // HTBOTTOMLEFT
+    case 17: se = GDK_SURFACE_EDGE_SOUTH_EAST; break; // HTBOTTOMRIGHT
+    default: return;
+  }
+  GtkWidget* widget = GTK_WIDGET(webview_get_window(w));
+  if (!widget) return;
+  GtkNative* native = gtk_widget_get_native(widget);
+  if (!native) return;
+  GdkSurface* surface = gtk_native_get_surface(native);
+  if (!surface || !GDK_IS_TOPLEVEL(surface)) return;
+  GdkSeat* seat = gdk_display_get_default_seat(gtk_widget_get_display(widget));
+  GdkDevice* device = seat ? gdk_seat_get_pointer(seat) : nullptr;
+  if (!device) return;
+  double x = 0, y = 0;
+  gdk_surface_get_device_position(surface, device, &x, &y, nullptr);
+  gdk_toplevel_begin_resize(GDK_TOPLEVEL(surface), se, device, 1, x, y,
+                            GDK_CURRENT_TIME);
+}
+
 #endif  // platform
 
 class WebViewDom : public IDom {
@@ -1320,6 +1500,7 @@ class WebViewDom : public IDom {
   }
   void window_action(WindowAction a) override { do_window_action(w_, a); }
   void begin_window_move() override { begin_move(w_); }
+  void begin_window_resize(int edge) { begin_resize(w_, edge); }
   void set_window_drag_region(int x, int y, int w, int h) override {
     g_drag_x = x;
     g_drag_y = y;
@@ -2147,6 +2328,16 @@ void cb_global_key(const char* /*id*/, const char* req, void* /*arg*/) {
   }
 }
 
+void cb_window_resize(const char* /*id*/, const char* req, void* /*arg*/) {
+  WebViewDom* d = WebViewDom::g_dom;
+  if (!d) return;
+  try {
+    Json j = Json::parse(req ? req : "[]");
+    d->begin_window_resize(arg_int(j, 0));
+  } catch (...) {
+  }
+}
+
 void WebViewDom::install_bindings() {
   webview_bind(w_, "fs_ui_fire", cb_fire, nullptr);
   webview_bind(w_, "fs_ui_push", cb_push, nullptr);
@@ -2163,6 +2354,7 @@ void WebViewDom::install_bindings() {
   webview_bind(w_, "fs_ui_outside", cb_outside, nullptr);
   webview_bind(w_, "fs_ui_file_pick", cb_file_pick, nullptr);
   webview_bind(w_, "fs_ui_key", cb_global_key, nullptr);
+  webview_bind(w_, "fs_ui_resize", cb_window_resize, nullptr);
 }
 
 }  // namespace
@@ -2172,6 +2364,15 @@ void WebViewDom::install_bindings() {
 // a document loaded earlier never sees it (every call would then silently hit
 // an undefined `__fsDomCall` and the page stays blank).
 void webview_install_glue(webview_t w) {
+#if !defined(__APPLE__)
+  // Frameless windows need real edges because the frame is gone; macOS keeps
+  // its native frame and opts out.
+  webview_init(w, kResizeInitJs);
+  // The setting can already be applied at this point (the host does the window
+  // chrome before installing the glue); the edge bands read the current value.
+  webview_init(w, g_frameless_active ? "window.__fsFrameless=1;"
+                                     : "window.__fsFrameless=0;");
+#endif
   webview_init(w, kGlueJs);
   webview_eval(w, kPostJs);
 }
@@ -2219,6 +2420,10 @@ bool webview_frameless_default() { return webview_frameless_supported(); }
 void webview_apply_frameless(webview_t w, bool on) {
   g_frameless_active = on;
   apply_frameless(w, on);
+  // If a document already exists, tell the edge bands about the new state; a
+  // call made before navigation is harmless because install_glue seeds the
+  // value as an init script.
+  webview_eval(w, on ? "window.__fsFrameless=1" : "window.__fsFrameless=0");
 }
 
 bool webview_window_is_maximized(webview_t w) { return is_maximized(w); }

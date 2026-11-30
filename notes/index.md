@@ -2039,3 +2039,4 @@ The process of project: P0 环境搭建
   - **标签栏拖动窗口**：topbar 的 tabs 改为内容宽度，后面新增 `topbar-drag-fill`（剩余空白）作为真正的拖动区，双击最大化；拖动 tab 仍是重排，fill 不覆盖 tab。GTK `begin_move` 也实现了 pointer→`gdk_toplevel_begin_move`，并跳过已有 gesture 的矩形避免双移动。
   - **cursor**：`.tabs .tab` 从 `grab` 改为 `default`，只有 `.dragging` 才是 `grabbing`；不再 hover 就出现抓手。
   - **验证**：524 用例 4599 断言全过；web/webview/whaleui 重链；Windows 独立 webview 实例确认 topbar=32px、fill 存在、body 正常。Mac 链接仍待 CI。
+- <164> 套餐卡片移入供应商新建页；Windows 无边框/动画/双击；CI 发布 AppImage+zsync、dmg。
