@@ -69,8 +69,11 @@ class ProviderClient {
   FsResult chat(const ChatRequest& req, ChatResponse* out,
                 const StreamDeltaFn& on_delta = nullptr) const;
 
-  // testConnection：连通性 + 延迟 + 能力探测回填（provider.md §2）
-  FsResult test_connection(ChatResponse* out) const;
+  // testConnection：连通性 + 延迟 + 能力探测回填（provider.md §2）。
+  // `model` is the provider's own model id; the caller resolves it from the
+  // model table so a DeepSeek/Anthropic endpoint is not probed with gpt-4o-mini.
+  FsResult test_connection(ChatResponse* out,
+                           const std::string& model = std::string()) const;
 
   // 单测可覆盖的形态实现（内部用）
   FsResult chat_openai_chat(const ChatRequest& req, ChatResponse* out,

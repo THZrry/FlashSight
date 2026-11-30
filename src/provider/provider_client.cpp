@@ -641,9 +641,14 @@ FsResult ProviderClient::chat_anthropic(const ChatRequest& req, ChatResponse* ou
 }
 
 // ----- testConnection：轻量探活（发一条最小 chat 或 /models）-----
-FsResult ProviderClient::test_connection(ChatResponse* out) const {
+FsResult ProviderClient::test_connection(ChatResponse* out,
+                                         const std::string& model) const {
   ChatRequest req;
-  req.model = "gpt-4o-mini";  // 探活用最小模型；实际由调用方覆盖
+  // A generic OpenAI model name made the DeepSeek/Anthropic official endpoints
+  // fail with "model not found" even when the connection was fine. The caller
+  // passes one of the provider's own model ids; gpt-4o-mini remains the last
+  // resort for an unconfigured OpenAI-compatible provider.
+  req.model = model.empty() ? "gpt-4o-mini" : model;
   Json msg = Json::object();
   msg["role"] = "user";
   msg["content"] = "ping";

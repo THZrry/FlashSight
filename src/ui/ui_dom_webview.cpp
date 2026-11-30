@@ -1155,11 +1155,12 @@ int g_drag_h = 0;
 
 #if defined(_WIN32)
 
-// A frameless WS_POPUP|WS_THICKFRAME window still reserves the thickframe
-// outside the client area: that was the blank band used only for resizing.
-// Keep WS_THICKFRAME (so WM_NCLBUTTONDOWN HTLEFT/... resizes), but make the
-// client cover the whole window with WM_NCCALCSIZE; the resize hit area is then
-// transparently overlaid by the JS edge handles.
+// Keep the NORMAL overlapped-window styles (WS_CAPTION etc.) even when the
+// frame is hidden. Style bits are what make Windows treat the window as a
+// regular top-level window: a WS_POPUP window is treated as fullscreen when
+// maximized, so Windows hides the taskbar and skips the DWM minimize/maximize
+// animation. Visual framelessness comes from WM_NCCALCSIZE below (and, when
+// decorated, from the untouched default processing), never from WS_POPUP.
 WNDPROC g_old_wndproc = nullptr;
 // Native caption double-click. The page's mousedown starts a caption move
 // immediately, so a JS dblclick is not reliable; track the two presses here.
@@ -1169,9 +1170,12 @@ ULONGLONG g_suppress_toggle_until = 0;
 LRESULT CALLBACK frameless_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_NCCALCSIZE && wp) {
     // Client = whole window for a floating window (removes the blank resize
-    // band). A MAXIMIZED WS_THICKFRAME window is inflated by the frame outside
-    // the work area, so keeping that rect would clip the top/left of the UI
-    // behind the screen edge; clamp the client to the monitor's work area.
+    // band). MAXIMIZED: the native window rect is already right (the frame is
+    // offscreen on the sides and the taskbar stays visible because the window
+    // keeps its overlapped styles), but the frame is still part of the client
+    // rect; expose exactly the work area so the UI is not pushed 24px down by
+    // the caption. This only shapes the client, it does not replace the native
+    // maximize behavior.
     if (::IsZoomed(hwnd)) {
       NCCALCSIZE_PARAMS* p = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
       MONITORINFO mi;
@@ -1195,17 +1199,17 @@ void apply_frameless(webview_t w, bool on) {
   const bool was_maximized = ::IsZoomed(hwnd) != 0;
   if (was_maximized) ::ShowWindow(hwnd, SW_RESTORE);
   LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+  // Same style in both states: see the note above g_old_wndproc. Only the
+  // WM_NCCALCSIZE subclass is installed/removed.
+  style |= WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX |
+           WS_MAXIMIZEBOX;
+  style &= ~WS_POPUP;
   if (on) {
-    style &= ~(WS_CAPTION | WS_SYSMENU);
-    style |= WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
     if (!g_old_wndproc) {
       g_old_wndproc = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(
           hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(frameless_wndproc)));
     }
   } else {
-    style &= ~WS_POPUP;
-    style |= WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX |
-             WS_MAXIMIZEBOX;
     if (g_old_wndproc) {
       ::SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
                           reinterpret_cast<LONG_PTR>(g_old_wndproc));

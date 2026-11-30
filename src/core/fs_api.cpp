@@ -3808,9 +3808,32 @@ FsResult FsApi::provider_test_connection(const std::string& providerId) {
   if (conn.id.empty()) {
     return FsResult::error(ErrCode::kNotFound, "provider not found: " + providerId);
   }
+  // Probe with a model this provider actually knows. The old hard-coded
+  // gpt-4o-mini made "测试连接" fail on every non-OpenAI official endpoint
+  // (DeepSeek answered "Model Not Exist") even though the connection was fine.
+  std::string probe_model;
+  if (model_table_) {
+    std::vector<ModelEntry> models = model_table_->list_models(conn.id);
+    for (size_t i = 0; i < models.size(); ++i) {
+      if (models[i].enabled) {
+        probe_model = models[i].id;
+        break;
+      }
+    }
+    if (probe_model.empty() && !models.empty()) probe_model = models[0].id;
+  }
+  if (probe_model.empty()) {
+    if (conn.kind == ApiKind::kAnthropic) {
+      probe_model = "claude-3-5-haiku-latest";
+    } else if (conn.base_url.find("deepseek") != std::string::npos) {
+      probe_model = "deepseek-chat";
+    } else {
+      probe_model = "gpt-4o-mini";
+    }
+  }
   ProviderClient client(conn, net_.get());
   ChatResponse out;
-  FsResult r = client.test_connection(&out);
+  FsResult r = client.test_connection(&out, probe_model);
   if (!r.ok() || !out.error.empty()) {
     return FsResult::error(r.ok() ? ErrCode::kRemote : r.code,
                            out.error.empty() ? r.message : out.error);

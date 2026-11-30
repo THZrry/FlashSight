@@ -110,21 +110,53 @@ FsResult map_httplib_error(httplib::Error e) {
   }
 }
 
+bool ieq_ascii(const std::string& a, const char* b) {
+  size_t i = 0;
+  for (; i < a.size() && b[i]; ++i) {
+    char x = a[i], y = b[i];
+    if (x >= 'A' && x <= 'Z') x = static_cast<char>(x - 'A' + 'a');
+    if (y >= 'A' && y <= 'Z') y = static_cast<char>(y - 'A' + 'a');
+    if (x != y) return false;
+  }
+  return i == a.size() && b[i] == '\0';
+}
+
+// Copy request headers and pick the Content-Type out of them.
+//
+// httplib's Post/Put take a content_type argument and apply it with
+// Request::set_header, which only EMPLACES a header (it does not remove an
+// existing one). A request that already carried Content-Type therefore went
+// out with TWO identical Content-Type lines. OpenAI tolerates that; DeepSeek's
+// gateway rejects the request with a Content-Type/application-json error.
+// Passing exactly one header is the only safe shape, so the caller's value
+// becomes the argument and is removed from the header list.
+std::string take_content_type(const HttpRequest& req, httplib::Headers* out) {
+  std::string ct = "application/json";
+  for (auto& kv : req.headers) {
+    if (ieq_ascii(kv.first, "content-type")) {
+      if (!kv.second.empty()) ct = kv.second;
+      continue;
+    }
+    out->emplace(kv.first, kv.second);
+  }
+  return ct;
+}
+
 // httplib SSLClient/Client 无公共基类：模板按方法名执行请求
 template <typename Cli>
 FsResult execute(Cli& cli, const HttpRequest& req, const std::string& path,
                  HttpResponse* out) {
   httplib::Headers h;
-  for (auto& kv : req.headers) h.emplace(kv.first, kv.second);
+  const std::string ct = take_content_type(req, &h);
   httplib::Result res;
   if (req.method == "GET") {
     res = cli.Get(path.c_str(), h);
   } else if (req.method == "POST") {
-    res = cli.Post(path.c_str(), h, req.body, "application/json");
+    res = cli.Post(path.c_str(), h, req.body, ct);
   } else if (req.method == "DELETE") {
     res = cli.Delete(path.c_str(), h);
   } else if (req.method == "PUT") {
-    res = cli.Put(path.c_str(), h, req.body, "application/json");
+    res = cli.Put(path.c_str(), h, req.body, ct);
   } else {
     return FsResult::error(ErrCode::kInvalidArg, "unsupported method: " + req.method);
   }
@@ -143,7 +175,7 @@ FsResult execute_stream(Cli& cli, const HttpRequest& req, const std::string& pat
                         const std::function<bool(const char*, size_t)>& on_chunk,
                         HttpResponse* out) {
   httplib::Headers h;
-  for (auto& kv : req.headers) h.emplace(kv.first, kv.second);
+  const std::string ct = take_content_type(req, &h);
   httplib::ContentReceiver recv = [&on_chunk, out](const char* data, size_t len) {
     // Keep a copy so a non-streaming consumer still sees the whole body, and
     // forward it so a streaming one can render incrementally.
@@ -152,7 +184,7 @@ FsResult execute_stream(Cli& cli, const HttpRequest& req, const std::string& pat
   };
   httplib::Result res;
   if (req.method == "POST") {
-    res = cli.Post(path.c_str(), h, req.body, "application/json", recv);
+    res = cli.Post(path.c_str(), h, req.body, ct, recv);
   } else if (req.method == "GET") {
     res = cli.Get(path.c_str(), h, recv);
   } else {
