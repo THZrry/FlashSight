@@ -1162,35 +1162,20 @@ int g_drag_h = 0;
 // animation. Visual framelessness comes from WM_NCCALCSIZE below (and, when
 // decorated, from the untouched default processing), never from WS_POPUP.
 WNDPROC g_old_wndproc = nullptr;
-// Native caption double-click. The page's mousedown starts a caption move
-// immediately, so a JS dblclick is not reliable; instead the press waits for
-// actual MOVEMENT before Windows gets the caption drag. A press that is
-// released without moving therefore stays a normal click, and the second click
-// of a double-click can maximize (also handled by the page's dblclick path).
-// Without the delay the first press entered the modal move loop and swallowed
-// both the dblclick and the second mousedown.
+// Native caption double-click. The page's mousedown must NOT start a caption
+// move immediately: that enters a modal move loop and swallows the second
+// click. Instead the press takes CAPTURE (so the top-level sees the mouse
+// moves over the WebView child), and only a real movement hands the drag to
+// the OS. A press/release without movement stays an ordinary click.
 ULONGLONG g_last_title_down = 0;
 ULONGLONG g_suppress_toggle_until = 0;
-UINT_PTR g_title_drag_timer = 0;
 bool g_title_press = false;
+bool g_title_capture = false;
+bool g_title_dblclick = false;
 POINT g_title_start = {0, 0};
-const UINT_PTR kTitleDragTimerId = 0x5F17;  // per-window subclass timer
 
 LRESULT CALLBACK frameless_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  if (msg == WM_TIMER && wp == kTitleDragTimerId) {
-    if (!g_title_press) {
-      ::KillTimer(hwnd, kTitleDragTimerId);
-      g_title_drag_timer = 0;
-      return 0;
-    }
-    if (!(::GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
-      // A click, not a drag: leave g_last_title_down in place so a second
-      // press inside GetDoubleClickTime() becomes a maximize.
-      ::KillTimer(hwnd, kTitleDragTimerId);
-      g_title_drag_timer = 0;
-      g_title_press = false;
-      return 0;
-    }
+  if (msg == WM_MOUSEMOVE && g_title_press) {
     POINT p;
     ::GetCursorPos(&p);
     const int dx = p.x - g_title_start.x;
@@ -1199,17 +1184,51 @@ LRESULT CALLBACK frameless_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         dx <= -::GetSystemMetrics(SM_CXDRAG) ||
         dy >= ::GetSystemMetrics(SM_CYDRAG) ||
         dy <= -::GetSystemMetrics(SM_CYDRAG)) {
-      ::KillTimer(hwnd, kTitleDragTimerId);
-      g_title_drag_timer = 0;
       g_title_press = false;
+      g_title_capture = false;
+      g_title_dblclick = false;
       // Starting a drag must not arm the next press as a double-click.
       g_last_title_down = 0;
-      // The system move loop takes over from here; ReleaseCapture is not
-      // needed (the page kept the mouse messages until now).
+      if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+        std::fprintf(stderr, "[webview] title drag starts at %d,%d\n", p.x, p.y);
+        std::fflush(stderr);
+      }
+      ::ReleaseCapture();
+      // The system move loop takes over from here.
       ::SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION,
                      MAKELPARAM(p.x, p.y));
     }
     return 0;
+  }
+  if (msg == WM_LBUTTONUP && g_title_press) {
+    // A click. If it was the SECOND click of a double-click, maximize on the
+    // RELEASE: when the button is still down Windows ignores SC_MAXIMIZE while
+    // the WebView child holds mouse capture (this was why the native path did
+    // nothing even though the double-click was detected).
+    const bool dbl = g_title_dblclick;
+    g_title_press = false;
+    g_title_capture = false;
+    g_title_dblclick = false;
+    ::ReleaseCapture();
+    if (dbl) {
+      g_suppress_toggle_until = ::GetTickCount64() + 400;
+      ::SendMessageW(hwnd, WM_SYSCOMMAND,
+                     ::IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+      if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+        std::fprintf(stderr, "[webview] after maximize zoomed=%d\n",
+                     ::IsZoomed(hwnd) ? 1 : 0);
+        std::fflush(stderr);
+      }
+    } else if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+      std::fprintf(stderr, "[webview] title click (no drag)\n");
+      std::fflush(stderr);
+    }
+    return 0;
+  }
+  if (msg == WM_CAPTURECHANGED && g_title_press) {
+    g_title_press = false;
+    g_title_capture = false;
+    g_title_dblclick = false;
   }
   if (msg == WM_NCCALCSIZE && wp) {
     // Client = whole window for a floating window (removes the blank resize
@@ -1299,35 +1318,73 @@ void do_window_action(webview_t w, WindowAction a) {
 // #446). The page therefore hit-tests its own drag area and reports the press.
 //
 // Do NOT start the caption move on the press itself: that enters a modal move
-// loop and swallows the second click of a double-click. Record the press,
-// start a short timer, and only hand it to the OS (WM_NCLBUTTONDOWN HTCAPTION)
-// once the pointer has actually moved. A press/release without movement stays
-// an ordinary click, so the page's dblclick handler and the second begin_move
-// both see the double-click and maximize.
+// loop and swallows the second click. The press takes capture, a real movement
+// hands the drag to the OS, and a press/release without movement stays an
+// ordinary click. A second press is maximized on its RELEASE (SC_MAXIMIZE is
+// ignored while the WebView child still holds capture).
 void begin_move(webview_t w) {
   HWND hwnd = static_cast<HWND>(webview_get_window(w));
   if (!hwnd) return;
   const ULONGLONG now = ::GetTickCount64();
-  if (g_title_drag_timer) {
-    ::KillTimer(hwnd, kTitleDragTimerId);
-    g_title_drag_timer = 0;
+  if (g_title_press) {
+    g_title_press = false;
+    g_title_capture = false;
+    g_title_dblclick = false;
+    ::ReleaseCapture();
   }
-  g_title_press = false;
   if (g_last_title_down != 0 &&
       now - g_last_title_down <= ::GetDoubleClickTime()) {
+    if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+      std::fprintf(stderr, "[webview] double click (delta=%llu)\n",
+                   static_cast<unsigned long long>(now - g_last_title_down));
+      std::fflush(stderr);
+    }
     g_last_title_down = 0;
-    g_suppress_toggle_until = now + 400;
-    ::PostMessageW(hwnd, WM_SYSCOMMAND,
-                   ::IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+    const bool down = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    if (down) {
+      // Maximize on the RELEASE (see WM_LBUTTONUP): while the button is down
+      // and the WebView child holds capture, SC_MAXIMIZE is ignored.
+      g_title_dblclick = true;
+      g_title_press = true;
+      ::GetCursorPos(&g_title_start);
+      ::SetCapture(hwnd);
+      g_title_capture = (::GetCapture() == hwnd);
+    }
+    if (!g_title_capture) {
+      // Fast click already released (or capture refused): the button is up, so
+      // the system command applies immediately.
+      g_title_press = false;
+      g_title_dblclick = false;
+      g_suppress_toggle_until = now + 400;
+      ::SendMessageW(hwnd, WM_SYSCOMMAND,
+                     ::IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+    }
     return;
   }
   g_last_title_down = now;
   // The binding call is asynchronous (WebView2 IPC); a very fast click may
   // already be released here. Treat it as a click, not a drag.
-  if (!(::GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return;
+  const bool down = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+  if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
+    std::fprintf(stderr, "[webview] begin_move button=%d now=%llu last=%llu\n",
+                 down ? 1 : 0, static_cast<unsigned long long>(now),
+                 static_cast<unsigned long long>(g_last_title_down));
+    std::fflush(stderr);
+  }
+  if (!down) return;
   ::GetCursorPos(&g_title_start);
   g_title_press = true;
-  g_title_drag_timer = ::SetTimer(hwnd, kTitleDragTimerId, 10, nullptr);
+  // Capture lets this window see the first real move even though the pointer
+  // is over the WebView2 child. Without it the move never reached us and the
+  // window could not be dragged.
+  ::SetCapture(hwnd);
+  g_title_capture = (::GetCapture() == hwnd);
+  if (!g_title_capture) {
+    // Capture refusal is rare; fall back to the old immediate move so drag
+    // still works (double-click is then handled by the page's dblclick).
+    g_title_press = false;
+    ::SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+  }
 }
 
 // Edge overlays in the page report HTLEFT/HTTOP/...; WS_THICKFRAME is still

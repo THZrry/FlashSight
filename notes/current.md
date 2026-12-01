@@ -3698,3 +3698,7 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **半自动图标**：Font Awesome subset 没有 `fa-user-shield`，改用已打包的 `fa-shield-halved`（模式按钮、模式菜单、权限档共用）。
   - **自动模式不再询问**：`needs_approval` 对 `opts_.context.auto_mode` 直接放行，不再只依赖 stored permission=full（升级确认失败时仍会弹文件权限）；半自动仍是项目内放行/系统操作询问，手动仍逐次询问。测试补 auto + approve + 项目外写 不弹 permission.prompt。
   - **验证**：526 用例 4610 检查全过；web/webview/whaleui 重编（官方 exe 已解锁并重链）；CDP 实测双击最大化、统一供应商页截图无原生标题栏；DeepSeek 真实 key 仍未在本机测试，但 SSE 单测覆盖了该响应形态。GTK/macOS 仍待 CI。
+<167>(FIX): 标题栏拖动/双击最终实现（capture + 移动阈值 + 第二次释放时最大化）。
+  - **timer 方案拖动失效**：WM_TIMER 在 WebView2 鼠标事件流里被延迟，真实拖动时 timer 几乎在松手前才触发，窗口不动。改为 mousedown 时对顶层 `SetCapture`，顶层直接收到 WebView 子窗口上方的 `WM_MOUSEMOVE`；移动超过 `SM_CXDRAG/SM_CYDRAG` 才 `ReleaseCapture` 并发送 `WM_NCLBUTTONDOWN HTCAPTION`。实测真实鼠标拖动窗口从 (154,154) 移到 (264,176)。
+  - **双击最大化改为第二次释放时执行**：capture 会吞掉第一次 mouseup，但第二次 JS mousedown 仍会到达；在第二次按下时只记录 `g_title_dblclick` 并继续 capture，`WM_LBUTTONUP` 时再发 `WM_SYSCOMMAND SC_MAXIMIZE/SC_RESTORE`。之前按下时就发会被 Windows 忽略（按钮仍按下 + WebView 子窗口持有 capture），日志里看到 `double click` 但 `zoomed=0`。实测 `zoomed=True`。
+  - **重链**：webview host 与官方 `flashsight-webview.exe` 已重编；debug 日志（`FS_UI_WEBVIEW_DEBUG`）保留 begin_move/drag/zoomed 便于下次定位。

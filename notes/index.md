@@ -2050,3 +2050,4 @@ The process of project: P0 环境搭建
   - **仍有限制**：Web DnD 只有浏览器给的 name（客户端文件不在 host 上时需上传）；附件 `<input type=file>` 仍只传 `f.name`；远程访问的 portal 框在 host 屏幕；Windows/macOS 未在本机编译（Linux-only 代码已用 `__linux__`/GTK guard 包住）。
 - <165> Windows 最大化恢复原生动画/任务栏；DeepSeek 修复重复 Content-Type 与测试模型。
 - <166> 流式重复（双重 mount）；标题栏双击；Responses SSE；套餐/新建统一；自动模式免询问。
+- <167> 标题栏拖动改 capture；双击在第二次释放时最大化（实测通过）。
