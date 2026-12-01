@@ -102,7 +102,12 @@ bool AgentLoop::is_high_risk(const std::string& tool) const {
 //   permissive  : 项目内的写/删直接放行；系统级操作要问
 //   full        : 不问
 bool AgentLoop::needs_approval(const std::string& tool, const Json& args) const {
-  if (opts_.permission == "full") return false;
+  // AUTO MODE IS UNATTENDED BY DEFINITION. It already continues rounds without
+  // asking; pausing on a file/terminal approval contradicts the mode and was
+  // reported as "自动模式还会弹窗询问文件处理". Do not rely only on the stored
+  // permission being "full": a failed/not-yet-confirmed upgrade left it at
+  // permissive and the prompt came back.
+  if (opts_.permission == "full" || opts_.context.auto_mode) return false;
   if (tool == "fetch_url" || tool == "search_web" ||
       tool.rfind("terminal_", 0) == 0) {
     return true;

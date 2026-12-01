@@ -54,8 +54,13 @@ std::string http_error_text(const HttpResponse& resp) {
 // no real provider sends, so the cache-hit rate stayed empty forever.
 void apply_usage(const Json& u, ChatResponse* out) {
   if (!out || !u.is_object()) return;
+  // Chat Completions says prompt/completion_tokens; the Responses API says
+  // input/output_tokens. Both reach the same fields so the water level and the
+  // cache-hit rate work for either shape.
   int64_t pin = jsonutil::get_int(u, "prompt_tokens", 0);
+  if (pin <= 0) pin = jsonutil::get_int(u, "input_tokens", 0);
   int64_t pout = jsonutil::get_int(u, "completion_tokens", 0);
+  if (pout <= 0) pout = jsonutil::get_int(u, "output_tokens", 0);
   if (pin > 0) out->in_tokens = pin;
   if (pout > 0) out->out_tokens = pout;
   // Any of these keys means the endpoint reports caching at all. The flag is
@@ -64,17 +69,28 @@ void apply_usage(const Json& u, ChatResponse* out) {
                          u.contains("prompt_cache_hit_tokens") ||
                          u.contains("prompt_cache_miss_tokens") ||
                          u.contains("cache_read_input_tokens") ||
+                         u.contains("cached_input_tokens") ||
                          (u.contains("prompt_tokens_details") &&
                           u["prompt_tokens_details"].is_object() &&
-                          u["prompt_tokens_details"].contains("cached_tokens"));
+                          u["prompt_tokens_details"].contains("cached_tokens")) ||
+                         (u.contains("input_tokens_details") &&
+                          u["input_tokens_details"].is_object() &&
+                          u["input_tokens_details"].contains("cached_tokens"));
   if (any_cache_field) out->cache_known = true;
   int64_t pcache = jsonutil::get_int(u, "prompt_tokens_cached", 0);
+  if (pcache == 0 && u.contains("cached_input_tokens")) {
+    pcache = jsonutil::get_int(u, "cached_input_tokens", 0);  // Responses API
+  }
   if (pcache == 0 && u.contains("prompt_cache_hit_tokens")) {
     pcache = jsonutil::get_int(u, "prompt_cache_hit_tokens", 0);  // DeepSeek
   }
   if (pcache == 0 && u.contains("prompt_tokens_details") &&
       u["prompt_tokens_details"].is_object()) {
     pcache = jsonutil::get_int(u["prompt_tokens_details"], "cached_tokens", 0);
+  }
+  if (pcache == 0 && u.contains("input_tokens_details") &&
+      u["input_tokens_details"].is_object()) {
+    pcache = jsonutil::get_int(u["input_tokens_details"], "cached_tokens", 0);
   }
   if (pcache == 0 && u.contains("cache_read_input_tokens")) {  // Anthropic
     pcache = jsonutil::get_int(u, "cache_read_input_tokens", 0);
@@ -85,6 +101,47 @@ void apply_usage(const Json& u, ChatResponse* out) {
   if (pcache == 0 && pin > 0 && u.contains("prompt_cache_miss_tokens")) {
     int64_t miss = jsonutil::get_int(u, "prompt_cache_miss_tokens", 0);
     if (miss > 0 && miss < pin) out->cache_tokens = pin - miss;
+  }
+}
+
+// Fill text / usage / tool calls from an OpenAI Responses API object. `body`
+// is either the plain /responses JSON or a streamed `response.completed` frame
+// (which nests the real object under "response"). When `take_text` is false the
+// text was already delivered as `response.output_text.delta` events and only
+// usage/tool calls are wanted.
+void apply_response_payload(const Json& body, ChatResponse* out, bool take_text) {
+  if (!out || !body.is_object()) return;
+  const Json& r = (body.contains("response") && body["response"].is_object())
+                      ? body["response"] : body;
+  if (r.contains("usage")) apply_usage(r["usage"], out);
+  Json output = r.contains("output") && r["output"].is_array()
+                    ? r["output"] : Json::array();
+  for (size_t i = 0; i < output.size(); ++i) {
+    const Json& item = output[i];
+    if (!item.is_object()) continue;
+    std::string type = jsonutil::get<std::string>(item, "type", "");
+    if (type == "function_call") {
+      Json call = Json::object();
+      std::string id = jsonutil::get<std::string>(item, "call_id", "");
+      if (id.empty()) id = jsonutil::get<std::string>(item, "id", "");
+      call["id"] = id;
+      call["name"] = jsonutil::get<std::string>(item, "name", "");
+      // Arguments are a JSON string in the Responses API; normalize_tool_call
+      // parses a string top-level "args" too.
+      call["args"] = jsonutil::get<std::string>(item, "arguments", "");
+      if (!call["name"].get<std::string>().empty()) out->tool_calls.push_back(call);
+      continue;
+    }
+    if (!take_text) continue;
+    Json content = item.contains("content") && item["content"].is_array()
+                       ? item["content"] : Json::array();
+    for (size_t c = 0; c < content.size(); ++c) {
+      if (!content[c].is_object()) continue;
+      std::string ct = jsonutil::get<std::string>(content[c], "type", "");
+      if (ct == "output_text" || ct == "text") {
+        out->text += jsonutil::get<std::string>(content[c], "text", "");
+      }
+    }
   }
 }
 
@@ -456,6 +513,89 @@ FsResult ProviderClient::chat_openai_response(const ChatRequest& req, ChatRespon
   http.cancel = req.cancel;
 
   HttpResponse resp;
+  // The Responses API streams as SSE too. The old code always used the plain
+  // request path, so stream=true returned `event: response.output_text.delta`
+  // lines and the JSON parse of the whole body failed - the "response parse
+  // failed" the user saw on DeepSeek's official /responses endpoint.
+  if (req.stream) {
+    bool saw_sse = false;
+    bool streamed_text = false;
+    SseReader reader;
+    FsResult nr = net_->request_stream(http, [&](const char* data, size_t len) {
+      if (req.cancel && req.cancel()) return false;
+      std::vector<std::string> payloads;
+      reader.feed(data, len, &payloads);
+      for (size_t i = 0; i < payloads.size(); ++i) {
+        if (payloads[i] == "[DONE]") continue;
+        try {
+          Json d = Json::parse(payloads[i]);
+          std::string type = jsonutil::get<std::string>(d, "type", "");
+          if (type == "response.output_text.delta") {
+            std::string piece = jsonutil::get<std::string>(d, "delta", "");
+            if (!piece.empty()) {
+              saw_sse = true;
+              streamed_text = true;
+              out->text += piece;
+              if (on_delta) on_delta(piece);
+            }
+          } else if (type == "response.reasoning_text.delta" ||
+                     type == "response.reasoning_summary_text.delta") {
+            std::string piece = jsonutil::get<std::string>(d, "delta", "");
+            if (!piece.empty()) {
+              out->thinking += piece;
+              if (req.reasoning_delta) req.reasoning_delta(piece);
+            }
+          } else if (type == "response.completed") {
+            saw_sse = true;
+            // Text already arrived as deltas; take only usage/tool calls.
+            apply_response_payload(d, out, !streamed_text);
+          } else if (type == "response.failed" || type == "error") {
+            saw_sse = true;
+            Json err = d.contains("error") && d["error"].is_object()
+                           ? d["error"] : Json::object();
+            std::string msg = jsonutil::get<std::string>(err, "message", "");
+            if (msg.empty() && d.contains("response") &&
+                d["response"].is_object() && d["response"].contains("error")) {
+              Json e2 = d["response"]["error"];
+              if (e2.is_object()) {
+                msg = jsonutil::get<std::string>(e2, "message", "");
+              } else if (e2.is_string()) {
+                msg = e2.get<std::string>();
+              }
+            }
+            if (!msg.empty()) out->error = msg;
+          }
+        } catch (...) {
+          // A malformed/partial event must not kill the stream.
+        }
+      }
+      return true;
+    }, &resp);
+    if (!nr.ok()) return nr;
+    out->http_status = resp.status;
+    if (resp.status != 200) {
+      out->error = http_error_text(resp);
+      return FsResult::error(ErrCode::kRemote, out->error);
+    }
+    if (!saw_sse) {
+      // The endpoint ignored "stream": true and answered with one JSON body.
+      try {
+        Json j = Json::parse(resp.body);
+        apply_response_payload(j, out, true);
+      } catch (...) {
+        out->error = "response parse failed";
+        return FsResult::error(ErrCode::kParse, out->error);
+      }
+    }
+    if (on_delta && !streamed_text && !out->text.empty()) on_delta(out->text);
+    out->cost_kind = conn_.has_quota ? conn_.quota_kind : "unknown";
+    out->cost = conn_.has_quota ? conn_.quota_value : 0.0;
+    if (!out->error.empty()) {
+      return FsResult::error(ErrCode::kRemote, out->error);
+    }
+    return FsResult::success();
+  }
+
   FsResult nr = net_->request(http, &resp);
   if (!nr.ok()) return nr;
   out->http_status = resp.status;
@@ -465,29 +605,11 @@ FsResult ProviderClient::chat_openai_response(const ChatRequest& req, ChatRespon
   }
   try {
     Json j = Json::parse(resp.body);
-    // Response API 输出在 output[].content[].text
-    Json output = j.contains("output") && j["output"].is_array()
-                      ? j["output"] : Json::array();
-    std::string text;
-    for (auto& item : output) {
-      if (!item.is_object()) continue;
-      Json content = item.contains("content") && item["content"].is_array()
-                         ? item["content"] : Json::array();
-      for (auto& c : content) {
-        if (c.is_object()) {
-          std::string t = jsonutil::get<std::string>(c, "text", "");
-          if (!t.empty()) text += t;
-        }
-      }
-    }
-    out->text = text;
-    Json u = j.contains("usage") && j["usage"].is_object() ? j["usage"] : Json::object();
-    out->in_tokens = jsonutil::get_int(u, "input_tokens", 0);
-    out->out_tokens = jsonutil::get_int(u, "output_tokens", 0);
-    out->cache_tokens = jsonutil::get_int(u, "cached_input_tokens", 0);
+    // Response API 输出在 output[].content[].text; tool calls are function_call
+    // items. apply_response_payload owns both shapes.
+    apply_response_payload(j, out, true);
     out->cost_kind = conn_.has_quota ? conn_.quota_kind : "unknown";
     out->cost = conn_.has_quota ? conn_.quota_value : 0.0;
-    if (req.stream && on_delta && !out->text.empty()) on_delta(out->text);
     return FsResult::success();
   } catch (...) {
     out->error = "response parse failed";

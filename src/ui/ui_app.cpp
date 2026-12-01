@@ -497,6 +497,21 @@ std::string provider_brand_for_template(const std::string& id) {
   return std::string();  // "custom" and anything unknown: letter fallback
 }
 
+// Plan id -> Lobe brand key. The plan catalog uses its own ids ("codex",
+// "glm", "volc", ...), and two of them pointed at brands that do not exist in
+// the bundled icon set (zai), or had no mapping at all (volc/qwen/tencent), so
+// those cards showed a bare first character instead of a logo.
+std::string plan_brand(const std::string& id) {
+  if (id == "claude") return "claude";
+  if (id == "codex") return "openai";
+  if (id == "gemini") return "gemini";
+  if (id == "glm") return "zhipu";
+  if (id == "volc") return "bytedance";
+  if (id == "qwen") return "qwen";
+  if (id == "tencent") return "hunyuan";
+  return std::string();
+}
+
 // Brand mark for a SAVED provider, derived from its endpoint (then its name).
 //
 // The template id is gone once the provider is created, so the list could not use
@@ -535,6 +550,8 @@ std::string provider_brand_for_endpoint(const std::string& base_url,
   if (has(s, "minimax")) return "minimax";
   if (has(s, "stepfun")) return "stepfun";
   if (has(s, "volces") || has(s, "volcengine")) return "bytedance";
+  if (has(s, "hunyuan") || has(s, "tencent")) return "hunyuan";
+  if (has(s, "qwencloud") || has(s, "dashscope")) return "qwen";
   if (has(s, ":11434")) return "ollama";
   if (has(s, ":1234")) return "lmstudio";
   if (has(s, "opencode")) return "opencode";
@@ -854,6 +871,9 @@ UiApp::~UiApp() {
 }
 
 void UiApp::mount() {
+  // Idempotent: see ui_app.hpp. The host's page-ready path used to mount twice,
+  // which subscribed the same event handler twice and doubled every delta.
+  if (mounted_) return;
   root_ = dom_.root();
   // Push the appearance defaults immediately: the CSS keeps a media query for
   // "never told", but once the app is up the mode must be explicit (the user can
@@ -869,6 +889,7 @@ void UiApp::mount() {
     load_settings_section("");
   }
   render();
+  mounted_ = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -3127,11 +3148,11 @@ VNodePtr UiApp::build_plan_box() {
   H section = el("div", "plan-section");
   H head = el("div", "plan-section-head");
   H titles = el("div", "plan-title-box");
-  titles.add(el("div", "plan-section-title").text(tr("订阅套餐")));
+  titles.add(el("div", "plan-section-title").text(tr("已连接的套餐")));
   titles.add(el("div", "plan-section-sub dim").text(
       st_.plan_remote
           ? tr("远程连接不能添加套餐：授权回调需要在本机浏览器完成")
-          : tr("连接一个订阅套餐，它会自动加入左侧供应商列表；额度可随时刷新。")));
+          : tr("这些套餐已加入供应商列表；额度可随时刷新。")));
   head.add(titles);
   head.add(el("span", "grow"));
   if (st_.plan_usage_loading) {
@@ -3187,6 +3208,10 @@ VNodePtr UiApp::build_plan_box() {
     }
     const bool connected = conn.is_object() && !conn.empty();
     const std::string cid = jsonutil::get<std::string>(conn, "id", "");
+    // Unconnected plans are creation OPTIONS and now live in the same grid as
+    // the API templates (see build_settings). This box is only the summary of
+    // connections that already exist.
+    if (!connected) continue;
     H card = el("div", connected ? "plan-tile connected" : "plan-tile");
     card.attr("title", connected ? tr("已连接；可刷新/断开") : tr("点击连接此套餐"));
     // Clicking the tile performs the same action as its primary button.
@@ -3214,10 +3239,7 @@ VNodePtr UiApp::build_plan_box() {
 
     H top = el("div", "plan-tile-top");
     H mark = el("div", "plan-mark");
-    std::string brand = pid == "claude" ? "claude"
-                        : pid == "codex" ? "openai"
-                        : pid == "gemini" ? "gemini"
-                        : pid == "glm" ? "zai" : "";
+    std::string brand = plan_brand(pid);
     if (!brand.empty()) {
       mark.add(comp::model_icon(brand, name, "mi-lg"));
     } else {
@@ -8924,7 +8946,7 @@ VNodePtr UiApp::build_session() {
   {
     const std::string mode = current_mode();
     const std::string icon =
-        mode == "auto" ? "robot" : (mode == "manual" ? "hand" : "user-shield");
+        mode == "auto" ? "robot" : (mode == "manual" ? "hand" : "shield-halved");
     const std::string label =
         mode == "auto" ? tr("自动") : (mode == "manual" ? tr("手动") : tr("半自动"));
     H wrap = el("div", "mode-wrap");
@@ -8944,7 +8966,7 @@ VNodePtr UiApp::build_session() {
       };
       const ModeOpt opts[] = {
           {"manual", "hand", "手动", "每次写文件、执行命令都先询问"},
-          {"semi", "user-shield", "半自动", "项目内直接执行；系统操作（其他目录/终端/网络）询问"},
+          {"semi", "shield-halved", "半自动", "项目内直接执行；系统操作（其他目录/终端/网络）询问"},
           {"auto", "robot", "自动", "自动继续推进；完全放行，不再询问"},
       };
       for (size_t i = 0; i < sizeof(opts) / sizeof(opts[0]); ++i) {
@@ -11937,10 +11959,11 @@ VNodePtr UiApp::build_settings() {
 
     H detail = el("div", "pv-detail");
     detail.key("pv-detail");
-    // Subscription plans are a LOGIN, so they belong at the top of the provider
-    // CREATE pane (before the template chooser and the form). A connected plan
-    // still appears in the left provider list; it is not on the New-session page.
-    if (st_.provider_creating) {
+    // Already-connected subscriptions are a STATUS block. The ADD options
+    // (unconnected plans + API templates) are one grid below, so "连接套餐" and
+    // "新建供应商" no longer read as two different pages.
+    if (st_.provider_creating && !st_.pv_template_picked &&
+        !st_.plan_connections.empty()) {
       VNodePtr plans = build_plan_box();
       plans->key = "provider:plans";
       detail.add(plans);
@@ -12392,12 +12415,93 @@ VNodePtr UiApp::build_settings() {
     };
     
     if (st_.provider_creating && !st_.pv_template_picked) {
-      // step 1: pick a template (it only pre-fills endpoint + headers). The grid
-      // is auto-fill, so a wider window shows more templates per row instead of
-      // stretching two of them across the whole page.
+      // step 1: ONE grid of ways to add a provider. A subscription login and an
+      // API endpoint are both "add a provider", so they share the card language
+      // and the grid; the header no longer splits them into two pages.
       detail.add(comp::section_title(tr("新建供应商")));
-      detail.add(comp::hint(tr("模板只预填 Endpoint 与请求头；格式可随时改")));
+      detail.add(comp::hint(tr(
+          "订阅套餐登录后自动加入列表；API 供应商用模板预填 Endpoint 与请求头。")));
       H tpls = el("div", "pv-templates");
+      auto open_plan_key = [this](const std::string& pid) {
+        if (ui_remote()) {
+          toast(tr("远程连接不能添加套餐：授权回调需要在本机浏览器完成"));
+          return;
+        }
+        update([&](AppState& s) {
+          s.plan_modal_open = true;
+          s.plan_key_mode = true;
+          s.plan_provider = pid;
+          s.plan_status.clear();
+          s.plan_error.clear();
+          s.plan_key_draft.clear();
+          s.plan_region = "intl";
+        });
+      };
+      auto add_plan_option = [this, open_plan_key](const std::string& pid,
+                                                   const std::string& auth) {
+        if (auth == "apikey") open_plan_key(pid);
+        else start_plan(pid);
+      };
+      // Unconnected subscriptions first, VISUALLY THE SAME CARD as a template:
+      // brand mark, name, one line of what it is, one line of what happens next.
+      for (size_t i = 0; i < st_.plan_catalog.size(); ++i) {
+        const Json& p = st_.plan_catalog[i];
+        std::string pid = jsonutil::get<std::string>(p, "id", "");
+        if (pid.empty()) continue;
+        bool connected = false;
+        for (size_t k = 0; k < st_.plan_connections.size(); ++k) {
+          if (jsonutil::get<std::string>(st_.plan_connections[k], "provider", "") ==
+              pid) {
+            connected = true;
+            break;
+          }
+        }
+        if (connected) continue;
+        std::string name = jsonutil::get<std::string>(p, "name", pid);
+        std::string auth = jsonutil::get<std::string>(p, "auth", "");
+        H c = el("div", "pv-tpl pv-plan");
+        c.on(EventKind::kClick, [add_plan_option, pid, auth](const std::string&) {
+          add_plan_option(pid, auth);
+        });
+        H mark = el("span", "pv-tpl-mark");
+        std::string brand = plan_brand(pid);
+        if (!brand.empty()) {
+          mark = el("span", "pv-tpl-mark brand");
+          mark.add(comp::model_icon(brand, name, "mi-lg"));
+        } else {
+          size_t clen = first_utf8_len(name);
+          mark.text(clen > 0 ? name.substr(0, clen) : "?");
+        }
+        c.add(mark);
+        H pb = el("div", "pv-tpl-body");
+        H pn = el("div", "pv-tpl-name");
+        pn.add(el("span").text(name));
+        pn.add(comp::badge(tr("套餐")));
+        pb.add(pn);
+        pb.add(el("div", "pv-tpl-desc").text(
+            (auth == "apikey" ? tr("订阅 API Key")
+                              : (auth == "poll" ? tr("OAuth 轮询") : tr("OAuth"))) +
+            tr(" · 未连接")));
+        pb.add(el("div", "pv-tpl-url").text(
+            auth == "apikey"
+                ? tr("粘贴官网控制台的套餐 API Key 即可接入")
+                : tr("用浏览器登录订阅账号，完成后显示 5h / 周额度")));
+        c.add(pb);
+        H acts = el("div", "pv-plan-acts");
+        acts.add(el("span", "pv-plan-act").text(
+            auth == "apikey" ? tr("添加密钥") : tr("连接")));
+        if (pid == "glm") {
+          // GLM also mints a plain API key; keep that path reachable without
+          // turning the card back into a second, different control set.
+          H alt = el("span", "pv-plan-act alt").text(tr("API Key"));
+          alt.on(EventKind::kClick, [open_plan_key, pid](const std::string&) {
+            open_plan_key(pid);
+          });
+          acts.add(alt);
+        }
+        c.add(acts);
+        tpls.add(c);
+      }
       for (size_t i = 0; i < st_.provider_templates.size(); ++i) {
         const AppState::ProviderTemplate& t = st_.provider_templates[i];
         H c = el("div", "pv-tpl");
@@ -13043,7 +13147,7 @@ VNodePtr UiApp::build_settings() {
       o.desc = tr("每次写文件、执行命令都先询问");
       modes.push_back(o);
       o.value = "semi";
-      o.icon = "user-shield";
+      o.icon = "shield-halved";
       o.title = tr("半自动");
       o.desc = tr("项目内直接执行；系统操作（其他目录/终端/网络）询问");
       modes.push_back(o);

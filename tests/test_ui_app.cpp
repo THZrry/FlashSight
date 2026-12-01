@@ -192,6 +192,27 @@ FS_TEST(uiapp_mounts_home) {
   EXPECT_TRUE(dump_has(dom, "还没有项目"));
 }
 
+// The native host's page-ready path mounted twice once, which subscribed the
+// event handler twice: every stream.delta reached the app two times and the live
+// answer rendered each token twice (the stored turn was fine, so reopening the
+// session looked correct). mount() must be a one-shot.
+FS_TEST(uiapp_mount_is_idempotent) {
+  NullDom dom;
+  AppState st = AppState::make();
+  class CountingBackend : public NullBackend {
+   public:
+    int subs = 0;
+    std::function<void()> subscribe(BackendEvent) override {
+      ++subs;
+      return []() {};
+    }
+  } backend;
+  UiApp app(dom, st, &backend);
+  app.mount();
+  app.mount();
+  EXPECT_EQ(backend.subs, 1);
+}
+
 FS_TEST(uiapp_project_card_renders) {
   NullDom dom;
   AppState st = AppState::make();

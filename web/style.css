@@ -3460,6 +3460,19 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   font-family: var(--mono);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* Subscription plans and API templates are the SAME kind of choice: one card
+   grid, one visual language. The plan card adds a 套餐 badge and a text action
+   on the right instead of introducing a second card design. */
+.pv-plan .pv-tpl-body { flex: 1; }
+.pv-tpl-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pv-tpl-name .badge { flex: none; }
+.pv-plan-acts {
+  flex: none; margin-left: auto;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
+}
+.pv-plan-act { color: var(--accent); font-size: 11.5px; white-space: nowrap; }
+.pv-plan-act.alt { color: var(--text-dim); text-decoration: underline; }
+.pv-plan-act.alt:hover { color: var(--accent); }
 .pv-header-add { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
 .pv-header-add .text-input { flex: 1; min-width: 0; }
 /* 请求体覆盖：标题在上、输入框在下。JSON 需要宽度，左右排会把它挤成一条缝。 */

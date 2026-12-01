@@ -1163,11 +1163,54 @@ int g_drag_h = 0;
 // decorated, from the untouched default processing), never from WS_POPUP.
 WNDPROC g_old_wndproc = nullptr;
 // Native caption double-click. The page's mousedown starts a caption move
-// immediately, so a JS dblclick is not reliable; track the two presses here.
+// immediately, so a JS dblclick is not reliable; instead the press waits for
+// actual MOVEMENT before Windows gets the caption drag. A press that is
+// released without moving therefore stays a normal click, and the second click
+// of a double-click can maximize (also handled by the page's dblclick path).
+// Without the delay the first press entered the modal move loop and swallowed
+// both the dblclick and the second mousedown.
 ULONGLONG g_last_title_down = 0;
 ULONGLONG g_suppress_toggle_until = 0;
+UINT_PTR g_title_drag_timer = 0;
+bool g_title_press = false;
+POINT g_title_start = {0, 0};
+const UINT_PTR kTitleDragTimerId = 0x5F17;  // per-window subclass timer
 
 LRESULT CALLBACK frameless_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_TIMER && wp == kTitleDragTimerId) {
+    if (!g_title_press) {
+      ::KillTimer(hwnd, kTitleDragTimerId);
+      g_title_drag_timer = 0;
+      return 0;
+    }
+    if (!(::GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+      // A click, not a drag: leave g_last_title_down in place so a second
+      // press inside GetDoubleClickTime() becomes a maximize.
+      ::KillTimer(hwnd, kTitleDragTimerId);
+      g_title_drag_timer = 0;
+      g_title_press = false;
+      return 0;
+    }
+    POINT p;
+    ::GetCursorPos(&p);
+    const int dx = p.x - g_title_start.x;
+    const int dy = p.y - g_title_start.y;
+    if (dx >= ::GetSystemMetrics(SM_CXDRAG) ||
+        dx <= -::GetSystemMetrics(SM_CXDRAG) ||
+        dy >= ::GetSystemMetrics(SM_CYDRAG) ||
+        dy <= -::GetSystemMetrics(SM_CYDRAG)) {
+      ::KillTimer(hwnd, kTitleDragTimerId);
+      g_title_drag_timer = 0;
+      g_title_press = false;
+      // Starting a drag must not arm the next press as a double-click.
+      g_last_title_down = 0;
+      // The system move loop takes over from here; ReleaseCapture is not
+      // needed (the page kept the mouse messages until now).
+      ::SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION,
+                     MAKELPARAM(p.x, p.y));
+    }
+    return 0;
+  }
   if (msg == WM_NCCALCSIZE && wp) {
     // Client = whole window for a floating window (removes the blank resize
     // band). MAXIMIZED: the native window rect is already right (the frame is
@@ -1253,13 +1296,23 @@ void do_window_action(webview_t w, WindowAction a) {
 
 // WebView2 renders into a CHILD window that returns HTCLIENT from WM_NCHITTEST,
 // so a top-level WM_NCHITTEST never sees the title strip (WebView2Feedback
-// #446). The page therefore hit-tests its own drag area and reports the press;
-// turning that into a caption move lets the OS do the dragging, and a second
-// press within the double-click time behaves like a caption double-click.
+// #446). The page therefore hit-tests its own drag area and reports the press.
+//
+// Do NOT start the caption move on the press itself: that enters a modal move
+// loop and swallows the second click of a double-click. Record the press,
+// start a short timer, and only hand it to the OS (WM_NCLBUTTONDOWN HTCAPTION)
+// once the pointer has actually moved. A press/release without movement stays
+// an ordinary click, so the page's dblclick handler and the second begin_move
+// both see the double-click and maximize.
 void begin_move(webview_t w) {
   HWND hwnd = static_cast<HWND>(webview_get_window(w));
   if (!hwnd) return;
   const ULONGLONG now = ::GetTickCount64();
+  if (g_title_drag_timer) {
+    ::KillTimer(hwnd, kTitleDragTimerId);
+    g_title_drag_timer = 0;
+  }
+  g_title_press = false;
   if (g_last_title_down != 0 &&
       now - g_last_title_down <= ::GetDoubleClickTime()) {
     g_last_title_down = 0;
@@ -1269,8 +1322,12 @@ void begin_move(webview_t w) {
     return;
   }
   g_last_title_down = now;
-  ::ReleaseCapture();
-  ::SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+  // The binding call is asynchronous (WebView2 IPC); a very fast click may
+  // already be released here. Treat it as a click, not a drag.
+  if (!(::GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return;
+  ::GetCursorPos(&g_title_start);
+  g_title_press = true;
+  g_title_drag_timer = ::SetTimer(hwnd, kTitleDragTimerId, 10, nullptr);
 }
 
 // Edge overlays in the page report HTLEFT/HTTOP/...; WS_THICKFRAME is still

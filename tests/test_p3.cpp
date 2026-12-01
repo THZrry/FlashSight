@@ -1527,6 +1527,19 @@ FS_TEST(loop_permission_levels) {
     for (auto& e : ev) if (e == "permission.prompt") prompt = true;
     EXPECT_FALSE(prompt);
   }
+  // auto: unattended by definition, even if the stored permission is still a
+  // low one (a failed upgrade left it at approve/permissive). Automatic mode
+  // must not stop to ask about a file/terminal action.
+  {
+    std::vector<std::string> ev;
+    std::unique_ptr<AgentLoop> loop(make_loop("approve", &ev, "/etc/hosts"));
+    loop->set_auto_mode(true);
+    EXPECT_TRUE(loop->send("write").ok());
+    bool prompt = false;
+    for (auto& e : ev) if (e == "permission.prompt") prompt = true;
+    EXPECT_FALSE(prompt);
+    EXPECT_TRUE(loop->state() != LoopState::kWaiting);
+  }
 }
 
 // ---------- 流式 usage：缓存命中必须从真实字段解析出来 ----------

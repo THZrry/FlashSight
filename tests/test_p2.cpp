@@ -135,6 +135,42 @@ FS_TEST(provider_client_openai_response) {
   EXPECT_EQ(net.requests[0].url, std::string("https://api.test/v1/responses"));
 }
 
+// DeepSeek's official /responses endpoint streams SSE. The old implementation
+// used the one-shot request path even for stream=true, so it tried to JSON-parse
+// `event: ... data: ...` and reported "response parse failed".
+FS_TEST(provider_client_openai_response_stream) {
+  FakeNet net;
+  HttpResponse ok;
+  ok.status = 200;
+  ok.body =
+      "event: response.output_text.delta\n"
+      "data: {\"type\":\"response.output_text.delta\",\"delta\":\"resp \"}\n\n"
+      "event: response.output_text.delta\n"
+      "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\n"
+      "event: response.completed\n"
+      "data: {\"type\":\"response.completed\",\"response\":{\"usage\":"
+      "{\"input_tokens\":8,\"output_tokens\":4,\"cached_input_tokens\":2}}}\n\n";
+  net.responses.push_back(ok);
+  ProviderConn conn = make_conn("p2s", ApiKind::kOpenAIResponse, "https://api.test/v1");
+  ProviderClient client(conn, &net);
+  ChatRequest req;
+  req.model = "deepseek-chat";
+  Json m = Json::object();
+  m["role"] = "user";
+  m["content"] = "hi";
+  req.messages = Json::array({m});
+  req.stream = true;
+  ChatResponse out;
+  std::string streamed;
+  FsResult r = client.chat(req, &out, [&](const std::string& d) { streamed += d; });
+  ASSERT_TRUE(r.ok());
+  EXPECT_EQ(out.text, std::string("resp answer"));
+  EXPECT_EQ(streamed, std::string("resp answer"));
+  EXPECT_EQ((int)out.in_tokens, 8);
+  EXPECT_EQ((int)out.out_tokens, 4);
+  EXPECT_EQ((int)out.cache_tokens, 2);
+}
+
 FS_TEST(provider_client_anthropic) {
   FakeNet net;
   HttpResponse ok;

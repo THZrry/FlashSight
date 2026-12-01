@@ -444,25 +444,6 @@ int run_webview_ui(FsApi* api) {
             }
             c->mounted->store(true);
             if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
-              std::fprintf(stderr, "[webview] mounting (page ready)\n");
-              std::fflush(stderr);
-            }
-            // A throwing renderer must not unwind through the GTK idle
-            // callback (GLib is C): catch it here and say so, instead of the
-            // whole process vanishing with webview_run()'s -1.
-            try {
-              c->app->mount();
-            } catch (const std::exception& e) {
-              std::fprintf(stderr, "[webview] mount threw: %s\n", e.what());
-              std::fflush(stderr);
-              throw;
-            } catch (...) {
-              std::fprintf(stderr, "[webview] mount threw (unknown)\n");
-              std::fflush(stderr);
-              throw;
-            }
-            c->mounted->store(true);
-            if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
               std::fprintf(stderr, "[webview] mount returned\n");
               std::fflush(stderr);
             }
