@@ -2051,3 +2051,4 @@ The process of project: P0 环境搭建
 - <165> Windows 最大化恢复原生动画/任务栏；DeepSeek 修复重复 Content-Type 与测试模型。
 - <166> 流式重复（双重 mount）；标题栏双击；Responses SSE；套餐/新建统一；自动模式免询问。
 - <167> 标题栏拖动改 capture；双击在第二次释放时最大化（实测通过）。
+- <168> 原生双击消息/DWM 圆角；release 去 cmd；权限三档统一；mount 重入安全。

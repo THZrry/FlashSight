@@ -196,7 +196,7 @@ FS_TEST(uiapp_mounts_home) {
 // event handler twice: every stream.delta reached the app two times and the live
 // answer rendered each token twice (the stored turn was fine, so reopening the
 // session looked correct). mount() must be a one-shot.
-FS_TEST(uiapp_mount_is_idempotent) {
+FS_TEST(uiapp_mount_twice_subscribes_once) {
   NullDom dom;
   AppState st = AppState::make();
   class CountingBackend : public NullBackend {

@@ -97,34 +97,21 @@ bool AgentLoop::is_high_risk(const std::string& tool) const {
          tool.rfind("terminal_", 0) == 0;
 }
 
-// 需要用户点头的动作，按权限档区分：
-//   approve     : 所有写/删/网络/终端都要问
-//   permissive  : 项目内的写/删直接放行；系统级操作要问
-//   full        : 不问
+// 需要用户点头的动作，按模式区分（用户重新定义的三档）：
+//   manual (approve)      : 写/删/网络/终端都要问
+//   semi   (permissive/full): 放手；轮次由用户手动触发，不再逐次询问
+//   auto   (full)         : 完全放手；自动连续执行到任务完成
+// 旧的 permissive "项目内放行、系统操作询问" 已并入 semi：它不再是一个独立
+// 的安全等级，只是旧配置里的存储值。
 bool AgentLoop::needs_approval(const std::string& tool, const Json& args) const {
-  // AUTO MODE IS UNATTENDED BY DEFINITION. It already continues rounds without
-  // asking; pausing on a file/terminal approval contradicts the mode and was
-  // reported as "自动模式还会弹窗询问文件处理". Do not rely only on the stored
-  // permission being "full": a failed/not-yet-confirmed upgrade left it at
-  // permissive and the prompt came back.
-  if (opts_.permission == "full" || opts_.context.auto_mode) return false;
+  (void)args;
+  if (opts_.context.auto_mode || opts_.permission != "approve") return false;
   if (tool == "fetch_url" || tool == "search_web" ||
       tool.rfind("terminal_", 0) == 0) {
     return true;
   }
-  bool write = tool == "write_file" || tool == "edit_file" ||
-               tool == "remove_file" || tool == "file_regex";
-  if (!write) return false;
-  if (opts_.permission == "approve") return true;
-  std::string rel = jsonutil::get<std::string>(args, "path", "");
-  if (rel.empty()) return false;
-  ghc::filesystem::path base = pathutil::normalize(opts_.cwd);
-  if (base.empty()) return false;
-  ghc::filesystem::path raw(rel);
-  ghc::filesystem::path p = raw.is_absolute()
-                                ? pathutil::normalize(raw)
-                                : pathutil::normalize(base / rel);
-  return !pathutil::is_within(p, base) && p != base;
+  return tool == "write_file" || tool == "edit_file" ||
+         tool == "remove_file" || tool == "file_regex";
 }
 
 // ---------------------------------------------------------------------------

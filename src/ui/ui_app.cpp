@@ -871,9 +871,19 @@ UiApp::~UiApp() {
 }
 
 void UiApp::mount() {
-  // Idempotent: see ui_app.hpp. The host's page-ready path used to mount twice,
-  // which subscribed the same event handler twice and doubled every delta.
-  if (mounted_) return;
+  if (mounted_) {
+    // A page reload can replace #fs-root while this UiApp survives. Rebuild the
+    // tree into the new document WITHOUT subscribing again: the doubled mount
+    // was exactly what delivered every stream.delta twice. Ordinary session
+    // re-entry does not call mount at all (it goes through switch_tab /
+    // load_session / render), so this path only runs for a real re-mount.
+    tree_.reset();
+    msg_nodes_.clear();
+    root_ = dom_.root();
+    dom_.clear(root_);
+    render();
+    return;
+  }
   root_ = dom_.root();
   // Push the appearance defaults immediately: the CSS keeps a media query for
   // "never told", but once the app is up the mode must be explicit (the user can
@@ -8953,7 +8963,7 @@ VNodePtr UiApp::build_session() {
     H btn = comp::icon_text_button(icon, label, [this](const std::string&) {
       update([&](AppState& s) { s.mode_menu_open = !s.mode_menu_open; });
     }, mode == "auto" ? "ghost on" : "ghost");
-    btn.attr("title", tr("模式：手动=逐次批准；半自动=项目内放行；自动=自动继续+完全放行"));
+    btn.attr("title", tr("模式：手动=逐次批准；半自动=放手，轮次手动触发；自动=放手并自动连续执行"));
     wrap.add(btn);
     if (st_.mode_menu_open) {
       H pop = el("div", "mode-menu");
@@ -8966,8 +8976,8 @@ VNodePtr UiApp::build_session() {
       };
       const ModeOpt opts[] = {
           {"manual", "hand", "手动", "每次写文件、执行命令都先询问"},
-          {"semi", "shield-halved", "半自动", "项目内直接执行；系统操作（其他目录/终端/网络）询问"},
-          {"auto", "robot", "自动", "自动继续推进；完全放行，不再询问"},
+          {"semi", "shield-halved", "半自动", "放手执行；每轮结束后等你手动继续"},
+          {"auto", "robot", "自动", "完全放手；自动连续执行直到任务完成"},
       };
       for (size_t i = 0; i < sizeof(opts) / sizeof(opts[0]); ++i) {
         std::string v = opts[i].value;
@@ -13149,12 +13159,12 @@ VNodePtr UiApp::build_settings() {
       o.value = "semi";
       o.icon = "shield-halved";
       o.title = tr("半自动");
-      o.desc = tr("项目内直接执行；系统操作（其他目录/终端/网络）询问");
+      o.desc = tr("放手执行；每轮结束后等你手动继续");
       modes.push_back(o);
       o.value = "auto";
       o.icon = "robot";
       o.title = tr("自动");
-      o.desc = tr("自动继续推进；完全放行，不再询问");
+      o.desc = tr("完全放手；自动连续执行直到任务完成");
       modes.push_back(o);
       o.value = "remember";
       o.icon = "clock";
@@ -13182,9 +13192,7 @@ VNodePtr UiApp::build_settings() {
         }
         set_setting("session.default.filePermRemember", false);
         set_setting("session.default.autoModeRemember", false);
-        const std::string perm = v == "manual"
-                                     ? "approve"
-                                     : (v == "auto" ? "full" : "permissive");
+        const std::string perm = v == "manual" ? "approve" : "full";
         set_setting("session.default.filePerm", perm);
         set_setting("session.default.autoMode", v == "auto");
       }));
@@ -15445,8 +15453,13 @@ std::string UiApp::current_mode() const {
 }
 
 void UiApp::apply_mode(const std::string& mode) {
-  const std::string perm =
-      mode == "manual" ? "approve" : (mode == "auto" ? "full" : "permissive");
+  // The THREE modes are the whole permission model now:
+  //   manual = ask every write/terminal/network action
+  //   semi   = no prompts, rounds are triggered manually (no auto-continue)
+  //   auto   = no prompts, rounds continue automatically until the task ends
+  // permissive is only a legacy STORED permission value; both semi and auto use
+  // "full" so an old session cannot reintroduce the old per-path questions.
+  const std::string perm = mode == "manual" ? "approve" : "full";
   const bool auto_on = (mode == "auto");
   const std::string sid = active_sid();
   update([&](AppState& s) {

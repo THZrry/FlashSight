@@ -1499,15 +1499,15 @@ FS_TEST(loop_permission_levels) {
     for (auto& e : ev) if (e == "permission.prompt") prompt = true;
     EXPECT_FALSE(prompt);
   }
-  // permissive + absolute path outside the project: asks
+  // permissive is the legacy stored value for 半自动: it no longer asks, even
+  // for a path outside the project. Only manual (approve) asks.
   {
     std::vector<std::string> ev;
     std::unique_ptr<AgentLoop> loop(make_loop("permissive", &ev, "/etc/hosts"));
     EXPECT_TRUE(loop->send("write").ok());
     bool prompt = false;
     for (auto& e : ev) if (e == "permission.prompt") prompt = true;
-    EXPECT_TRUE(prompt);
-    EXPECT_TRUE(loop->state() == LoopState::kWaiting);
+    EXPECT_FALSE(prompt);
   }
   // approve: even a project-relative write asks
   {

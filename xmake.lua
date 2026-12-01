@@ -894,6 +894,10 @@ target("flashsight-web")
     add_files("src/main.cpp")
     add_deps("fs_ui", "fs_core", "mbedtls_src")
     add_cxxflags("-Wall")
+    if is_plat("windows", "mingw") then
+        -- GUI subsystem: no cmd/console window when the release exe is started.
+        add_ldflags("-mwindows", {force = true})
+    end
     if is_plat("linux") then
         add_packages("pkgconfig::glib-2.0", "pkgconfig::gio-2.0")
     end
@@ -923,6 +927,10 @@ target("flashsight-webview")
     add_defines("FS_UI_WEBVIEW")
     add_deps("fs_ui_host_webview", "fs_ui", "fs_core", "mbedtls_src")
     add_cxxflags("-Wall")
+    if is_plat("windows", "mingw") then
+        -- GUI subsystem: no cmd/console window when the release exe is started.
+        add_ldflags("-mwindows", {force = true})
+    end
     if is_plat("windows", "mingw") then
         add_files("packaging/flashsight.rc")
     end
@@ -962,6 +970,10 @@ target("flashsight-whaleui")
     end
     add_headerfiles(web_assets)
     add_cxxflags("-Wall")
+    if is_plat("windows", "mingw") then
+        -- GUI subsystem: no cmd/console window when the release exe is started.
+        add_ldflags("-mwindows", {force = true})
+    end
     if is_plat("macosx") then
         add_frameworks("Foundation", "CoreFoundation", "CoreGraphics", "Security")
     end

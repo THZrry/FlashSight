@@ -1212,10 +1212,15 @@ LRESULT CALLBACK frameless_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     ::ReleaseCapture();
     if (dbl) {
       g_suppress_toggle_until = ::GetTickCount64() + 400;
-      ::SendMessageW(hwnd, WM_SYSCOMMAND,
-                     ::IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+      // The exact message a native caption double-click delivers. DefWindowProc
+      // performs the maximize/restore (including DWM animation); this keeps the
+      // behavior aligned with the OS instead of duplicating the toggle.
+      POINT p;
+      ::GetCursorPos(&p);
+      ::SendMessageW(hwnd, WM_NCLBUTTONDBLCLK, HTCAPTION,
+                     MAKELPARAM(p.x, p.y));
       if (std::getenv("FS_UI_WEBVIEW_DEBUG")) {
-        std::fprintf(stderr, "[webview] after maximize zoomed=%d\n",
+        std::fprintf(stderr, "[webview] after double-click zoomed=%d\n",
                      ::IsZoomed(hwnd) ? 1 : 0);
         std::fflush(stderr);
       }
@@ -1258,6 +1263,23 @@ LRESULT CALLBACK frameless_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 void apply_frameless(webview_t w, bool on) {
   HWND hwnd = static_cast<HWND>(webview_get_window(w));
   if (!hwnd) return;
+  // Native DWM rounded corners (Windows 11). A window whose non-client area is
+  // removed by WM_NCCALCSIZE otherwise falls back to a square client edge.
+  // The attribute does not exist on Windows 10; the call simply fails there.
+  {
+    typedef HRESULT(WINAPI * DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID,
+                                                      DWORD);
+    static HMODULE dwm = ::LoadLibraryW(L"dwmapi.dll");
+    static DwmSetWindowAttributeFn set_attr =
+        dwm ? reinterpret_cast<DwmSetWindowAttributeFn>(
+                  ::GetProcAddress(dwm, "DwmSetWindowAttribute"))
+            : nullptr;
+    if (set_attr) {
+      const DWORD kCornerPreference = 33;  // DWMWA_WINDOW_CORNER_PREFERENCE
+      const int pref = on ? 2 : 0;         // ROUND / DEFAULT
+      set_attr(hwnd, kCornerPreference, &pref, sizeof(pref));
+    }
+  }
   const bool was_maximized = ::IsZoomed(hwnd) != 0;
   if (was_maximized) ::ShowWindow(hwnd, SW_RESTORE);
   LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);

@@ -3702,3 +3702,10 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **timer 方案拖动失效**：WM_TIMER 在 WebView2 鼠标事件流里被延迟，真实拖动时 timer 几乎在松手前才触发，窗口不动。改为 mousedown 时对顶层 `SetCapture`，顶层直接收到 WebView 子窗口上方的 `WM_MOUSEMOVE`；移动超过 `SM_CXDRAG/SM_CYDRAG` 才 `ReleaseCapture` 并发送 `WM_NCLBUTTONDOWN HTCAPTION`。实测真实鼠标拖动窗口从 (154,154) 移到 (264,176)。
   - **双击最大化改为第二次释放时执行**：capture 会吞掉第一次 mouseup，但第二次 JS mousedown 仍会到达；在第二次按下时只记录 `g_title_dblclick` 并继续 capture，`WM_LBUTTONUP` 时再发 `WM_SYSCOMMAND SC_MAXIMIZE/SC_RESTORE`。之前按下时就发会被 Windows 忽略（按钮仍按下 + WebView 子窗口持有 capture），日志里看到 `double click` 但 `zoomed=0`。实测 `zoomed=True`。
   - **重链**：webview host 与官方 `flashsight-webview.exe` 已重编；debug 日志（`FS_UI_WEBVIEW_DEBUG`）保留 begin_move/drag/zoomed 便于下次定位。
+<168>(UI/PLATFORM): 原生圆角/原生双击消息、GUI 子系统、权限三档统一、remount 安全。
+  - **标题栏跟随原生**：双击分支不再自己发 `WM_SYSCOMMAND`，改为发 Windows 原生 caption 双击消息 `WM_NCLBUTTONDBLCLK HTCAPTION`，由 DefWindowProc 完成最大化/还原与动画。真实输入实测 `zoomed=True`。拖动仍是 `WM_NCLBUTTONDOWN HTCAPTION`（原生 move loop）。
+  - **原生圆角**：`apply_frameless` 通过 `dwmapi!DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE=33, DWMWCP_ROUND=2)` 让 DWM 画 Win11 圆角，不再依赖客户端自绘；Win10 上该属性不存在，调用失败即忽略。实测 `DwmGetWindowAttribute` 返回 2。
+  - **release 无 cmd 窗口**：三个可执行目标（web/webview/whaleui）在 Windows 加 `-mwindows`，PE 子系统实测全部为 `Windows GUI`。诊断输出仍可在重定向到文件时保留。
+  - **权限三档统一**：手动 = 写/删/终端/网络逐次询问；半自动 = 放手（permission full），轮次手动触发（autoMode=false）；自动 = 放手 + 自动连续执行到完成（autoMode=true）。旧 permissive 仅作为半自动的遗留存储值，`needs_approval` 只在 manual(approve) 时询问，不再按“项目内/外”二次判断；默认模式设置也写 full；旧会话里的 permissive 立刻表现为半自动。
+  - **mount 重入**：检查确认普通会话切换/重新进入走 `switch_tab/load_session/render`，不会调用 mount。为防页面真正重载，`mount()` 第二次调用不再订阅，而是清空 tree/消息缓存、清空新 root 后重新 render（新文档可重建，事件不会重复订阅）。
+  - **验证**：526 用例 4609 检查全过；三变体重链；真实鼠标拖动/双击、DWM 圆角、GUI 子系统均已实测。

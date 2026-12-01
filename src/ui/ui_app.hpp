@@ -1466,9 +1466,10 @@ class UiApp {
   // HTCAPTION double-click) repaints the maximize/restore glyph.
   bool last_window_maximized_ = false;
   // mount() wires the backend subscription and the initial tree. A second call
-  // must be a no-op: the webview host once had the mount block duplicated, so
-  // every backend event (including stream.delta) was delivered TWICE and the
-  // live answer showed every token twice while the stored turn was correct.
+  // must NOT subscribe again: the webview host once had the mount block
+  // duplicated, so every backend event (including stream.delta) was delivered
+  // TWICE and the live answer showed every token twice while the stored turn
+  // was correct. A re-mount (page reload) rebuilds the tree into the new root.
   bool mounted_ = false;
   // Stream text arrived since the last paint, and when that paint happened. See
   // pump(): deltas are coalesced instead of rendering once per token.
