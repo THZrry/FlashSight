@@ -431,10 +431,6 @@ FS_TEST(comp_tool_block_and_summary) {
   tb.expanded = true;
   H open = comp::tool_block(tb, nullptr);
   EXPECT_EQ(open.get()->children.size(), size_t(2));
-
-  H sum = comp::turn_summary("key points here");
-  EXPECT_EQ(sum.get()->tag, std::string("div"));
-  EXPECT_EQ(sum.get()->children.size(), size_t(2));
 }
 
 // ---------- components: forms ----------

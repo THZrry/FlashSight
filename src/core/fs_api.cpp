@@ -340,13 +340,22 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
     return tm->kill(a, out);
   };
   // 网络回调（fetch_url / search_web 经 NetClient；宿主负责证书/超时/大小）
-  deps.net_fetch = [net](const Json& a, Json* out) -> FsResult {
+  deps.net_fetch = [this, net](const Json& a, Json* out) -> FsResult {
     HttpRequest req;
     req.method = jsonutil::get<std::string>(a, "method", "GET");
     req.url = jsonutil::get<std::string>(a, "url", "");
     req.timeout_ms = static_cast<int>(jsonutil::get_int(a, "timeoutMs", 30000));
     req.size_cap = jsonutil::get_int(a, "sizeCap", 0);
-    req.verify_cert = jsonutil::get<bool>(a, "verifyCert", true);
+    // The per-call flag wins; otherwise the GLOBAL 网络 > 校验证书 setting is the
+    // default. It was a stored-but-unread setting: turning it off in Settings
+    // changed nothing, and fetch kept failing on a certificate the user had
+    // explicitly accepted as untrusted.
+    bool verify_default = true;
+    if (settings_) {
+      Json v = settings_->get_value(kKeyPermNetworkVerifyCert, Json(true));
+      if (v.is_boolean()) verify_default = v.get<bool>();
+    }
+    req.verify_cert = jsonutil::get<bool>(a, "verifyCert", verify_default);
     if (a.contains("headers") && a["headers"].is_object()) {
       for (auto it = a["headers"].begin(); it != a["headers"].end(); ++it) {
         if (it.value().is_string()) req.headers[it.key()] = it.value().get<std::string>();
@@ -400,6 +409,10 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
     req.method = call.method;
     req.url = call.url;
     req.timeout_ms = 30000;
+    if (self_search->settings_) {
+      Json v = self_search->settings_->get_value(kKeyPermNetworkVerifyCert, Json(true));
+      if (v.is_boolean()) req.verify_cert = v.get<bool>();
+    }
     for (auto it = call.headers.begin(); it != call.headers.end(); ++it) {
       if (it.value().is_string()) req.headers[it.key()] = it.value().get<std::string>();
     }

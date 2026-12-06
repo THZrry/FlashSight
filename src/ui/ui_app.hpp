@@ -1662,6 +1662,7 @@ class UiApp {
   // The app identity + drag area (double-click maximizes; Windows starts a
   // caption move from here).
   H build_drag_handle();
+  H build_side_toggle();
   // min / maximize-restore / close buttons, shared by both chrome layouts.
   void add_window_buttons(H& bar, const WindowCaps& caps);
   // Full-width title bar for left-tabs mode; top mode merges its parts into the

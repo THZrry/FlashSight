@@ -6673,9 +6673,10 @@ void UiApp::build_shell_into(H& win) {
   } else {
     H strip = build_tab_strip();
     if (wcaps.frameless) {
-      // One band: [drag handle] [tabs ...] [side toggle] [min max close]. The
-      // handle is the only draggable part (the host's GTK hit test uses the same
-      // rectangle), so a press on a tab still selects that tab.
+      // One band: [drag handle] [tabs ...] [fill] [side toggle] [min max close].
+      // The toggle sits NEXT TO the window buttons, not after the last tab:
+      // the tab strip is content-sized, so putting it inside the strip made it
+      // look left-aligned in the middle of the band.
       H topbar = el("div", "topbar");
       topbar.key("topbar");
       topbar.add(build_drag_handle());
@@ -6692,10 +6693,17 @@ void UiApp::build_shell_into(H& win) {
         render();
       });
       topbar.add(fill);
+      if (st_.active_tab != "home") topbar.add(build_side_toggle());
       add_window_buttons(topbar, wcaps);
       win.add(topbar);
     } else {
-      win.add(strip);
+      // Native title bar (no custom window buttons): keep the side toggle at
+      // the right edge of the tab band.
+      H bar = el("div", "topbar");
+      bar.key("topbar");
+      bar.add(strip);
+      if (st_.active_tab != "home") bar.add(build_side_toggle());
+      win.add(bar);
     }
   }
 
@@ -6756,20 +6764,23 @@ H UiApp::build_tab_strip() {
     });
   });
   strip.key("top-tabs");
-  // 侧栏开关放在标签条最右端：这是"整窗"级别的控制，属于标题栏区域，而不是
-  // 夹在会话内容中间的那条细缝。原来只有分隔条上那个小箭头，太难点。
-  if (st_.active_tab != "home") {
-    H side_toggle = comp::icon_button(
-        st_.side_collapsed ? "chevron-left" : "chevron-right",
-        st_.side_collapsed ? tr("展开侧栏") : tr("收起侧栏"),
-        [this](const std::string&) {
-      update([&](AppState& s) { s.side_collapsed = !s.side_collapsed; });
-    });
-    side_toggle.cls("tabbar-side-toggle");
-    side_toggle.key("tabbar-side-toggle");
-    strip.add(side_toggle);
-  }
   return strip;
+}
+
+// The right-hand side-panel toggle. It belongs with the window buttons, not
+// after the last tab: the tab strip is content-sized, so inside it the toggle
+// sat in the middle of the band ("被放到左边了"). The shell adds it directly
+// before min/max/close in both layouts.
+H UiApp::build_side_toggle() {
+  H t = comp::icon_button(
+      st_.side_collapsed ? "chevron-left" : "chevron-right",
+      st_.side_collapsed ? tr("展开侧栏") : tr("收起侧栏"),
+      [this](const std::string&) {
+    update([&](AppState& s) { s.side_collapsed = !s.side_collapsed; });
+  });
+  t.cls("tabbar-side-toggle");
+  t.key("tabbar-side-toggle");
+  return t;
 }
 
 // The app identity + drag area. In top-tabs mode this is the fixed left segment
@@ -6827,6 +6838,7 @@ VNodePtr UiApp::build_title_bar(const WindowCaps& caps) {
   H bar = el("div", "titlebar");
   bar.key("titlebar");
   bar.add(build_drag_handle());
+  if (st_.active_tab != "home") bar.add(build_side_toggle());
   add_window_buttons(bar, caps);
   return bar.get();
 }
@@ -8410,7 +8422,7 @@ VNodePtr UiApp::build_session() {
       } else {
         row.add(el("span", kind == "immediate" ? "steer-q-kind now" : "steer-q-kind")
                     .text(kind == "immediate" ? tr("立即") : tr("队列")));
-        row.add(el("span", "steer-q-text").text(cut_display(text, 240, "…")));
+        row.add(el("span", "steer-q-text").text(text));
         H send = el("button", "mini-btn");
         send.attr("type", "button");
         send.text(tr("立即"));

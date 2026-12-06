@@ -3709,3 +3709,12 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **权限三档统一**：手动 = 写/删/终端/网络逐次询问；半自动 = 放手（permission full），轮次手动触发（autoMode=false）；自动 = 放手 + 自动连续执行到完成（autoMode=true）。旧 permissive 仅作为半自动的遗留存储值，`needs_approval` 只在 manual(approve) 时询问，不再按“项目内/外”二次判断；默认模式设置也写 full；旧会话里的 permissive 立刻表现为半自动。
   - **mount 重入**：检查确认普通会话切换/重新进入走 `switch_tab/load_session/render`，不会调用 mount。为防页面真正重载，`mount()` 第二次调用不再订阅，而是清空 tree/消息缓存、清空新 root 后重新 render（新文档可重建，事件不会重复订阅）。
   - **验证**：526 用例 4609 检查全过；三变体重链；真实鼠标拖动/双击、DWM 圆角、GUI 子系统均已实测。
+<169>(FIX/UX): GUI 子系统后的控制台窗口、侧栏按钮位置、fetch 证书设置、子代理强制返回、摘要/引导、提示词。
+  - **大量 cmd 窗口根因**：GUI 子系统的进程没有控制台，`_popen`（git）、`system()`（打开目录/URL）、shell 探测等子进程各自分配新的控制台窗口。现在 `main()` 启动时若无控制台，`AllocConsole()` 后立即 `SW_HIDE`，并保存/恢复重定向的 stdin/stdout/stderr（调试输出不受影响）。所有 console 子进程继承这个隐藏控制台。实测启动后和跑完 `git.status`（走 `_popen`）可见 ConsoleWindowClass 窗口数都是 0。
+  - **侧栏按钮**：从内容宽度的 `.tabs` 里移出，放到 topbar 的 drag-fill 之后、窗口按钮之前（右侧）；左侧栏模式也放在标题栏右侧、窗口按钮前；原生标题栏模式放在标签条最右。新增测试断言 `topbar-drag-fill < tabbar-side-toggle < titlebar-btn close`。
+  - **fetch SSL**：`permissions.network.verifyCert` 之前是“存了没人读”的设置；`fetch_url` 的 verifyCert 默认值现在读它（单次参数仍优先）。企业代理/自签证书用户可以真正关掉校验，而不是只能看 SSL 错误。
+  - **子代理返回**：子代理结束但没有文本时，不再把 “finished without a summary” 交给主代理；先 `set_auto_mode(false)`，再追加一轮“不要再调用工具，立即给出最终报告（做了什么/发现或改动/关键文件/未决点）”，强制生成返回。主代理拿到的是结果而不是空话，避免重做。
+  - **本轮摘要**：删掉 ChatMsg 下的“本轮要点”块及 `turn_summary` 组件/测试；keyPoints 仍供压缩使用，但不再作为第二段文字显示。
+  - **中途引导**：work log 与引导队列都不再 `utf8::truncate(...,240)`；完整显示（CSS pre-wrap/自动换行），队列仍用 max-height 滚动。
+  - **提示词（实战总结）**：在准则里加入“正确性优先”“交付前检查”“时刻注意工作方向是否正确”“一次精准的思考代替十次无用的思考”，并明确“修改文件只用 edit_file/write_file，terminal 只跑命令，禁止 sed/awk/python 重定向/heredoc 改文件”。每轮 SYSTEM 提醒同步压缩成一句关键约束，压缩后仍能约束工具选择。
+  - **验证**：527 用例 4615 检查全过；web/whaleui 重链；webview 官方 exe 被用户正在运行的实例锁定，已链接最新的 `temp\flashsight-webview-new.exe`；隐藏控制台/可见窗口已实测。

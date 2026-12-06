@@ -213,6 +213,31 @@ FS_TEST(uiapp_mount_twice_subscribes_once) {
   EXPECT_EQ(backend.subs, 1);
 }
 
+// The side-panel toggle belongs with the window buttons on the RIGHT edge of
+// the merged top band. It used to be added inside the content-sized tab strip,
+// which placed it after the last tab (visually left of centre).
+FS_TEST(uiapp_side_toggle_sits_with_window_buttons) {
+  NullDom dom;
+  AppState st = AppState::make();
+  seed_session(st, "sess_a");
+  WindowCaps caps;
+  caps.frameless_supported = true;
+  caps.frameless_default = true;
+  caps.frameless = true;
+  dom.set_window_caps_for_test(caps);
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  const std::string d = dom.dump();
+  const size_t fill = d.find("topbar-drag-fill");
+  const size_t side = d.find("tabbar-side-toggle");
+  const size_t closeb = d.find("titlebar-btn close");
+  EXPECT_TRUE(fill != std::string::npos);
+  EXPECT_TRUE(side != std::string::npos);
+  EXPECT_TRUE(closeb != std::string::npos);
+  EXPECT_TRUE(fill < side);
+  EXPECT_TRUE(side < closeb);
+}
+
 FS_TEST(uiapp_project_card_renders) {
   NullDom dom;
   AppState st = AppState::make();

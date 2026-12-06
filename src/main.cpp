@@ -135,6 +135,25 @@ void open_browser(const std::string& url) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+  // GUI-subsystem builds have no console. Every child process launched without
+  // CREATE_NO_WINDOW (git/_popen, shell detection, `start`, ...) would otherwise
+  // allocate its OWN console window - after the subsystem change the app spawned
+  // a flood of visible cmd windows. Give the process a HIDDEN console once; all
+  // console children inherit it instead of creating new windows. Redirected
+  // std handles are restored so FS_*_DEBUG output still reaches the caller.
+  if (!::GetConsoleWindow()) {
+    HANDLE hin = ::GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE hout = ::GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE herr = ::GetStdHandle(STD_ERROR_HANDLE);
+    if (::AllocConsole()) {
+      if (hin && hin != INVALID_HANDLE_VALUE) ::SetStdHandle(STD_INPUT_HANDLE, hin);
+      if (hout && hout != INVALID_HANDLE_VALUE) ::SetStdHandle(STD_OUTPUT_HANDLE, hout);
+      if (herr && herr != INVALID_HANDLE_VALUE) ::SetStdHandle(STD_ERROR_HANDLE, herr);
+      if (HWND cw = ::GetConsoleWindow()) ::ShowWindow(cw, SW_HIDE);
+    }
+  }
+#endif
   int port = 0;
   bool no_browser = false;
   std::string root;

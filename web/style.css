@@ -2371,7 +2371,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .steer-q-head { color: var(--text-dim); padding: 2px 0 4px; }
 .steer-q-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   padding: 3px 0;
   border-top: 1px solid var(--border);
@@ -2385,7 +2385,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   color: var(--text-dim);
 }
 .steer-q-kind.now { color: var(--accent); }
-.steer-q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steer-q-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .steer-q-row .text-input { flex: 1; }
 
 /* ============================ composer ============================ */

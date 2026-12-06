@@ -817,8 +817,10 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
         const std::string& full = m.guidance[idx];
         inner.add(el("div", "work-label").text(tr("引导")));
         H g = el("div", "work-guidance");
-        g.attr("title", full);
-        g.text(utf8::truncate(full, 240, "…"));
+        // Full text, not a 240-byte excerpt: guidance is the user's own words
+        // and mid-turn instructions are usually long. The work log wraps it
+        // (white-space: pre-wrap) and the page scrolls.
+        g.text(full);
         inner.add(g);
       };
       auto flush_guidance = [&](size_t after) {
@@ -984,6 +986,9 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
   for (size_t i = 0; i < blocks.size(); ++i) body.add(blocks[i]);
   if (m.streaming) body.add(el("span", "caret"));
   wrap.add(body);
+  // The old "本轮要点" block is gone: it repeated the answer as a list of
+  // key points, which added noise without information. The stored keyPoints
+  // still feed compaction; they are not a second thing to read.
   // A turn that stopped early says so, in place, right under the partial answer.
   // It used to be invisible: the answer just ended, and after a reload the turn
   // was gone entirely (nothing was persisted).
@@ -993,7 +998,6 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
     err.add(el("span", "te-text").text(tr("本轮中断：") + m.error));
     wrap.add(err);
   }
-  if (!m.summary.empty()) wrap.add(turn_summary(m.summary));
   H meta = el("div", "meta");
   // A USER message carries the time it was sent. An ASSISTANT message does NOT
   // reuse the start time: the clock below is the END time, which is the fact that
@@ -1222,14 +1226,6 @@ H tool_block_cached(const ToolBlock& b, EventFn on_toggle,
     order.pop_front();
   }
   return node;
-}
-
-H turn_summary(const std::string& text) {
-  // not folded, no border
-  H s = el("div", "turn-summary");
-  s.add(el("span", "ts-label").text(tr("本轮要点")));
-  s.add(el("div", "ts-text").text(text));
-  return s;
 }
 
 // ---------- markdown-ish ----------

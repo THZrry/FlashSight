@@ -281,9 +281,6 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
 // prepending older history does not invalidate the cache for newer messages.
 std::string chat_message_key(const std::string& sid, int64_t uid);
 
-// Turn summary: NOT folded, no border (per user feedback).
-H turn_summary(const std::string& text);
-
 // Simple markdown-ish article rendering: fenced code, headings, lists, tables,
 // blockquotes, rules, paragraphs, inline `code` / **bold** / *italic* / links.
 // `on_copy_code` (optional) receives a code block's text when its copy button is

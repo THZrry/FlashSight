@@ -1421,8 +1421,20 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   FsResult r = loop.send(task);
   if (!r.ok()) return r;
   // The loop's final text is the summary. A subagent that ends on a tool call
-  // has nothing to report, so say so instead of returning an empty string.
+  // has nothing to report; handing the parent "finished without a summary" made
+  // the parent assume the work was not done and redo it. Force ONE final,
+  // tool-free report turn instead.
   std::string summary = loop.last_text();
+  if (summary.empty()) {
+    loop.set_auto_mode(false);  // the report is not another work round
+    FsResult report = loop.send(
+        "Your work has ended but you produced no final report. Do not call any "
+        "tools now. Reply with a concise result for the parent agent: what you "
+        "did, what you found or changed, key file paths, and anything unresolved "
+        "or still needing verification. This report is the only thing the parent "
+        "sees.");
+    if (report.ok()) summary = loop.last_text();
+  }
   if (summary.empty()) summary = "subagent finished without producing a summary";
   Json full = Json::object();
   full["transcript"] = loop.last_messages();

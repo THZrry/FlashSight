@@ -170,6 +170,22 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
     out.push_back(
         "- 先调查再动手：不确定的事实用 read_file / find_files / terminal 去确认，"
         "不要用\"应该\"\"通常\"代替验证。");
+    out.push_back(
+        "- **正确性优先**：宁可多验证一次，也不要交付一个没有验证过的结果；"
+        "速度和“看起来做完了”都不如正确。");
+    out.push_back(
+        "- **交付前检查**：读回改动、跑测试/构建、查看 diff，确认改动和结论真的成立，"
+        "再宣布完成；不要只因为工具返回 ok 就说已完成。");
+    out.push_back(
+        "- **时刻注意工作方向是否正确**：每次调用工具前先确认它仍服务于当前目标；"
+        "发现方向错了就停下修正，不要用更多动作去掩盖上一个错误。");
+    out.push_back(
+        "- **以一次精准的思考代替十次无用的思考**：先想清楚再动手，避免试探性地"
+        "反复刷命令、重复读同一文件、或用大量小编辑代替一次完整修改。");
+    out.push_back(
+        "- **修改文件只用 edit_file / write_file**（有 hash/行号校验和 diff 可查）；"
+        "terminal 只用于运行命令、测试和查看状态。不要用 sed/awk/python 重定向或 "
+        "heredoc 改文件，否则会绕过校验、破坏文件，而且没有 diff 可检查。");
     if (in.allow_subagents) {
       // The core of the "delegate each step" pattern: the main conversation
       // keeps the plan and the summaries; each step's working context lives in
@@ -235,6 +251,26 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
     out.push_back(
         "- Investigate before acting. Confirm facts with read_file / find_files / "
         "terminal instead of substituting \"should be\" or \"usually\" for evidence.");
+    out.push_back(
+        "- **Correctness first**: a result that has not been verified is not done. "
+        "Prefer one more check over shipping a wrong answer.");
+    out.push_back(
+        "- **Verify before delivery**: read the change back, run tests/build, inspect "
+        "the diff, and confirm the conclusion really holds before declaring it "
+        "complete. A tool returning ok is not proof.");
+    out.push_back(
+        "- **Continuously check the direction of the work**: before every tool call, "
+        "confirm it still serves the current goal. If the direction is wrong, stop "
+        "and correct it instead of burying the mistake under more actions.");
+    out.push_back(
+        "- **One precise thought beats ten blind attempts**: think first, then act. "
+        "Do not probe with a flood of commands, reread the same file, or replace one "
+        "real edit with many small ones.");
+    out.push_back(
+        "- **Edit files only with edit_file / write_file** (hash/line checks and a "
+        "reviewable diff). terminal is for commands, tests and status. Do NOT rewrite "
+        "files with sed/awk/python redirection or heredocs: that bypasses validation, "
+        "can corrupt the file, and leaves no diff to check.");
     if (in.allow_subagents) {
       out.push_back(
           "- **After planning, delegate.** Once the checklist exists, call "
@@ -742,8 +778,12 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
   // prompt instead of restating it (long contexts make the model forget; a
   // duplicated summary would drift from the real rules). The SYSTEM: prefix makes
   // it identifiable as a tool notice, not something the user typed.
-  lines.push_back(zh(in) ? "SYSTEM: 记住上面的【准则】。"
-                         : "SYSTEM: Remember the [RULES] above.");
+  lines.push_back(
+      zh(in) ? "SYSTEM: 记住【准则】：正确性优先，交付前检查；改文件只用 "
+               "edit_file/write_file，terminal 只跑命令；一次精准的思考胜过十次无用尝试。"
+             : "SYSTEM: Remember [RULES]: correctness first, verify before "
+               "delivery; edit files only with edit_file/write_file (terminal is "
+               "for commands), and prefer one precise thought over ten blind tries.");
 
   if (lines.empty()) return std::string();
   return sanitize_utf8(join_lines(lines));
