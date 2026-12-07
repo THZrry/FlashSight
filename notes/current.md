@@ -3731,3 +3731,11 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **终端列表 200 与倒序**：`terminal.list` 新增 `oldestFirst`（游标语义对应 newest/oldest），UI 标题栏加 ⇅ 切换“最新在前/最早在前”，切换后重置列表并从对应方向分页；原来的 200 是分页页大小（有「加载更多终端」），不是硬截断；现在两个方向都能走完。`term_newest_first` 随会话视图保存。
   - **诊断**：`[res]` 增加 `vnodes` / `vnode_bytes`（VNode 数量与估算堆占用：结构体 + string capacity + vector capacity + 属性表），以后能直接判断是节点太多还是单体属性表太大，而不是只看进程 RSS。
   - **验证**：529 用例 4643 检查全过；web/whaleui 重链；webview 官方 exe 被运行中的实例锁定，已重链 temp 副本。
+<172>(FIX): 多会话状态彻底按会话隔离：后台中断/运行标识/引导判定/切页真实状态 + 引导队列宽度。
+  - **全局 turn_epoch 是跨会话污染的根**：原来一个会话的 turn.started/turn.done/auto.next 会改变全局 epoch，导致另一个会话的 `session.loopState` 回包被丢弃，stashed view 永远停在旧的 running/interrupted。现在 `turn_epoch_by_sid_[sid]` 每会话独立；turn.done、loop.interrupted 也推进本会话 epoch，旧回包不能复活状态。
+  - **auto_round 没有随视图恢复**：切换会话时 `st_.auto_round` 保留上一个会话的值（viewport 初始渲染就带 spinner/运行中圆点），直到 session.info 到达才被覆盖。`load_session_view` 现在恢复 `v.auto_round`，并在 view 未运行/已中断时归零。
+  - **后台中断只改了标志，没关消息**：background 分支现在调用 `close_session_turn(v.messages, ...)`，关闭该视图里所有 streaming assistant、思考段和仍 running 的工具行（标记“已中断”），写入错误原因；旧气泡不会再一直转。所有“立即”引导造成的多条 streaming 气泡在同一会话内统一关闭，不再只关 `back()`。
+  - **新输入误判为引导**：`dispatch_message` 的 likely_guidance 现在要求 `!st_.interrupted`；中断后的发送按新 turn 处理，清掉恢复条并乐观设置 running。切到会话时立即 `refresh_loop_state(sid)`（不等 session.info），真实状态尽快覆盖陈旧视图。
+  - **后台流事件不再画前台**：thinking.delta / stream.delta / tool.start / tool.update / assistant.interim 只有 active 才 render/follow；旧代码让后台任务把前台滚动拉到底并反复重绘，也是切页“不一致”的来源。background `loop.state` 现在也更新 view 的 suspended/interrupted。
+  - **引导队列宽度**：`.steer-queue` 在容器查询断点（container ≤1119）和 `@supports not container` 回退里此前仍是 50% 基准，而 `.composer` 已切到 `calc(100% - 64px)`。现在两个断点都复制 composer 的 max-width，队列和输入框/气泡同宽。
+  - **验证**：530 用例 4655 检查全过；新增 `uiapp_background_interrupt_is_per_session`（A 后台中断不污染前台 B，切回 A 后错误、streaming=false、auto_round=0、turn_running=false）。web/whaleui 重链；webview 官方 exe 被运行实例锁定，已重链 temp 副本。

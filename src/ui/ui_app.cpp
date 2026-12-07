@@ -1484,6 +1484,11 @@ void UiApp::load_session_view(const std::string& sid) {
   // stopped; the switch must not resurrect it.
   st_.turn_running = v.turn_running && !v.interrupted;
   st_.stop_pending = v.stop_pending && !v.interrupted;
+  // auto_round was NOT restored here: the flat field kept the PREVIOUS session's
+  // value until the slower session.info reply arrived, so switching to an idle
+  // session showed the old session's spinner/"运行中" dot. An interrupted or
+  // non-running view has no auto round in flight.
+  st_.auto_round = (v.interrupted || !st_.turn_running) ? 0 : v.auto_round;
   st_.suspend_pending = false;  // a request in flight does not survive a switch
   st_.interrupted = v.interrupted;
   st_.interrupt_reason = v.interrupt_reason;
@@ -1640,6 +1645,10 @@ void UiApp::switch_tab(const std::string& id, int dir) {
     restored.messages.shrink_to_fit();
   }
   last_session_key_ = sid;
+  // Ask the backend for THIS session's real loop state immediately. Waiting for
+  // the slower session.info round trip left a switched-to tab showing the
+  // stashed running flag (and a running dot) even after the turn had stopped.
+  refresh_loop_state(sid);
   // The tab just left and the new one stay materialised so a quick back-switch
   // is instant; every other idle session is released. A background RUNNING
   // session is kept because its events land in its view.
@@ -1975,7 +1984,7 @@ void UiApp::load_session(const std::string& sid) {
       st_.model = v.model;
       st_.model_provider = v.model_provider;
   st_.thinking = v.thinking;
-  st_.auto_round = v.interrupted ? 0 : v.auto_round;
+  st_.auto_round = (v.interrupted || !v.turn_running) ? 0 : v.auto_round;
   st_.permission = v.permission;
       st_.perm_index = v.perm_index;
       st_.auto_mode = v.auto_mode;
@@ -4610,6 +4619,84 @@ void UiApp::follow_history_if_pinned() {
   if (h && h->dom.valid()) dom_.scroll_to_bottom(h->dom);
 }
 
+void UiApp::close_session_turn(std::vector<comp::ChatMsg>& msgs, int& total,
+                               const std::string& reason,
+                               bool create_if_missing) {
+  const int64_t now = now_ms();
+  int last_assistant = -1;
+  for (size_t i = msgs.size(); i-- > 0;) {
+    if (msgs[i].role == "assistant") {
+      last_assistant = static_cast<int>(i);
+      break;
+    }
+  }
+  // Close EVERY streaming assistant row of THIS session. The old code only
+  // touched `m.back()`; an immediate-guidance interrupt arrived after a new
+  // placeholder had been created, so it closed the new row while the previous
+  // answer kept its spinner ("旧气泡还有运行中").
+  for (size_t i = 0; i < msgs.size(); ++i) {
+    comp::ChatMsg& m = msgs[i];
+    if (m.role != "assistant" || !m.streaming) continue;
+    m.streaming = false;
+    m.now_ms = 0;
+    if (m.ended_at <= 0) m.ended_at = now;
+    if (m.started_at <= 0) m.started_at = m.ended_at;
+    m.work_open = false;
+    m.work_touched = false;
+    m.work_seq = next_msg_rev_++;
+    for (size_t k = 0; k < m.thoughts.size(); ++k) {
+      m.thoughts[k].streaming = false;
+      m.thoughts[k].open = false;
+      m.thoughts[k].rev = next_msg_rev_++;
+    }
+    for (size_t k = 0; k < m.tools.size(); ++k) {
+      if (!m.tools[k].running) continue;
+      m.tools[k].running = false;
+      m.tools[k].ok = false;
+      m.tools[k].summary = tr("已中断");
+      m.tools[k].rev = next_msg_rev_++;
+    }
+    m.rev = next_msg_rev_++;
+  }
+  if (last_assistant >= 0 && static_cast<size_t>(last_assistant) + 1 == msgs.size() &&
+      reason.empty()) {
+    comp::ChatMsg& m = msgs[static_cast<size_t>(last_assistant)];
+    if (m.text.empty() && m.tools.empty() && m.interim.empty() &&
+        m.thinking.empty() && m.thoughts.empty() && m.work_live.empty()) {
+      // A park before the first token leaves no bubble behind.
+      msgs.pop_back();
+      return;
+    }
+  }
+  if (last_assistant >= 0) {
+    comp::ChatMsg& m = msgs[static_cast<size_t>(last_assistant)];
+    if (!reason.empty()) m.error = reason;
+    for (size_t k = 0; k < m.tools.size(); ++k) {
+      if (!m.tools[k].running) continue;
+      m.tools[k].running = false;
+      m.tools[k].ok = false;
+      m.tools[k].summary = tr("已中断");
+      m.tools[k].rev = next_msg_rev_++;
+    }
+    m.work_open = false;
+    m.work_touched = false;
+    m.work_seq = next_msg_rev_++;
+    m.rev = next_msg_rev_++;
+    return;
+  }
+  if (create_if_missing && !reason.empty()) {
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.started_at = now;
+    m.ended_at = now;
+    m.error = reason;
+    m.rev = next_msg_rev_++;
+    m.uid = total + static_cast<int64_t>(msgs.size());
+    msgs.push_back(m);
+    ++total;
+  }
+}
+
 // Backend events are per-session (payload.sid). They must land in that
 // session's view, not blindly on whatever tab happens to be active - a
 // background session can stream while the user is elsewhere.
@@ -4851,7 +4938,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
   // session's auto-round/checklist updates were silently dropped and the tab
   // showed stale state when switched to.
   if (event == "auto.next") {
-    ++turn_epoch_;
+    ++turn_epoch_by_sid_[sid.empty() ? st_.active_tab : sid];
     int round = static_cast<int>(jsonutil::get_int(payload, "round", 1));
     std::string reason = jsonutil::get<std::string>(payload, "reason", "");
     if (is_active) {
@@ -5008,7 +5095,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     if (is_active) render();
     if (!sid.empty()) refresh_steering(sid);  // reconcile with the host queue
   } else if (event == "turn.started") {
-    ++turn_epoch_;
+    ++turn_epoch_by_sid_[sid.empty() ? st_.active_tab : sid];
     // A send made while the UI believed a turn was running drew no bubble. If
     // the backend actually STARTED a turn, this event is the first proof: put
     // the question in now, BEFORE ensure_turn_message adds the answer slot.
@@ -5049,7 +5136,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       ensure_turn_message(vp->messages, vp->history_total, &next_msg_rev_, now_ms());
     }
   } else if (event == "loop.resumed") {
-    ++turn_epoch_;
+    ++turn_epoch_by_sid_[sid.empty() ? st_.active_tab : sid];
     // 继续 starts a turn WITHOUT turn.started, so the interrupt bar used to stay
     // on screen for the whole continuation and every further click started
     // another continue. Clear it (and show the turn as running) the moment the
@@ -5082,7 +5169,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       if (msg.started_at <= 0) msg.started_at = now_ms();
       msg.rev = next_msg_rev_++;
     }
-    render();
+    if (is_active) render();
   } else if (event == "thinking.delta") {
     std::string text = jsonutil::get<std::string>(payload, "text", "");
     std::vector<comp::ChatMsg>& m = is_active ? st_.messages : vp->messages;
@@ -5107,6 +5194,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     msg.streaming = true;
     msg.rev = next_msg_rev_++;
     msg.now_ms = now_ms();
+    if (!is_active) return;
     int64_t now = now_ms();
     if (now - last_stream_paint_ms_ >= 25) {
       last_stream_paint_ms_ = now;
@@ -5149,6 +5237,10 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // throttled to 1 Hz in an occluded tab, and the elapsed time must still move
     // while deltas keep arriving.
     msg.now_ms = now;
+    // A background session's delta updates its stashed view only; rendering or
+    // following the scroll here repainted the ACTIVE transcript and pulled it to
+    // the bottom while the user was reading something else.
+    if (!is_active) return;
     if (now - last_stream_paint_ms_ >= 25) {
       last_stream_paint_ms_ = now;
       stream_dirty_ = false;
@@ -5158,6 +5250,9 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       stream_dirty_ = true;
     }
   } else if (event == "turn.done") {
+    // Any loopState request issued before this terminal event must not apply a
+    // stale "running" reply afterwards.
+    ++turn_epoch_by_sid_[sid.empty() ? st_.active_tab : sid];
     // The final paint of the turn: flush any delta held back by the 25 ms floor.
     stream_dirty_ = false;
     // A turn that finished while you were looking at it is NOT news: mark the
@@ -5314,7 +5409,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       msg.interim_after.push_back(
           done >= 0 ? static_cast<size_t>(done) : msg.tools.size());
       msg.rev = next_msg_rev_++;
-      render();
+      if (is_active) render();
     }
   } else if (event == "tool.start") {
     // A tool was invoked. Show it IMMEDIATELY with its arguments: a slow tool
@@ -5356,7 +5451,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       tb.rev = next_msg_rev_++;
       msg.tools.push_back(tb);
       msg.rev = next_msg_rev_++;
-      render();
+      if (is_active) render();
     }
   } else if (event == "tool.update") {
     std::string name = jsonutil::get<std::string>(payload, "name", "");
@@ -5406,7 +5501,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // The row changed -> new cache identity (see tool_block_cached).
       slot->rev = next_msg_rev_++;
       msg.rev = next_msg_rev_++;
-      render();
+      if (is_active) render();
     }
     // A terminal tool can leave a REAL terminal behind (background spawn, or a
     // foreground command that hit its budget and was handed to the background).
@@ -5751,12 +5846,32 @@ void UiApp::on_backend_event(const std::string& event, const Json& payload) {
     {
       SessionView& v = views_.get_or_create(sid);
       if (event == "loop.interrupted") {
+        ++turn_epoch_by_sid_[sid];
         v.turn_running = false;
         v.auto_round = 0;
         v.interrupted = true;
         v.interrupt_reason = jsonutil::get<std::string>(payload, "error", "");
+        // The ACTIVE branch used to be the only one that closed the streaming
+        // assistant row. A background interrupt therefore left its answer with
+        // a spinner in the stashed transcript, and switching to it showed a
+        // "running" bubble forever.
+        close_session_turn(v.messages, v.history_total, v.interrupt_reason, true);
       } else if (event == "loop.paused") {
         v.turn_running = false;
+        close_session_turn(v.messages, v.history_total, "", false);
+      } else if (event == "loop.state") {
+        std::string state = jsonutil::get<std::string>(payload, "state", "");
+        if (state == "suspended") {
+          v.turn_running = false;
+          v.suspended = true;
+          close_session_turn(v.messages, v.history_total, "", false);
+        } else if (state == "resumed" || state == "turnDone" ||
+                   state == "idle") {
+          v.suspended = false;
+          v.interrupted = false;
+          v.interrupt_reason.clear();
+          if (state != "resumed") v.turn_running = false;
+        }
       }
     }
     apply_session_event(sid, event, payload);
@@ -5863,6 +5978,7 @@ void UiApp::on_backend_event(const std::string& event, const Json& payload) {
     // The REASON matters: "任务已中断" alone looks like a UI glitch when the real
     // cause is a rejected API key or a 429. The backend puts it in `error`.
     st_.interrupted = true;
+    ++turn_epoch_by_sid_[sid.empty() ? st_.active_tab : sid];
     st_.turn_running = false;  // nothing is running after an interrupt
     st_.stop_pending = false;
     // The turn ended (possibly mid auto-round) WITHOUT turn.done. Leaving the
@@ -5878,44 +5994,11 @@ void UiApp::on_backend_event(const std::string& event, const Json& payload) {
       call_async("session.markSeen",
                  Json{{"sid", st_.active_tab}, {"ms", session_seen_ms_[st_.active_tab]}});
     }
-    // The turn ends mid-stream here too (no turn.done), so the last message has
-    // to be closed by hand: it kept its "streaming" flag and the transcript
-    // showed a spinner + a counting timer next to a send button that had already
-    // gone back to 发送 ("history 还显示加载中"). The reason is stored on the
-    // message so the failure stays visible after the toast is gone.
-    //
-    // A turn that failed BEFORE producing anything has no assistant message yet
-    // (the provider rejected the very first call). One is created here, because a
-    // failure that exists only in a three-second toast is invisible a moment
-    // later - and the transcript then looked like the question was swallowed.
-    if (st_.messages.empty() || st_.messages.back().role != "assistant") {
-      comp::ChatMsg m;
-      m.role = "assistant";
-      m.rev = next_msg_rev_++;
-      m.uid = st_.history_total + static_cast<int64_t>(st_.messages.size());
-      m.started_at = now_ms();
-      m.ended_at = m.started_at;
-      m.error = st_.interrupt_reason.empty() ? tr("未知错误") : st_.interrupt_reason;
-      st_.messages.push_back(m);
-    } else {
-      comp::ChatMsg& m = st_.messages.back();
-      m.streaming = false;
-      m.now_ms = 0;
-      // An interrupted turn is over too: fold the process the same way turn.done
-      // does, so the error line and the partial answer are what remain visible.
-      m.work_open = false;
-      m.work_touched = false;
-      m.work_seq = next_msg_rev_++;  // fold transition (see work_seq)
-      if (m.ended_at <= 0) m.ended_at = now_ms();
-      if (m.started_at <= 0) m.started_at = m.ended_at;
-      if (!st_.interrupt_reason.empty()) m.error = st_.interrupt_reason;
-      for (auto& th : m.thoughts) {
-        th.streaming = false;
-        th.open = false;
-        th.rev = next_msg_rev_++;
-      }
-      m.rev = next_msg_rev_++;
-    }
+    // The turn ends mid-stream here too (no turn.done): close EVERY streaming
+    // assistant row of this session, not just `back()`. See close_session_turn.
+    std::string interrupt_reason = st_.interrupt_reason;
+    if (interrupt_reason.empty()) interrupt_reason = tr("未知错误");
+    close_session_turn(st_.messages, st_.history_total, interrupt_reason, true);
     if (!st_.interrupt_reason.empty()) {
       add_work_notice(tr("中断：") + st_.interrupt_reason);
     }
@@ -5939,28 +6022,7 @@ void UiApp::on_backend_event(const std::string& event, const Json& payload) {
     if (state == "suspended") {
       st_.turn_running = false;
       st_.stop_pending = false;
-      std::vector<comp::ChatMsg>& m = st_.messages;
-      if (!m.empty() && m.back().role == "assistant" && m.back().streaming) {
-        // A park before the first token leaves an empty bubble behind; drop it
-        // instead of showing a blank answer. Text that DID arrive stays - it is
-        // the part the user is keeping by stopping here.
-        if (m.back().text.empty() && m.back().tools.empty() &&
-            m.back().interim.empty() && m.back().thinking.empty() &&
-            m.back().thoughts.empty()) {
-          m.pop_back();
-        } else {
-          m.back().streaming = false;
-          m.back().now_ms = 0;
-          m.back().ended_at = now_ms();
-          for (auto& th : m.back().thoughts) {
-            th.streaming = false;
-            th.open = false;
-            th.rev = next_msg_rev_++;
-          }
-          if (m.back().started_at <= 0) m.back().started_at = m.back().ended_at;
-          m.back().rev = next_msg_rev_++;
-        }
-      }
+      close_session_turn(st_.messages, st_.history_total, "", false);
     }
     if (!sid.empty()) {
       flush_pending_now(sid);
@@ -11571,7 +11633,7 @@ void UiApp::refresh_loop_state(const std::string& sid) {
   // ends while that request is in flight leaves a reply saying "running" -
   // applying it AFTER `loop.interrupted` put 中止 back on a stopped turn.
   int seq = ++loop_state_seq_[sid];
-  int epoch = turn_epoch_;
+  int epoch = turn_epoch_by_sid_[sid];
   call_async("session.loopState", Json{{"sid", sid}},
              [this, sid, seq, epoch](const BackendResult& r) {
     if (!r.ok) return;
@@ -11588,9 +11650,10 @@ void UiApp::refresh_loop_state(const std::string& sid) {
     // showed 中止 for a task that had already stopped, next to a 恢复 that did
     // nothing - "挂起功能疑似没做全".
     bool running = state != "idle" && state != "turnDone" && !suspended;
-    // A turn started after this request was sent: the "idle" in the reply is
-    // older than that event and must not clear the composer's 中止.
-    if (!running && epoch != turn_epoch_) return;
+    // A turn lifecycle event changed this session while the request was in
+    // flight: its reply describes an older generation (either a stale "running"
+    // after turn.done or a stale "idle" after turn.started). Never apply it.
+    if (epoch != turn_epoch_by_sid_[sid]) return;
     if (st_.active_tab != sid) {
       SessionView& v = views_.get_or_create(sid);
       v.suspended = suspended;
@@ -14178,7 +14241,11 @@ void UiApp::dispatch_message(const std::string& sid, const std::string& text,
   // which is exactly the "历史顺序错乱" report (and the label stayed 恢复 because
   // `suspended` was never cleared).
   const bool resuming = st_.suspended;
-  const bool likely_guidance = st_.turn_running || st_.auto_round > 0 || resuming;
+  // An interrupted turn is OVER: sending new text starts a new turn, it must not
+  // be queued as steering for a loop that is not running. This was the direct
+  // cause of "给那个根本没在运行的会话输入新内容却被当作引导".
+  const bool likely_guidance =
+      !st_.interrupted && (st_.turn_running || st_.auto_round > 0 || resuming);
   if (likely_guidance) {
     pending_guidance_sid_ = sid;
     pending_guidance_text_ = shown;
@@ -14200,6 +14267,13 @@ void UiApp::dispatch_message(const std::string& sid, const std::string& text,
   int64_t next_live_uid = st_.history_total + static_cast<int64_t>(st_.messages.size());
   update([&](AppState& s) {
     if (!likely_guidance) {
+      // A new send after an interrupt is a new turn: the recovery bar is stale.
+      s.interrupted = false;
+      s.interrupt_reason.clear();
+      s.turn_running = true;
+      s.auto_round = 0;
+      s.suspended = false;
+      s.stop_pending = false;
       comp::ChatMsg m;
       m.role = "user";
       m.text = shown;

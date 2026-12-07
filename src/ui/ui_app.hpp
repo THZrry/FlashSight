@@ -1204,7 +1204,11 @@ class UiApp {
   // Bumped whenever a turn STARTS. A loopState reply requested before that
   // carries "idle" for a turn that has since begun; applying it cleared the
   // fresh 中止 button. Only a reply from the same turn epoch may clear running.
-  int turn_epoch_ = 0;
+  // Per-SESSION turn generation. A global counter was the root of cross-session
+  // state corruption: a turn starting or ending in ANY session invalidated an
+  // in-flight loopState reply for a DIFFERENT session, leaving its stashed view
+  // with a stale running/interrupted flag.
+  std::map<std::string, int> turn_epoch_by_sid_;
   // Pull the session's pending wake-ups (scheduled tasks / event wakes) into
   // state so the composer can show a countdown and offer to cancel them.
   void refresh_pending_wakes();
@@ -1609,6 +1613,11 @@ class UiApp {
   // route a session-scoped event into that session's view (active or stashed)
   void apply_session_event(const std::string& sid, const std::string& event,
                            const Json& payload);
+  // Close every streaming assistant row of ONE session's target message list.
+  // `reason` is written as the turn error when non-empty; a missing assistant
+  // row gets an error bubble if `create_if_missing`.
+  void close_session_turn(std::vector<comp::ChatMsg>& msgs, int& total,
+                          const std::string& reason, bool create_if_missing);
   // append streamed text to the last assistant message (creating it if needed)
   void append_stream_delta(const std::string& text);
   // find the active session id ("" if the active tab is not a session)

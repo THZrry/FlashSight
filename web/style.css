@@ -1220,6 +1220,11 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
      22px padding, so the two percentages have different bases: subtract the
      difference. Higher specificity because the base .composer rule comes later. */
   .session-center .composer { max-width: calc(100% - 64px); }
+  /* The guidance queue sits immediately above the composer: same reading
+     column, same edges. Keeping its 50%-basis rule while the composer widened
+     made the queue wider/narrower than the input whenever the side panel
+     changed the container width. */
+  .session-center .steer-queue { max-width: calc(100% - 64px); }
 }
 
 /* chat messages: user = bubble, assistant = article (no bubble/name).
@@ -4128,6 +4133,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
     .proj-right .proj-sessions { max-height: none; overflow: visible; }
     .history-inner { max-width: calc(100% - 20px); }
     .session-center .composer { max-width: calc(100% - 64px); }
+    .session-center .steer-queue { max-width: calc(100% - 64px); }
   }
   @media (max-width: 760px) {
     .ct-left .it-btn .it-label { display: none; }

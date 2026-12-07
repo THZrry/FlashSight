@@ -410,6 +410,50 @@ FS_TEST(uiapp_session_tabs_keep_their_own_state) {
   EXPECT_EQ(app.state().side_width, 420);  // the new default width  // B keeps its own default
 }
 
+// A background session's interrupt belongs to THAT session's view. It used to
+// write st_ (the foreground session) and leave the background message streaming;
+// switching to it then showed a running bubble forever and its new input was
+// queued as guidance for a loop that was not running.
+FS_TEST(uiapp_background_interrupt_is_per_session) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.open_session("sess_a", "A");
+  app.update([](AppState& s) {
+    comp::ChatMsg thinking;
+    thinking.role = "assistant";
+    thinking.text = "partial A";
+    thinking.streaming = true;
+    s.messages.push_back(thinking);
+    s.turn_running = true;
+    s.auto_round = 2;
+  });
+  // Leave A; its view keeps the running turn.
+  app.open_session("sess_b", "B");
+  EXPECT_EQ(app.state().auto_round, 0);       // not leaked from A
+  EXPECT_FALSE(app.state().turn_running);
+  EXPECT_FALSE(app.state().interrupted);
+
+  Json p = Json::object();
+  p["sid"] = "sess_a";
+  p["error"] = "boom";
+  app.on_backend_event_for_test("loop.interrupted", p);
+  // Foreground B must not receive A's recovery bar.
+  EXPECT_FALSE(app.state().interrupted);
+  EXPECT_TRUE(app.state().interrupt_reason.empty());
+
+  app.show("sess_a");
+  EXPECT_TRUE(app.state().interrupted);
+  EXPECT_EQ(app.state().interrupt_reason, std::string("boom"));
+  EXPECT_FALSE(app.state().turn_running);
+  EXPECT_EQ(app.state().auto_round, 0);
+  ASSERT_TRUE(!app.state().messages.empty());
+  const comp::ChatMsg& last = app.state().messages.back();
+  EXPECT_FALSE(last.streaming);
+  EXPECT_EQ(last.error, std::string("boom"));
+}
+
 // The side-panel divider reports the final width, which must land in state.
 FS_TEST(uiapp_splitter_width_persists) {
   NullDom dom;
