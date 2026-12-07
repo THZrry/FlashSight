@@ -1407,10 +1407,18 @@ void UiApp::save_session_view(const std::string& sid) {
 
 void UiApp::prune_inactive_views(const std::string& keep_a,
                                  const std::string& keep_b) {
+  // Without a backend the view is the only copy of a session's messages (UI
+  // tests/demo shell); releasing it would lose the transcript on switch.
+  if (!backend_) return;
   std::vector<std::string> keys = views_.keys();
   for (size_t i = 0; i < keys.size(); ++i) {
     if (keys[i] == keep_a || keys[i] == keep_b) continue;
-    views_.get_or_create(keys[i]).release_heavy();
+    SessionView& v = views_.get_or_create(keys[i]);
+    // A background RUNNING session needs its view: its stream/tool events are
+    // applied there. An idle one only needs the cheap UI state; its transcript is
+    // re-fetched when opened and save_session_view refills the view when left.
+    if (v.turn_running || v.auto_round > 0) continue;
+    v.release_heavy();
   }
 }
 
@@ -1619,10 +1627,18 @@ void UiApp::switch_tab(const std::string& id, int dir) {
   }
   bool had_view = views_.has(sid);
   load_session_view(sid);
+  // The restored flat state is now the active copy; do not also keep the same
+  // transcript in the stashed view (a long session was held twice in RAM). With
+  // no backend (UI tests/demo) the view is the ONLY store, so keep it.
+  if (backend_) {
+    SessionView& restored = views_.get_or_create(sid);
+    restored.messages.clear();
+    restored.messages.shrink_to_fit();
+  }
   last_session_key_ = sid;
-  // Only the tab just left and the new one stay fully materialised. Every other
-  // visited session used to keep its messages/subagent transcripts/terminal
-  // grids in RAM for the life of the process.
+  // The tab just left and the new one stay materialised so a quick back-switch
+  // is instant; every other idle session is released. A background RUNNING
+  // session is kept because its events land in its view.
   prune_inactive_views(leaving, sid);
   // The user is looking at this tab now: its "new output" dot is spent.
   for (size_t i = 0; i < st_.sessions.size(); ++i) {
@@ -1779,7 +1795,7 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
       if (tb.summary.empty()) {
         tb.summary = jsonutil::get<std::string>(tc[k], "summary", "");
       }
-      tb.detail = detail;
+      tb.detail = cut_display(detail, 65536, "\n… (输出已截断；完整内容仍保存在会话记录中)");
       // The call's INPUT is its own section (the block used to show only the
       // result). An empty object carries no information - skip it.
       if (tc[k].contains("args") && tc[k]["args"].is_object() &&
@@ -1793,7 +1809,7 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
       }
       // Do NOT copy the input into `detail` when a turn stored no result: that
       // duplicated the args text (once as input, once as output) for every row.
-      tb.detail = detail;
+      tb.detail = cut_display(detail, 65536, "\n… (输出已截断；完整内容仍保存在会话记录中)");
       tb.ok = jsonutil::get<bool>(tc[k], "ok", true);
       // A subagent tool call must keep its id across a reload, or the "打开记录"
       // button disappears the moment the session is reopened - which is exactly
@@ -1893,24 +1909,12 @@ void UiApp::load_session(const std::string& sid) {
   if (sid.empty()) return;
   // A tab/page switch tore this session's DOM down. The cached message nodes and
   // memoised tool rows still point at those removed elements, so handing them
-  // back leaves rows that CANNOT be clicked ("切页面后工具调用点不开"). Drop both
-  // caches before the new page is built; re-rendering is the cost of correctness.
-  //
-  // Drop OTHER sessions' entries too: those pages are gone, so their VNode trees
-  // are dead weight. Keeping them made memory grow with every session visited
-  // and was invisible until the user compared a long-running process with a
-  // freshly started one loading the same history.
-  {
-    const std::string prefix = "msg:" + sid + ":";
-    for (std::map<std::string, MsgNode>::iterator it = msg_nodes_.begin();
-         it != msg_nodes_.end();) {
-      if (it->first.compare(0, prefix.size(), prefix) != 0) {
-        it = msg_nodes_.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  }
+  // back leaves rows that CANNOT be clicked or even attached ("切页面后工具调用
+  // 点不开"). Drop ALL message nodes, not just OTHER sessions': the target
+  // session's entries are the stale ones. Keeping them also kept every visited
+  // transcript's VNode tree alive, which is exactly the memory growth the
+  // release_heavy path was meant to avoid.
+  msg_nodes_.clear();
   comp::tool_block_cache_clear();
   // Without a backend there is nothing to fetch (UI tests, the demo shell). The
   // transcript is whatever the view already holds, so the scroll restore still has
@@ -2101,6 +2105,11 @@ void UiApp::load_session(const std::string& sid) {
         request_history_scroll_restore();
         render();
       }
+      // The flat state is the ACTIVE copy. Keeping the same transcript in the
+      // stashed view doubles a long session's memory; when this session is left,
+      // save_session_view puts the flat state back into the view.
+      v.messages.clear();
+      v.messages.shrink_to_fit();
     }
     // Terminals are NOT fetched here: the list can be long, and the session page
     // does not show it until the terminal drawer is opened. `load_terminals` runs
@@ -8309,6 +8318,7 @@ VNodePtr UiApp::build_session() {
     mn.node = node.get();
     mn.rev = m.rev;
     mn.sig = sig;
+    mn.uid = uid;
     msg_nodes_[key] = mn;
     hist_inner.add(node);
   }
@@ -8327,8 +8337,20 @@ VNodePtr UiApp::build_session() {
         ++it;
       }
     }
-    const size_t kMaxCachedMessages = 4000;
-    while (msg_nodes_.size() > kMaxCachedMessages) msg_nodes_.erase(msg_nodes_.begin());
+    // A cached message keeps its whole VNode tree (markdown blocks + every tool
+    // input/detail string). 4000 was effectively "the whole session": a long
+    // coding session sat at hundreds of MB. The visible page is ~30 messages;
+    // 160 covers several pages of scroll-back. Older messages are still in the
+    // DOM; dropping their cache only means the next rebuild re-parses them.
+    const size_t kMaxCachedMessages = 160;
+    while (msg_nodes_.size() > kMaxCachedMessages) {
+      std::map<std::string, MsgNode>::iterator oldest = msg_nodes_.begin();
+      for (std::map<std::string, MsgNode>::iterator it = msg_nodes_.begin();
+           it != msg_nodes_.end(); ++it) {
+        if (it->second.uid < oldest->second.uid) oldest = it;
+      }
+      msg_nodes_.erase(oldest);
+    }
   }
   hist.add(hist_inner);
   center.add(hist);
@@ -9850,7 +9872,7 @@ VNodePtr UiApp::build_side_panel() {
               comp::ToolBlock tb;
               tb.name = nm;
               tb.summary = tool_display_summary(nm, args, detail, ok);
-              tb.detail = detail;
+              tb.detail = cut_display(detail, 65536, "\n… (输出已截断；完整内容仍保存在会话记录中)");
               tb.ok = ok;
               tb.expanded = det->tools_open;
               tb.rev = next_msg_rev_++;

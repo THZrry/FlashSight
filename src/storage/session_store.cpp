@@ -194,25 +194,47 @@ FsResult SessionFileStore::update_head(
 int SessionFileStore::turn_count(const std::string& sid) {
   Json head;
   if (!load_head(sid, &head).ok()) return 0;
-  if (head.contains("turnCount") && head["turnCount"].is_number()) {
-    return static_cast<int>(head["turnCount"].get<int64_t>());
-  }
   std::error_code ec;
   bool have_shard = ghc::filesystem::is_regular_file(ps_.turn_shard(sid, 0), ec);
-  int count = 0;
-  if (!have_shard && head.contains("turns") && head["turns"].is_array()) {
-    count = static_cast<int>(head["turns"].size());
-  } else {
-    Json all;
-    if (!load_full(sid, &all).ok()) return 0;
-    count = all.contains("turns") && all["turns"].is_array()
-                ? static_cast<int>(all["turns"].size())
-                : 0;
+  if (!have_shard) {
+    if (head.contains("turns") && head["turns"].is_array()) {
+      return static_cast<int>(head["turns"].size());
+    }
+    return 0;
   }
-  head["turnCount"] = count;
-  std::string err;
-  jsonutil::write_atomic(full_path(sid).string(), head, &err);
-  return count;
+  // The head count is a cache. It can lag the shards when the head write failed
+  // (disk full / fd exhaustion) or when an older build rewrote the shards without
+  // updating it. Derive the truth from the shard files: the LAST page of
+  // session.turns depends on this number, and a low count silently hid the newest
+  // turns after reopening a session.
+  int files = 0;
+  for (int s = 0;; ++s) {
+    if (!ghc::filesystem::is_regular_file(ps_.turn_shard(sid, s), ec)) break;
+    files = s + 1;
+  }
+  int last_len = 0;
+  if (files > 0) {
+    std::ifstream ifs(ps_.turn_shard(sid, files - 1).string(), std::ios::binary);
+    if (ifs) {
+      std::stringstream ss;
+      ss << ifs.rdbuf();
+      try {
+        Json part = Json::parse(ss.str());
+        if (part.is_array()) last_len = static_cast<int>(part.size());
+      } catch (...) {
+      }
+    }
+  }
+  int derived = (files - 1) * kTurnsPerShard + last_len;
+  int stored = head.contains("turnCount") && head["turnCount"].is_number()
+                   ? static_cast<int>(head["turnCount"].get<int64_t>())
+                   : -1;
+  if (derived != stored) {
+    head["turnCount"] = derived;
+    std::string err;
+    jsonutil::write_atomic(full_path(sid).string(), head, &err);
+  }
+  return derived;
 }
 
 Json SessionFileStore::load_turns_range(const std::string& sid, int start,
@@ -254,10 +276,15 @@ bool SessionFileStore::save_full(const std::string& sid, const Json& full,
     if (it.key() == "turns") continue;  // sharded
     head[it.key()] = it.value();
   }
+  // The count lives in the head and is what session.turns uses to find the LAST
+  // page. Rewriting the shards without updating it left the count stale after
+  // rollback/fork/forget/trim: the newest turns existed on disk but the UI loaded
+  // an older page ("关闭后最新消息没有保留").
+  Json turns = full.contains("turns") && full["turns"].is_array()
+                   ? full["turns"] : Json::array();
+  head["turnCount"] = static_cast<int64_t>(turns.size());
   if (!jsonutil::write_atomic(full_path(sid).string(), head, err)) return false;
-  return write_turns_sharded(ps_, sid,
-                             full.contains("turns") ? full["turns"] : Json::array(), 0,
-                             true, err);
+  return write_turns_sharded(ps_, sid, turns, 0, true, err);
 }
 
 FsResult SessionFileStore::append_turn(const std::string& sid, const Json& turn) {
@@ -294,20 +321,9 @@ FsResult SessionFileStore::append_turn(const std::string& sid, const Json& turn)
     }
     return FsResult::success();
   }
-  int count = 0;
-  if (head.contains("turnCount") && head["turnCount"].is_number()) {
-    count = static_cast<int>(head["turnCount"].get<int64_t>());
-  } else if (have_shard) {
-    // One-time upgrade for sessions written before turnCount existed.
-    Json all;
-    FsResult fr = load_full(sid, &all);
-    if (!fr.ok()) return fr;
-    count = static_cast<int>(all.contains("turns") && all["turns"].is_array()
-                                 ? all["turns"].size()
-                                 : 0);
-  } else {
-    count = static_cast<int>(inline_turns.size());
-  }
+  // The shard index must be based on the REAL count, not a stale head cache.
+  // `turn_count` derives it from the shard files and heals the head.
+  int count = turn_count(sid);
   int shard_idx = count / kTurnsPerShard;
 
   // Read only that shard, append, write it back.

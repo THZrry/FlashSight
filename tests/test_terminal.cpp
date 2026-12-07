@@ -14,6 +14,57 @@ using namespace fs;
 #include <chrono>
 #include <thread>
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <dirent.h>
+#endif
+
+namespace {
+int open_handle_count() {
+#if defined(_WIN32)
+  DWORD n = 0;
+  ::GetProcessHandleCount(::GetCurrentProcess(), &n);
+  return static_cast<int>(n);
+#else
+  int n = 0;
+  if (DIR* d = ::opendir("/proc/self/fd")) {
+    while (dirent* e = ::readdir(d)) {
+      if (e->d_name[0] != '.') ++n;
+    }
+    ::closedir(d);
+  }
+  return n;
+#endif
+}
+}  // namespace
+
+// A finished terminal must release its reproc pipes/ConPTY/process handle
+// immediately, not only when the manager is destroyed. The old code kept every
+// Proc for the process lifetime: a long Linux session leaked 2-3 fds per
+// terminal_exec and eventually failed tools with EMFILE/"打开文件过多".
+FS_TEST(terminal_finished_commands_release_handles) {
+  WallClock clock;
+  TerminalRegistry reg(&clock);
+  TerminalManager mgr(&reg, &clock);
+  // Let any startup handles settle before taking the baseline.
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const int before = open_handle_count();
+  for (int i = 0; i < 12; ++i) {
+    Json args = Json::object();
+    args["command"] = "echo release-" + std::to_string(i);
+    args["background"] = false;
+    args["timeoutMs"] = 10000;
+    Json out;
+    ASSERT_TRUE(mgr.spawn(args, &out).ok());
+  }
+  // The Procs still exist for their output, but the OS handles must be gone.
+  // Allow a small margin for unrelated CRT/loader handles.
+  const int after = open_handle_count();
+  EXPECT_TRUE(after <= before + 4);
+}
+
+
 FS_TEST(shell_detect_finds_something) {
   std::vector<ShellInfo> shells = ShellDetector::detect_all();
   // cmd 在 Windows 必可用；POSIX 上 bash/sh 至少有一个

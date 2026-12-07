@@ -1760,6 +1760,11 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 /* the side-panel toggle lives at the far right of the tab strip: it is a
    window-level control, not a hairline handle between two content columns */
 .tabbar-side-toggle { margin-left: auto; }
+/* The top/title band stretches its children to the full 32px, but .icon-btn is
+   a fixed 28x26 box; with stretch it sat at the TOP of the band ("视觉有点偏高").
+   Center it against the window buttons instead. */
+.topbar .tabbar-side-toggle,
+.titlebar .tabbar-side-toggle { align-self: center; margin-right: 2px; }
 :root[data-tabs="left"] .tabbar-side-toggle { margin-left: 0; }
 /* drag divider between the chat history and the side panel.
    When the panel is collapsed the divider stays as a thin handle strip. */

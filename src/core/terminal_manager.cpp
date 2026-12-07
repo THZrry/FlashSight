@@ -44,6 +44,11 @@ struct TerminalManager::Proc {
   size_t reported = 0;    // out 中已上报给 UI 的字节数（tick 只发新增）
   bool exited = false;
   int exit_code = 0;
+  // A exited MODEL terminal's output is already in the tool result; keeping its
+  // 1 MB output + 2000-line screen for the life of the process made a long
+  // session grow without bound. User terminals stay until closed.
+  TermKind kind = TermKind::kModelFg;
+  int64_t exited_ms = 0;
   // A foreground spawn is waiting on this process OUTSIDE mu_ (see spawn()).
   // tick() must still drain output for the live panel, but exit detection and
   // the registry transition belong to that waiter; otherwise both would mark
@@ -69,10 +74,25 @@ struct TerminalManager::Proc {
   int64_t pid = 0;
 #if defined(_WIN32)
   HANDLE native = nullptr;
-  ~Proc() {
-    if (native) CloseHandle(native);
-  }
 #endif
+  ~Proc() {
+    // Defense in depth: a Proc removed from procs_ must not leak its pipes.
+    if (pty) {
+      pty->terminate();
+      delete pty;
+      pty = nullptr;
+    }
+    if (h) {
+      if (!exited) {
+        reproc_terminate(h);
+        reproc_kill(h);
+      }
+      h = reproc_destroy(h);
+    }
+#if defined(_WIN32)
+    if (native) CloseHandle(native);
+#endif
+  }
 };
 
 TerminalManager::TerminalManager(TerminalRegistry* reg, const Clock* clock)
@@ -100,6 +120,25 @@ TerminalManager::~TerminalManager() {
       p.h = reproc_destroy(p.h);
     }
   }
+}
+
+void TerminalManager::release_handles(Proc& p) {
+  if (p.pty) {
+    // The pseudo-console owns the input/output pipes and the process handle.
+    // Closing it after the child has exited is safe and frees them now.
+    p.pty->terminate();
+    delete p.pty;
+    p.pty = nullptr;
+  }
+  if (p.h) {
+    p.h = reproc_destroy(p.h);
+  }
+#if defined(_WIN32)
+  if (p.native) {
+    ::CloseHandle(p.native);
+    p.native = nullptr;
+  }
+#endif
 }
 
 bool TerminalManager::entry_snapshot(const std::string& tid, TermEntry* out) {
@@ -405,6 +444,7 @@ FsResult TerminalManager::spawn(const Json& args, Json* out,
   }
   p->tid = e.tid;
   p->sid = sid;
+  p->kind = e.kind;
   p->owner = this;
   p->enc = encoding;
   p->cols = cols;
@@ -471,6 +511,7 @@ FsResult TerminalManager::spawn(const Json& args, Json* out,
       o["exitCode"] = exit_code;
       o["budgetMs"] = wait_ms;
       if (out) *out = o;
+      release_handles(pr);
       return FsResult::success(o);
     }
     if (cancelled) {
@@ -501,6 +542,7 @@ FsResult TerminalManager::spawn(const Json& args, Json* out,
       o["cancelled"] = true;
       o["summary"] = "cancelled by user (killed)";
       if (out) *out = o;
+      release_handles(pr);
       return FsResult::success(o);
     }
     // BUDGET REACHED, not failure. Return NOW so the model can decide what to
@@ -632,6 +674,7 @@ FsResult TerminalManager::poll(const Json& args, Json* out) {
       }
     }
   }
+  if (p.exited) release_handles(p);
   Json o = Json::object();
   o["tid"] = tid;
   o["status"] = p.exited ? "exited" : "running";
@@ -676,11 +719,17 @@ FsResult TerminalManager::kill(const Json& args, Json* out) {
       p.exit_code = -1;
     }
   }
-  reg_->mark_exited(tid, p.exit_code, clock_->now_ms());
+  const int killed_code = p.exit_code;
+  reg_->mark_exited(tid, killed_code, clock_->now_ms());
+  release_handles(p);
+  // Killing is an explicit end: the caller does not need a live grid for this
+  // tid any more. Removing the Proc also frees its output/screen (a user who
+  // opens and closes many terminals otherwise keeps them all).
+  procs_.erase(it);
   Json o = Json::object();
   o["tid"] = tid;
   o["status"] = "killed";
-  o["exitCode"] = p.exit_code;
+  o["exitCode"] = killed_code;
   if (out) *out = o;
   return FsResult::success(o);
 }
@@ -741,6 +790,8 @@ std::vector<Json> TerminalManager::tick() {
         }
       }
     }
+    if (p.exited && p.exited_ms == 0) p.exited_ms = clock_->now_ms();
+    if (p.exited) release_handles(p);
     if (!new_out && p.exited == was_exited) continue;  // 无变化
     Json e = Json::object();
     e["tid"] = p.tid;
@@ -766,6 +817,25 @@ std::vector<Json> TerminalManager::tick() {
       if (!te->label.empty()) e["label"] = te->label;
     }
     out.push_back(e);
+  }
+  // Model terminals are work records, not UI tabs. Once they have exited, their
+  // output is already in the tool result; keep them only briefly (and never
+  // more than a bounded number) so a session that runs hundreds of commands
+  // does not accumulate hundreds of 1 MB buffers + screen grids. User terminals
+  // are kept until the user closes them.
+  {
+    const int64_t now = clock_->now_ms();
+    std::vector<std::string> drop;
+    size_t model_exited = 0;
+    for (std::map<std::string, std::unique_ptr<Proc> >::iterator it = procs_.begin();
+         it != procs_.end(); ++it) {
+      Proc& p = *it->second;
+      if (p.kind == TermKind::kUser || !p.exited) continue;
+      ++model_exited;
+      bool old = p.exited_ms > 0 && now - p.exited_ms > 60 * 1000;
+      if (old || model_exited > 48) drop.push_back(it->first);
+    }
+    for (size_t i = 0; i < drop.size(); ++i) procs_.erase(drop[i]);
   }
   return out;
 }

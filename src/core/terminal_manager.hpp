@@ -107,8 +107,14 @@ class TerminalManager {
   // 屏幕 -> UI 用的紧凑 JSON（按样式合并连续单元格）。from = 起始行（0 =
   // 最早的历史行；可见屏幕从 scrollback 处开始）。
   static Json screen_json(const Proc& p, int from = 0);
-  // 读走当前可用输出（非阻塞），追加到 proc.out
+  // Read the current output (non-blocking), append to proc.out
   static void drain(Proc& p);
+  // Close the OS handles/pipes as soon as the child has exited. The Proc entry
+  // stays for output/screen, but reproc_t and ConPty own pipes/handles that MUST
+  // not be kept for the life of the process: a long session leaked 2-3 fds per
+  // terminal_exec and eventually hit EMFILE on Linux.
+  void release_handles(Proc& p);
+
   // Non-blocking process exit check. MUST NOT use reproc_wait(handle, 0) here:
   // its Windows path calls WaitForSingleObject(INFINITE) once the exit PIPE is
   // readable, and a shell that closes the inherited pipe before exiting (BusyBox)

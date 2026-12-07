@@ -7,6 +7,8 @@
 #include "test_framework.hpp"
 
 #include <string>
+#include <fstream>
+#include <sstream>
 
 #include <ghc/filesystem.hpp>
 
@@ -99,6 +101,36 @@ FS_TEST(wiring_append_turn_stamps_turn_id) {
   fs::FsResult after = s.api.session_get(s.sid);
   ASSERT_TRUE(after.ok());
   EXPECT_EQ(after.data["turns"].size(), size_t(1));  // rollback truncates AT b
+}
+
+// A stale/zero turnCount in the head must not hide the newest page. The count is
+// a cache; the shards are the truth (a failed head write after a shard append, or
+// an old save_full, used to make session.turns load an older page - "关闭后最新
+// 消息没有保留").
+FS_TEST(wiring_turn_count_heals_from_shards) {
+  Session s("wire_count", 3);
+  fs::ProjectStore ps = s.api.sessions().project_store_of(s.sid);
+  const ghc::filesystem::path full = ps.full_json(s.sid);
+  Json head;
+  {
+    std::ifstream ifs(full.string(), std::ios::binary);
+    ASSERT_TRUE(static_cast<bool>(ifs));
+    std::stringstream ss;
+    ss << ifs.rdbuf();
+    head = Json::parse(ss.str());
+  }
+  head["turnCount"] = 0;
+  {
+    std::ofstream ofs(full.string(), std::ios::binary | std::ios::trunc);
+    ofs << head.dump();
+  }
+  fs::FsResult r = s.api.session_turns(s.sid, -1, 30);
+  ASSERT_TRUE(r.ok());
+  EXPECT_EQ(fs::jsonutil::get_int(r.data, "total", -1), 3);
+  const Json& turns = r.data["turns"];
+  ASSERT_TRUE(turns.is_array());
+  EXPECT_EQ(turns.size(), size_t(3));
+  EXPECT_EQ(get<std::string>(turns[2], "text", ""), std::string("turn 2"));
 }
 
 // Fork keeps the turns up to and including the chosen one, under a NEW session.

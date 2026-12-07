@@ -1583,6 +1583,7 @@ class UiApp {
     VNodePtr node;
     uint64_t rev = 0;
     uint64_t sig = 0;
+    int64_t uid = 0;  // eviction order: keep the newest messages' caches
   };
   std::map<std::string, MsgNode> msg_nodes_;
   // Monotonic revision source: every mutation (a streamed delta, a fold toggle,

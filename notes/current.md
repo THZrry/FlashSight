@@ -3718,3 +3718,10 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **中途引导**：work log 与引导队列都不再 `utf8::truncate(...,240)`；完整显示（CSS pre-wrap/自动换行），队列仍用 max-height 滚动。
   - **提示词（实战总结）**：在准则里加入“正确性优先”“交付前检查”“时刻注意工作方向是否正确”“一次精准的思考代替十次无用的思考”，并明确“修改文件只用 edit_file/write_file，terminal 只跑命令，禁止 sed/awk/python 重定向/heredoc 改文件”。每轮 SYSTEM 提醒同步压缩成一句关键约束，压缩后仍能约束工具选择。
   - **验证**：527 用例 4615 检查全过；web/whaleui 重链；webview 官方 exe 被用户正在运行的实例锁定，已链接最新的 `temp\flashsight-webview-new.exe`；隐藏控制台/可见窗口已实测。
+<170>(FIX/PERF): 最新消息丢失、Linux fd 泄漏、切页状态错误、内存过高、侧栏按钮偏高。
+  - **最新消息丢失根因**：`SessionFileStore::save_full` 重写了 shard，却没有把 `turnCount` 写回头文件；`turn_count()` 又盲信这个缓存。任何 rollback/fork/forget/trim/settings 全量保存之后，`session.turns` 会按旧 count 取“最后一页”，最新几轮明明在盘上却不显示。现在：`save_full` 按 turns.size() 更新 turnCount；`turn_count()` 从实际 shard 文件推导（(files-1)*16 + 最后一个 shard 长度），与头文件不一致时自愈写回；`append_turn` 也使用这个真实 count 选 shard。新增 `wiring_turn_count_heals_from_shards`（把 head 的 count 人为改 0，仍能取回 3 轮且最后一轮正确）。
+  - **Linux 打开文件过多**：`TerminalManager` 每个 terminal_exec 的 `Proc` 永远留在 `procs_`，退出后 reproc 管道/ConPTY/进程句柄从不释放，一次命令泄漏 2–3 个 fd。现在子进程一退出就 `release_handles()`（reproc_destroy / ConPty terminate+delete / CloseHandle），`Proc` 析构也兜底；`kill` 同样释放。模型终端（非用户终端）退出 60 秒后或超过 48 个即从 `procs_` 移除（输出早已在工具结果里），用户终端保留到关闭。
+  - **切页状态错误**：`load_session` 的注释说要丢掉切页后的 message 缓存，代码却只删“其他 session”的 key、保留目标 session 的——而目标 session 的节点正是上一页被拆掉的 DOM，复用后工具行点不开/页面状态错。现在切页清空全部 `msg_nodes_` 和 tool-block 缓存，页面从真实 VNode 重建。
+  - **内存**：`msg_nodes_` 的缓存上限从 4000 降到 160，并按 uid 淘汰最旧（4000 个完整 VNode 树足以到数百 MB）；工具结果在 UI 保存的 `detail` 截到 64 KB（完整体仍在存储/turn 里），输入仍 6000。加上终端 Proc 清理，常驻内存和 DOM 增长都有明确上界。
+  - **侧栏按钮**：`.icon-btn` 是固定 28x26，而 topbar 的 `align-items: stretch` 让它在 32px 带子里贴顶（“视觉有点偏高”）。给 topbar/titlebar 内的 `.tabbar-side-toggle` 加 `align-self: center`，与窗口按钮垂直居中。
+  - **内存续**：活动会话的 `st_.messages` 和 stashed `SessionView.messages` 不再各存一份（切页时只保留一份，离开时 `save_session_view` 再写回 view）；空闲的已离开 view 继续保留以便快速切回，其他已访问会话 `release_heavy`，后台仍在跑的会话保留。`terminal.kill` 后 Proc 从 `procs_` 移除，不再积累屏幕/输出。\n  - **验证**：529 用例 4634 检查全过；web/whaleui 重链；webview 官方 exe 被运行中的实例锁定，已重链 temp 副本。Linux 的 fd 修复只能通过代码审计+CI/真机验证。
