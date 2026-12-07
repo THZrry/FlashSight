@@ -478,6 +478,7 @@ struct AppState {
   std::string term_filter;         // live pattern; "" = no filtering
   bool term_filter_input = false;  // also match the commands typed into it
   bool term_filter_text = false;   // also match its whole screen (output)
+  bool term_newest_first = true;   // overview/list paging direction
   // what has been typed into each terminal (tid -> command text). Kept so
   // "输入匹配" can search commands, which are not part of the terminal's NAME.
   std::map<std::string, std::string> term_input_log;
@@ -1004,6 +1005,7 @@ struct SessionView {
   std::string term_filter;
   bool term_filter_input = false;
   bool term_filter_text = false;
+  bool term_newest_first = true;
   std::map<std::string, std::string> term_input_log;
 
   std::vector<AppState::SubagentRow> subagents;

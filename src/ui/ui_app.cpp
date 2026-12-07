@@ -1165,9 +1165,11 @@ void UiApp::load_terminals(const std::string& sid, int64_t before,
                            bool append) {
   if (sid.empty()) return;
   const int kLimit = 200;
+  const bool oldest_first = !st_.term_newest_first;
   if (append) st_.term_loading_more = true;
   call_async("terminal.list",
-             Json{{"sid", sid}, {"before", before}, {"limit", kLimit}},
+             Json{{"sid", sid}, {"before", before}, {"limit", kLimit},
+                  {"oldestFirst", oldest_first}},
              [this, append](const BackendResult& r) {
     st_.term_loading_more = false;
     if (!r.ok || !r.data.is_array()) return;
@@ -1399,6 +1401,7 @@ void UiApp::save_session_view(const std::string& sid) {
   v.term_app_keys = st_.term_app_keys;
   v.term_has_more = st_.term_has_more;
   v.term_order = st_.term_order;
+  v.term_newest_first = st_.term_newest_first;
   v.term_hidden = st_.term_hidden;
   v.subagents = st_.subagents;
   v.todos = st_.todos;
@@ -1529,6 +1532,7 @@ void UiApp::load_session_view(const std::string& sid) {
   st_.term_app_keys = v.term_app_keys;
   st_.term_has_more = v.term_has_more;
   st_.term_order = v.term_order;
+  st_.term_newest_first = v.term_newest_first;
   st_.term_hidden = v.term_hidden;
   st_.subagents = v.subagents;
   st_.todos = v.todos;
@@ -5547,17 +5551,25 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // and switching tabs never loses what another one printed.
     std::string tid = jsonutil::get<std::string>(payload, "tid", "");
     std::string text = jsonutil::get<std::string>(payload, "text", "");
+    std::string kind = jsonutil::get<std::string>(payload, "kind", "");
+    std::string label = jsonutil::get<std::string>(payload, "label", "");
+    // A foreground model command's output is already in its tool result. Keeping
+    // up to 1 MB of it per command in the UI was pure duplication: hundreds of
+    // commands meant hundreds of MB. Background/user terminals keep a short tail
+    // for the overview; the full transcript and grid are on disk / in backend.
+    if (kind == "model-fg" && label.empty()) return;
     std::map<std::string, std::string>& outs =
         is_active ? st_.term_outputs : vp->term_outputs;
     outs[tid] += text;
-    if (outs[tid].size() > (1u << 20)) outs[tid].erase(0, outs[tid].size() - (1u << 20));
+    const size_t kTermOutputTail = 16 * 1024;
+    if (outs[tid].size() > kTermOutputTail) {
+      outs[tid].erase(0, outs[tid].size() - kTermOutputTail);
+    }
     // A terminal the model started shows up here first. BUT only a terminal the
     // user can actually open belongs in the list: `terminal.list` prunes short
     // model commands (they are tool results, not terminals), so registering
     // every output stream here made the sidebar count and the tab numbers include
     // ghosts that vanished on the next list refresh ("十几个点进去变成几个").
-    std::string kind = jsonutil::get<std::string>(payload, "kind", "");
-    std::string label = jsonutil::get<std::string>(payload, "label", "");
     // Same predicate as `terminal.list`: a background model terminal is a real
     // terminal; a foreground command is a tool result unless it was marked. The
     // event carries `kind` because FsApi now forwards the manager's payload -
@@ -6026,6 +6038,8 @@ std::string UiApp::debug_stats() const {
        it != st_.term_grids.end(); ++it) {
     grid_bytes += it->second.dump().size();
   }
+  uint64_t vnode_nodes = 0, vnode_bytes = 0;
+  vnode_stats(tree_, &vnode_nodes, &vnode_bytes);
   size_t sessions = 0;
   for (size_t i = 0; i < st_.projects.size(); ++i) {
     sessions += st_.projects[i].sessions.size();
@@ -6057,7 +6071,8 @@ std::string UiApp::debug_stats() const {
       "view_msgs=%d view_tools=%d view_terms=%d "
       "md_cache_bytes=%d tool_cache_bytes=%d "
       "details=%d subagents=%d ops=%d todos=%d terms=%d term_bytes=%d "
-      "term_grids=%d grid_bytes=%d term_order=%d term_hidden=%d "
+      "term_grids=%d grid_bytes=%d vnodes=%llu vnode_bytes=%llu "
+      "term_order=%d term_hidden=%d "
       "projects=%d sessions=%d tabs=%d side_tabs=%d wakes=%d "
       "auto_round=%d turn_running=%d",
       static_cast<int>(st_.messages.size()), static_cast<int>(tools),
@@ -6073,6 +6088,8 @@ std::string UiApp::debug_stats() const {
       static_cast<int>(st_.todos.size()),
       static_cast<int>(st_.terminals.size()), static_cast<int>(term_bytes),
       static_cast<int>(st_.term_grids.size()), static_cast<int>(grid_bytes),
+      static_cast<unsigned long long>(vnode_nodes),
+      static_cast<unsigned long long>(vnode_bytes),
       static_cast<int>(st_.term_order.size()),
       static_cast<int>(st_.term_hidden.size()),
       static_cast<int>(st_.projects.size()), static_cast<int>(sessions),
@@ -10757,7 +10774,15 @@ VNodePtr UiApp::build_terminal_drawer() {
   H head = el("div", "td-head");
   head.on(EventKind::kClick, [this](const std::string&) {
     bool opening = !st_.terminal_open;
-    update([&](AppState& s) { s.terminal_open = opening; });
+    update([&](AppState& s) {
+      s.terminal_open = opening;
+      if (!opening) {
+        // Closed drawer: the full grid JSON (up to 1200 rows with runs) is no
+        // longer displayed. Re-fetch it on open instead of keeping every opened
+        // terminal's screen in RAM for the session lifetime.
+        std::map<std::string, Json>().swap(s.term_grids);
+      }
+    });
     // refresh on open so terminals started while the bar was collapsed appear
     if (opening && !active_sid().empty()) {
       load_terminals(active_sid());
@@ -10773,6 +10798,28 @@ VNodePtr UiApp::build_terminal_drawer() {
     }
     head.add(comp::badge(itos(running) + "/" +
                          itos(static_cast<int>(st_.terminals.size()))));
+  }
+  // List order: newest-first is the default, but a long session may want to walk
+  // forward from the first command. The page is loaded in the chosen direction
+  // by terminal.list; the cursor follows the last row shown.
+  {
+    H ord = comp::icon_button(
+        "\u21c5",
+        st_.term_newest_first ? tr("最新在前；点击改为最早在前")
+                              : tr("最早在前；点击改为最新在前"),
+        [this](const std::string&) {
+      update([&](AppState& s) {
+        s.term_newest_first = !s.term_newest_first;
+        s.term_has_more = false;
+        // The overview follows term_order (the user's tab order). Rebuild it in
+        // the newly requested backend direction instead of keeping the old order.
+        s.term_order.clear();
+      });
+      std::string sid = active_sid();
+      if (!sid.empty()) load_terminals(sid);
+    });
+    ord.key("term-sort");
+    head.add(ord);
   }
   drawer.add(head);
 
@@ -10842,10 +10889,12 @@ VNodePtr UiApp::build_terminal_drawer() {
     }
     if (st_.term_has_more) {
       int64_t cursor = 0;
-      for (size_t i = st_.terminals.size(); i-- > 0;) {
-        if (st_.terminals[i].started_at > 0) {
-          cursor = st_.terminals[i].started_at;
-          break;
+      for (size_t i = 0; i < st_.terminals.size(); ++i) {
+        int64_t started = st_.terminals[i].started_at;
+        if (started <= 0) continue;
+        if (cursor == 0 ||
+            (st_.term_newest_first ? started < cursor : started > cursor)) {
+          cursor = started;
         }
       }
       std::string sid = active_sid();
@@ -10915,32 +10964,36 @@ VNodePtr UiApp::build_terminal_drawer() {
           --last;
         }
         if (last == 0) last = 1;  // an empty screen still shows its cursor row
+        // ONE innerHTML node for the whole grid. Building a VNode (plus a row
+        // div, one span per style run and the cursor div) for every line made a
+        // 1200-row terminal tens of thousands of VNodes/DOM nodes - the single
+        // largest per-task memory jump. The text is escaped; all styling comes
+        // from the generated attributes below.
+        std::string html;
+        html.reserve(last * 96);
         for (size_t y = 0; y < last; ++y) {
-          H row = el("div", "ts-row");
-          row.style("height", "1.28em");
+          html += "<div class=\"ts-row\" style=\"height:1.28em\">";
           const Json& runs = lines[y];
           if (runs.is_array()) {
             for (size_t k = 0; k < runs.size(); ++k) {
               const Json& run = runs[k];
               std::string text = jsonutil::get<std::string>(run, "t", "");
               if (text.empty()) continue;
-              H span = el("span", "ts-run");
-              // position by column so a run's own width never shifts the row
               int x = static_cast<int>(jsonutil::get_int(run, "x", 0));
-              span.style("left", itos(x) + "ch");
               int32_t fg = static_cast<int32_t>(jsonutil::get_int(run, "fg", -1));
               int32_t bg = static_cast<int32_t>(jsonutil::get_int(run, "bg", -1));
               int attr = static_cast<int>(jsonutil::get_int(run, "a", 0));
-              if (fg >= 0) span.style("color", color_css(fg));
-              if (bg >= 0) span.style("background", color_css(bg));
-              if (attr & 1) span.style("font-weight", "600");
-              if (attr & 2) span.style("opacity", ".72");
-              if (attr & 4) span.style("font-style", "italic");
-              if (attr & 8) span.style("text-decoration", "underline");
-              if (attr & 32) span.style("filter", "invert(1)");
-              if (attr & 64) span.style("text-decoration", "line-through");
-              span.text(text);
-              row.add(span);
+              std::string st = "left:" + itos(x) + "ch;";
+              if (fg >= 0) st += "color:" + color_css(fg) + ";";
+              if (bg >= 0) st += "background:" + color_css(bg) + ";";
+              if (attr & 1) st += "font-weight:600;";
+              if (attr & 2) st += "opacity:.72;";
+              if (attr & 4) st += "font-style:italic;";
+              if (attr & 8) st += "text-decoration:underline;";
+              if (attr & 32) st += "filter:invert(1);";
+              if (attr & 64) st += "text-decoration:line-through;";
+              html += "<span class=\"ts-run\" style=\"" + st + "\">" +
+                      highlight::escape_html(text) + "</span>";
             }
           }
           // The cursor lives INSIDE its own row. Positioning it as a sibling of
@@ -10949,12 +11002,11 @@ VNodePtr UiApp::build_terminal_drawer() {
           // part of either. Inside the row it inherits the row's box, so it
           // lines up by construction.
           if (cursor_visible && static_cast<int>(y) == cursor_line) {
-            H cur = el("div", "ts-cursor");
-            cur.style("left", itos(cx) + "ch");
-            row.add(cur);
+            html += "<div class=\"ts-cursor\" style=\"left:" + itos(cx) + "ch\"></div>";
           }
-          lines_box.add(row);
+          html += "</div>";
         }
+        lines_box.html(html);
       }
     } else {
       lines_box.add(el("div", "ts-empty").text(tr("（暂无输出）")));
@@ -15847,6 +15899,11 @@ void UiApp::load_terminal_grid(const std::string& tid) {
     std::map<std::string, Json>::iterator it = st_.term_grids.find(tid);
     if (it != st_.term_grids.end() && it->second == r.data) return;
     update([&](AppState& s) {
+      // Only the grid on screen is useful. Keeping one entry per terminal made
+      // the overview's round-robin accumulate a full 1200-row JSON (with styled
+      // runs) for every terminal in the session. Other cards use the 16 KB text
+      // tail; selecting a terminal fetches its grid then.
+      std::map<std::string, Json>().swap(s.term_grids);
       s.term_grids[tid] = r.data;
       // A REPLAYED terminal (a record from a previous run) has no live output
       // buffer, so the overview's filters matched nothing. Fold the replayed
@@ -15864,6 +15921,8 @@ void UiApp::load_terminal_grid(const std::string& tid) {
             text += "\n";
           }
         }
+        const size_t kTail = 16 * 1024;
+        if (text.size() > kTail) text.erase(0, text.size() - kTail);
         if (!text.empty()) s.term_outputs[tid] = text;
       }
     });

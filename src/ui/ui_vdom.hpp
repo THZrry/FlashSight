@@ -267,6 +267,11 @@ VNodePtr make_text(const std::string& text);
 // cached once and instantiated in a new page without re-parsing it.
 VNodePtr clone_vnode(const VNodePtr& v);
 
+// Diagnostics: count VNodes and estimate the heap they own (struct + string
+// capacities + vector capacities). Used by the resource log to answer "is memory
+// from too many nodes or from oversized attributes/strings?".
+void vnode_stats(const VNodePtr& v, uint64_t* nodes, uint64_t* bytes);
+
 // Fluent builder. Each call returns a new H sharing the same VNode, so chains
 // are safe on temporaries.
 class H {

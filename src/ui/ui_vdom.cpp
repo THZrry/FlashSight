@@ -280,6 +280,30 @@ VNodePtr clone_vnode(const VNodePtr& v) {
   return n;
 }
 
+void vnode_stats(const VNodePtr& v, uint64_t* nodes, uint64_t* bytes) {
+  if (!v) return;
+  if (nodes) ++*nodes;
+  if (bytes) {
+    uint64_t b = sizeof(VNode);
+    b += v->tag.capacity() + v->text.capacity() + v->key.capacity() +
+         v->anim_key.capacity() + v->html.capacity();
+    b += v->attrs.capacity() * sizeof(VAttr);
+    for (size_t i = 0; i < v->attrs.size(); ++i) {
+      b += v->attrs[i].key.capacity() + v->attrs[i].value.capacity();
+    }
+    b += v->styles.capacity() * sizeof(VStyle);
+    for (size_t i = 0; i < v->styles.size(); ++i) {
+      b += v->styles[i].key.capacity() + v->styles[i].value.capacity();
+    }
+    b += v->events.capacity() * sizeof(VEvent);
+    b += v->children.capacity() * sizeof(VNodePtr);
+    *bytes += b;
+  }
+  for (size_t i = 0; i < v->children.size(); ++i) {
+    vnode_stats(v->children[i], nodes, bytes);
+  }
+}
+
 namespace {
 
 void patch_node(IDom& dom, const VNodePtr& oldv, const VNodePtr& neu);

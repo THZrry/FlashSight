@@ -2543,7 +2543,7 @@ FsResult FsApi::terminal_search(const std::string& tid, const std::string& query
 }
 
 FsResult FsApi::terminal_list(const std::string& sid, int64_t before,
-                              int limit) {
+                              int limit, bool oldest_first) {
   // First, hydrate the registry with records left by a previous run: the LIST is
   // the only entry point the UI has, and a terminal that is not in the registry
   // cannot be listed, shown or replayed. `add_saved` marks them exited and never
@@ -2607,9 +2607,14 @@ FsResult FsApi::terminal_list(const std::string& sid, int64_t before,
     j["logExists"] = has_log;
     real.push_back(j);
   }
-  // Newest first, bounded: a long session accumulates one record per command.
-  std::sort(real.begin(), real.end(), [](const Json& a, const Json& b) {
-    return jsonutil::get_int(a, "startedAt", 0) > jsonutil::get_int(b, "startedAt", 0);
+  // Ordering is explicit: the UI can ask for newest-first (default) or
+  // oldest-first. `before` is the cursor: for newest-first it is the startedAt of
+  // the oldest row already shown (fetch strictly older); for oldest-first it is
+  // the newest row already shown (fetch strictly newer).
+  std::sort(real.begin(), real.end(), [oldest_first](const Json& a, const Json& b) {
+    const int64_t sa = jsonutil::get_int(a, "startedAt", 0);
+    const int64_t sb = jsonutil::get_int(b, "startedAt", 0);
+    return oldest_first ? sa < sb : sa > sb;
   });
   // Paged, not truncated. `before` is the startedAt of the oldest row already
   // shown; the page continues strictly older than it, so a 10k-terminal
@@ -2620,7 +2625,9 @@ FsResult FsApi::terminal_list(const std::string& sid, int64_t before,
   size_t emitted = 0;
   for (size_t i = 0; i < real.size() && emitted < static_cast<size_t>(limit); ++i) {
     int64_t started = jsonutil::get_int(real[i], "startedAt", 0);
-    if (before > 0 && started >= before) continue;
+    if (before > 0) {
+      if (oldest_first ? started <= before : started >= before) continue;
+    }
     arr.push_back(real[i]);
     ++emitted;
   }

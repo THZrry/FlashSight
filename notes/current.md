@@ -3725,3 +3725,9 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **内存**：`msg_nodes_` 的缓存上限从 4000 降到 160，并按 uid 淘汰最旧（4000 个完整 VNode 树足以到数百 MB）；工具结果在 UI 保存的 `detail` 截到 64 KB（完整体仍在存储/turn 里），输入仍 6000。加上终端 Proc 清理，常驻内存和 DOM 增长都有明确上界。
   - **侧栏按钮**：`.icon-btn` 是固定 28x26，而 topbar 的 `align-items: stretch` 让它在 32px 带子里贴顶（“视觉有点偏高”）。给 topbar/titlebar 内的 `.tabbar-side-toggle` 加 `align-self: center`，与窗口按钮垂直居中。
   - **内存续**：活动会话的 `st_.messages` 和 stashed `SessionView.messages` 不再各存一份（切页时只保留一份，离开时 `save_session_view` 再写回 view）；空闲的已离开 view 继续保留以便快速切回，其他已访问会话 `release_heavy`，后台仍在跑的会话保留。`terminal.kill` 后 Proc 从 `procs_` 移除，不再积累屏幕/输出。\n  - **验证**：529 用例 4634 检查全过；web/whaleui 重链；webview 官方 exe 被运行中的实例锁定，已重链 temp 副本。Linux 的 fd 修复只能通过代码审计+CI/真机验证。
+<171>(PERF/FEATURE): 节点数量与终端留存：终端屏幕单 HTML、只保留可见网格/输出尾巴、终端列表倒序。
+  - **终端屏幕的节点爆炸**：原来一行一个 `ts-row`、每个样式 run 一个 `ts-run` span、再加 cursor div；一个 1200 行的终端就是数万 VNode/DOM 节点，一次任务后内存跳 10MB 级别。现在整屏生成**一个 innerHTML 字符串**（文本 escape，样式仍按 run 生成），VNode 只剩 `ts-lines` 一个节点；网格内容不变，节点数下降几个数量级。
+  - **不再留存看不见的终端数据**：`terminal.output` 对 `model-fg` 直接丢弃（输出已经在工具结果里）；用户/后台终端只保留最后 16KB 文本尾巴（overview 只显示最后 5 行）。`term_grids` 不再为每个终端累积完整 1200 行 JSON：只保留当前显示的那个，关闭终端抽屉时清空，重新打开再拉。
+  - **终端列表 200 与倒序**：`terminal.list` 新增 `oldestFirst`（游标语义对应 newest/oldest），UI 标题栏加 ⇅ 切换“最新在前/最早在前”，切换后重置列表并从对应方向分页；原来的 200 是分页页大小（有「加载更多终端」），不是硬截断；现在两个方向都能走完。`term_newest_first` 随会话视图保存。
+  - **诊断**：`[res]` 增加 `vnodes` / `vnode_bytes`（VNode 数量与估算堆占用：结构体 + string capacity + vector capacity + 属性表），以后能直接判断是节点太多还是单体属性表太大，而不是只看进程 RSS。
+  - **验证**：529 用例 4643 检查全过；web/whaleui 重链；webview 官方 exe 被运行中的实例锁定，已重链 temp 副本。
