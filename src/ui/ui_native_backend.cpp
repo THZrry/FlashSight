@@ -23,6 +23,10 @@ thread_local int g_in_backend_call = 0;
 // or a terminal grid fetch can hold another. 4 left no headroom, so every panel
 // call queued behind the turns and the window showed stale state.
 constexpr int kMaxWorkers = 8;
+// The control lane's own cap. A turn can never be queued here, so this only has
+// to absorb a burst of control calls (a stop, a loopState probe, a markSeen and a
+// settings write arriving in the same frame); four is plenty and stays fixed.
+constexpr int kMaxControlWorkers = 4;
 // The UI queue is bounded. The UI thread drains it every 50 ms, but a long
 // tool-heavy turn can emit hundreds of events per second, and if the UI thread
 // is stuck for a while (a big patch, a slow machine, a compositor stall) the
@@ -41,6 +45,37 @@ bool droppable_event(const std::string& name) {
          name == "subagent.started";
 }
 }  // namespace
+
+// CONTROL methods must never wait for a turn.
+//
+// The pool below exists so a model turn (minutes) does not freeze the window.
+// But everything shared one queue: with two sessions running, two workers were
+// parked inside session.send, and `session.interrupt` sat in the same queue
+// BEHIND them. The user pressed 中止, the UI printed 正在停止…, and the request
+// that would actually stop the turn was waiting for that turn to finish - up to
+// the 120 s HTTP read timeout, or forever on an idle stream. `session.loopState`
+// queued the same way, so turn_running never refreshed and the composer kept
+// claiming 请求中 on a dead turn.
+//
+// These methods are all SHORT (set a flag, read a state, persist a setting) and
+// are exactly the ones the UI needs while a turn is in flight, so they get their
+// own lane.
+bool NativeBackend::is_control_method(const std::string& m) {
+  return m == "session.interrupt" || m == "session.loopState" ||
+         m == "session.suspend" || m == "session.liveTurn" ||
+         m == "session.todos" || m == "session.pendingWakes" ||
+         m == "session.cancelWake" || m == "session.schedule" ||
+         m == "session.setModel" || m == "session.setProvider" ||
+         m == "session.setThinking" || m == "session.setAutoMode" ||
+         m == "session.setPermission" || m == "session.setEnterSend" ||
+         m == "session.refreshConfig" || m == "session.markSeen" ||
+         // Approving a gate / answering an ask is the SAME failure mode: the turn
+         // that is waiting for the answer is exactly the one holding the worker.
+         m == "session.approve" || m == "tool.askAnswer" ||
+         m == "steering.list" || m == "steering.push" ||
+         m == "steering.edit" || m == "steering.erase" ||
+         m == "steering.take" || m == "steering.reorder";
+}
 
 NativeBackend::NativeBackend(FsApi* api)
     : api_(new UiApi(api)), fs_api_(api) {
@@ -70,6 +105,15 @@ NativeBackend::~NativeBackend() {
     if (listener_id_ > 0) fs_api_->remove_event_listener(listener_id_);
     fs_api_->abort_all_agents();
   }
+  {
+    std::lock_guard<std::mutex> lk(ctrl_mu_);
+    ctrl_quit_ = true;
+  }
+  ctrl_cv_.notify_all();
+  for (size_t i = 0; i < ctrl_workers_.size(); ++i) {
+    if (ctrl_workers_[i].joinable()) ctrl_workers_[i].join();
+  }
+  ctrl_workers_.clear();
   {
     std::lock_guard<std::mutex> lk(job_mu_);
     quit_ = true;
@@ -126,13 +170,17 @@ void NativeBackend::call_async(const std::string& method, const Json& args,
     if (done) done(r);
     return;
   }
+  Job j;
+  j.method = method;
+  j.args = args;
+  j.done = done;
+  if (is_control_method(method)) {
+    enqueue_control(std::move(j));
+    return;
+  }
   bool need_worker = false;
   {
     std::lock_guard<std::mutex> lk(job_mu_);
-    Job j;
-    j.method = method;
-    j.args = args;
-    j.done = done;
     jobs_.push_back(std::move(j));
     ++active_jobs_;
     // Grow the pool on demand: a turn occupies one worker for minutes, and the
@@ -143,6 +191,45 @@ void NativeBackend::call_async(const std::string& method, const Json& args,
   }
   if (need_worker) spawn_worker();
   job_cv_.notify_one();
+}
+
+void NativeBackend::enqueue_control(Job job) {
+  std::lock_guard<std::mutex> lk(ctrl_mu_);
+  ctrl_jobs_.push_back(std::move(job));
+  ++active_ctrl_;
+  // Grow on demand, up to a small cap: two control calls that both touch the disk
+  // (markSeen retries a rename, refreshConfig re-reads the file) must not make
+  // 中止 wait for each other. The thread is started here, under the lock; it
+  // simply blocks on the same mutex until this returns.
+  if (static_cast<int>(ctrl_workers_.size()) < kMaxControlWorkers &&
+      static_cast<int>(ctrl_workers_.size()) < static_cast<int>(ctrl_jobs_.size())) {
+    ctrl_workers_.push_back(std::thread([this]() { control_main(); }));
+  }
+  ctrl_cv_.notify_all();
+}
+
+void NativeBackend::control_main() {
+  for (;;) {
+    Job job;
+    {
+      std::unique_lock<std::mutex> lk(ctrl_mu_);
+      ctrl_cv_.wait(lk, [this]() { return ctrl_quit_ || !ctrl_jobs_.empty(); });
+      if (ctrl_quit_ && ctrl_jobs_.empty()) return;
+      job = std::move(ctrl_jobs_.front());
+      ctrl_jobs_.pop_front();
+    }
+    BackendResult r = call(job.method, job.args);
+    Item item;
+    item.is_event = false;
+    item.name = job.method;
+    item.payload = r.data;
+    item.ok = r.ok;
+    item.code = r.code;
+    item.message = r.message;
+    item.done = job.done;
+    push(std::move(item));
+    --active_ctrl_;
+  }
 }
 
 void NativeBackend::spawn_worker() {

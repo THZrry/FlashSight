@@ -51,6 +51,33 @@ void AgentLoop::interrupt() {
   // about to park either way.
   suspend_requested_ = false;
   emit("loop.state", Json{{"state", "suspending"}, {"sid", opts_.sid}});
+  // A WAITING loop has no thread left to notice the flag: run_loop already
+  // returned when the turn parked on an ask / permission gate. Setting the flag
+  // alone therefore did nothing at all - the gate stayed open, is_running() kept
+  // saying "waiting", and the UI sat on 正在停止… until the user answered a
+  // question they had just cancelled. Park it here instead.
+  if (state_.load() == LoopState::kWaiting) {
+    abort_requested_ = false;
+    pending_asks_ = Json::array();
+    gate_calls_ = Json::array();
+    gate_messages_ = Json::array();
+    gate_tool_msgs_ = Json::array();
+    gate_index_ = 0;
+    pending_tool_.clear();
+    pending_args_ = Json::object();
+    pending_call_id_.clear();
+    // saved_messages_ already holds the transcript up to the gated call; it is
+    // what 继续 resumes from, so it is kept (not cleared) here.
+    parked_ = true;
+    state_ = LoopState::kIdle;
+    {
+      std::lock_guard<std::mutex> lk(live_mu_);
+      live_running_ = false;
+    }
+    if (persist_live) persist_live(opts_.sid, Json{{"running", false}});
+    emit("loop.interrupted", Json{{"sid", opts_.sid}, {"resumable", true},
+                                  {"error", "stopped by user"}});
+  }
 }
 
 void AgentLoop::resume() {
@@ -995,6 +1022,13 @@ FsResult AgentLoop::run_turn(const std::string& user_text) {
 
 FsResult AgentLoop::run_turn_impl(const std::string& user_text) {
   state_ = LoopState::kPlanning;
+  // A stop flag from the PREVIOUS turn must not leak into this one. 中止 sets it
+  // and the loop clears it when it observes it - but if the turn had already
+  // parked (a gate, an idle loop), nobody was left to observe it, and the next
+  // send aborted its own first request instantly ("停止一次之后，下一句发送直接就
+  // 断了").
+  abort_requested_ = false;
+  suspend_requested_ = false;
   HistoryBuilder::Options hopts = opts_.history;
   applied_steering_.clear();
   applied_steering_after_.clear();
@@ -1673,30 +1707,11 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
   // of the limit is to break up a long run, not to end the task. The new round
   // is told to review progress first, so the model does not lose the thread.
   if (stop_note.empty()) {
+    // ONLY real tracking drives an automatic continuation: an open checklist item
+    // or an active plan document. A turn that merely executed tools is NOT a
+    // reason to continue - that fallback turned every finished task into another
+    // request ("本轮执行了工具，任务可能尚未完成") and was removed on request.
     auto_continue = should_auto_continue(&auto_why);
-    // The model is supposed to keep a todo/list, but it often forgets. In AUTO
-    // mode a turn that actually executed tools is unfinished work: continue even
-    // without a plan/todo. A text-only Q&A still stops (and the empty-round
-    // guard handles a model that only narrates), so this cannot spin forever.
-    //
-    // BUT a project that HAS tracking and whose tracking is all done is finished:
-    // "plan done + todo done" must stop even though a tool ran in the last round.
-    // Otherwise the fallback turned every final verification command into another
-    // request ("plan/todo 都 done 了还因为调用了工具继续").
-    bool has_tracking = false;
-    if (runtime_state) {
-      RuntimeState st = runtime_state();
-      if (st.todos.is_array() && !st.todos.empty()) has_tracking = true;
-      if (st.plan.is_object() && jsonutil::get<bool>(st.plan, "exists", false)) {
-        has_tracking = true;
-      }
-    }
-    if (!auto_continue && opts_.context.auto_mode && !opts_.unattended &&
-        runtime_state && turn_had_tools && !has_tracking) {
-      auto_continue = true;
-      auto_why = zh ? "本轮执行了工具，任务可能尚未完成（未建 todo/plan 也继续）"
-                    : "tool work ran without a plan/todo; continuing";
-    }
   } else if (stop_code == "round-limit" && opts_.context.auto_mode &&
              !opts_.unattended) {
     // A manual-mode turn that hits the tool-round limit must STOP, not start

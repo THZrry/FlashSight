@@ -902,10 +902,11 @@ FS_TEST(loop_auto_stop_brake) {
   EXPECT_EQ(calls, 1);  // no auto round after the brake
 }
 
-// Auto mode must not END just because the model forgot to create a todo/plan:
-// a turn that actually ran tools continues, then the empty-round guard stops
-// when the next round only narrates.
-FS_TEST(loop_auto_continues_after_tool_work_without_todo) {
+// Auto mode must NOT invent work: a turn that ran tools but has no todo/plan is
+// finished. This used to continue ("本轮执行了工具，任务可能尚未完成") which turned
+// every completed task into one more request; the fallback was removed on
+// request, so the loop stops here.
+FS_TEST(loop_auto_stops_after_tool_work_without_todo) {
   AgentLoop::Options opts;
   opts.sid = "s_auto_notodo";
   opts.permission = "full";
@@ -938,8 +939,8 @@ FS_TEST(loop_auto_continues_after_tool_work_without_todo) {
     return FsResult::success(Json{{"ok", true}});
   };
   ASSERT_TRUE(loop.send("go").ok());
-  EXPECT_EQ(calls, 3);  // initial + after-tool call + one auto round
-  EXPECT_EQ(rec.count("auto.next"), 1);
+  EXPECT_EQ(calls, 2);  // initial + the after-tool call; no auto round
+  EXPECT_EQ(rec.count("auto.next"), 0);
 }
 
 // AUTO OFF must stay off even when a tool-heavy turn hits the per-turn round
@@ -994,11 +995,6 @@ FS_TEST(loop_compacts_between_auto_rounds_at_water_level) {
   opts.event = rec.fn();
   AgentLoop loop(std::move(opts));
   loop.context_limit = 10000;
-  loop.runtime_state = []() {
-    RuntimeState st;
-    st.now_ms = 1700000000000LL;  // no plan, no todos
-    return st;
-  };
   Json full = Json::object();
   full["turns"] = Json::array({
       Json{{"role", "user"}, {"promptRaw", "old question"}},
@@ -1010,6 +1006,18 @@ FS_TEST(loop_compacts_between_auto_rounds_at_water_level) {
   };
   std::vector<Json> seen;
   int calls = 0;
+  loop.runtime_state = [&calls]() {
+    RuntimeState st;
+    st.now_ms = 1700000000000LL;
+    // An OPEN checklist item is what starts another round ("a tool ran" no
+    // longer does). It stays open through the first auto round and closes
+    // afterwards, so exactly one continuation happens and the test can assert
+    // its request was compressed.
+    if (calls <= 2) {
+      st.todos = Json::array({Json{{"id", 1}, {"text", "keep going"}, {"done", false}}});
+    }
+    return st;
+  };
   loop.call_model = [&](const ModelCallRequest& req, ModelCallResult* out,
                         const std::function<void(const std::string&)>&) {
     std::string sys;

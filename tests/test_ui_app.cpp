@@ -1149,8 +1149,9 @@ FS_TEST(uiapp_terminal_filter_modes) {
     }
     s.term_tab = "all";
   });
-  // the search row only exists past the threshold
-  EXPECT_TRUE(dump_has(dom, "td-search"));
+  // The filter + sort toolbar is ALWAYS there while the drawer is open (it used
+  // to appear only past 10 terminals and only on the 所有 page).
+  EXPECT_TRUE(dump_has(dom, "td-tools"));
   EXPECT_TRUE(dump_has(dom, "筛选终端"));
 
   // name match: the labelled terminal survives, the others are filtered out
@@ -1212,8 +1213,9 @@ FS_TEST(uiapp_terminal_filter_modes) {
   EXPECT_FALSE(overview_has(dom, "#1 pwsh"));
 }
 
-// Below the threshold there is no search box (it would be noise).
-FS_TEST(uiapp_terminal_filter_hidden_when_few) {
+// The filter is not hidden when there are only a few terminals: it lives in the
+// toolbar above the list, which is always visible while the drawer is open.
+FS_TEST(uiapp_terminal_toolbar_always_visible) {
   NullDom dom;
   AppState st = AppState::make();
   UiApp app(dom, st, nullptr);
@@ -1224,7 +1226,12 @@ FS_TEST(uiapp_terminal_filter_hidden_when_few) {
     s.terminals.push_back(TermItem{"1", "pwsh", "", "running"});
     s.term_tab = "all";
   });
-  EXPECT_FALSE(dump_has(dom, "td-search"));
+  EXPECT_TRUE(dump_has(dom, "td-tools"));
+  // and the sort control sits INSIDE that toolbar, not in the drawer header
+  // (where its click also toggled the drawer and closed it).
+  const VNodePtr& tree = app.tree_for_test();
+  VNodePtr sort = find_by_key(tree, "term-sort");
+  EXPECT_TRUE(sort != nullptr);
 }
 
 // Every terminal-strip entry is keyed. Unkeyed items get matched positionally by
@@ -1823,8 +1830,11 @@ FS_TEST(uiapp_turns_reply_keeps_live_messages) {
       BackendResult r;
       r.ok = true;
       if (method == "session.info") {
+        // The session's OWN model: load_session no longer keeps (or inherits)
+        // a model the session does not have, so an empty sessionSettings here
+        // would leave the composer with no model and the send would be refused.
         r.data = Json{{"meta", Json{{"sid", "sess_a"}, {"pid", "p1"}}},
-                      {"sessionSettings", Json::object()},
+                      {"sessionSettings", Json{{"model", "m1"}}},
                       {"systemOps", Json::array()}};
       }
       if (method == "session.turns") {
@@ -3744,10 +3754,10 @@ FS_TEST(uiapp_last_user_message_is_editable) {
       methods.push_back(method);
       args.push_back(a);
       BackendResult r;
-      r.ok = true;
       if (method == "session.info") {
+        // The session's own model (see uiapp_turns_reply_keeps_live_messages).
         r.data = Json{{"meta", Json{{"sid", "sess_a"}, {"pid", "p1"}}},
-                      {"sessionSettings", Json::object()},
+                      {"sessionSettings", Json{{"model", "m1"}}},
                       {"systemOps", Json::array()}};
       }
       if (method == "session.turns") {

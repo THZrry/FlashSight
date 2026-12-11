@@ -268,7 +268,12 @@ UiApi::UiApi(FsApi* api) : api_(api) {
   // "what has this conversation cost" has a real backend answer instead of a
   // hard-coded number in the UI.
   reg("usage.session", [api](const Json& a) {
-    return api->usage_query(Json{{"sid", s(a, "sid")}});
+    // The session's CURRENT model/provider travel with the query: the water level
+    // must be measured against the window of the model the user is about to use,
+    // not the one that served the last request (see usage_query).
+    return api->usage_query(Json{{"sid", s(a, "sid")},
+                                  {"contextModel", s(a, "model")},
+                                  {"contextProvider", s(a, "provider")}});
   });
   reg("usage.exportCsv", [api](const Json& a) {
     return api->usage_export_csv(a.contains("filter") ? a["filter"] : Json::object(),

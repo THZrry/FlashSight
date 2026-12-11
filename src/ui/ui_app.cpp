@@ -641,10 +641,6 @@ int64_t wall_ms() {
           .count());
 }
 
-// The strip shows a search box only once terminals are numerous enough to get
-// lost in; below that it is just noise.
-const size_t kTermSearchThreshold = 10;
-
 std::string lower_ascii(const std::string& s) {
   std::string o = s;
   for (size_t i = 0; i < o.size(); ++i) {
@@ -1018,7 +1014,11 @@ void UiApp::pump() {
   // (a provider error, a parked loop, a missed event) the dot clears on its own.
   // Polling ONLY while something looks busy keeps the cost at zero when idle.
   {
-    bool looks_running = st_.turn_running || st_.auto_round > 0;
+    // stop_pending counts as "busy": the user pressed 中止, the UI already
+    // marked the turn finished, and the ONLY thing that clears 正在停止… is a
+    // loopState reply saying !running. Without it in this condition nothing ever
+    // polled again, so the bar hung on screen forever ("按了停止还在跑").
+    bool looks_running = st_.turn_running || st_.auto_round > 0 || st_.stop_pending;
     if (!looks_running) {
       for (size_t i = 0; i < st_.projects.size() && !looks_running; ++i) {
         for (size_t k = 0; k < st_.projects[i].sessions.size(); ++k) {
@@ -1164,7 +1164,10 @@ void UiApp::load_projects() {
 void UiApp::load_terminals(const std::string& sid, int64_t before,
                            bool append) {
   if (sid.empty()) return;
-  const int kLimit = 200;
+  // 500, not 200: a long-running session legitimately accumulates hundreds of
+  // model `terminal_exec` records, and the overview is the only place to find
+  // one. 200 made the list look truncated no matter how it was paged.
+  const int kLimit = 500;
   const bool oldest_first = !st_.term_newest_first;
   if (append) st_.term_loading_more = true;
   call_async("terminal.list",
@@ -1189,7 +1192,7 @@ void UiApp::load_terminals(const std::string& sid, int64_t before,
       // it and the overview shows it as an inactive row.
       if (!it.tid.empty()) terms.push_back(it);
     }
-    st_.term_has_more = (static_cast<int>(r.data.size()) >= 200);
+    st_.term_has_more = (static_cast<int>(r.data.size()) >= kLimit);
     if (append) {
       for (size_t i = 0; i < terms.size(); ++i) {
         bool known = false;
@@ -1311,7 +1314,32 @@ std::vector<const TermItem*> UiApp::ordered_terminals() const {
 void UiApp::save_session_view(const std::string& sid) {
   if (sid.empty()) return;
   SessionView& v = views_.get_or_create(sid);
-  v.messages = st_.messages;
+  // The transcript is NOT copied into the view when a backend exists.
+  //
+  // It used to be, and then switch_tab's prune_inactive_views released it again
+  // moments later (an idle view keeps only light UI state) - so every tab switch
+  // copied a whole transcript and immediately threw it away. That copy was also
+  // the source of the "切页面再回来：先照原样显示，然后全部消失，再重新显示"
+  // flicker: the stash was restored and painted, then the view was emptied and
+  // the fetch repainted. Without the copy the switch paints the new session's
+  // content exactly once, when its turns arrive. The no-backend path (UI tests,
+  // demo shell) still needs it: there the view IS the only store.
+  if (!backend_) {
+    v.messages = st_.messages;
+  } else {
+    // ...but the messages the DISK does not know about yet must survive a switch:
+    // a send appends its question (and the "waiting for the model" bubble)
+    // optimistically, and the backend persists them only when the turn ends.
+    // Dropping them here is what made a just-sent message vanish on a tab switch
+    // until the disk caught up. Only the un-persisted ones are kept (normally one
+    // or two), so this is not the full-transcript copy the comment above rules
+    // out.
+    std::vector<comp::ChatMsg> pending;
+    for (size_t i = 0; i < st_.messages.size(); ++i) {
+      if (st_.messages[i].turn_id.empty()) pending.push_back(st_.messages[i]);
+    }
+    v.pending_messages.swap(pending);
+  }
   v.plan_path = st_.plan_path;
   v.steering_items = st_.steering_items;
   v.session_loaded = st_.session_loaded;
@@ -1402,6 +1430,9 @@ void UiApp::save_session_view(const std::string& sid) {
   v.term_has_more = st_.term_has_more;
   v.term_order = st_.term_order;
   v.term_newest_first = st_.term_newest_first;
+  v.term_filter = st_.term_filter;
+  v.term_filter_input = st_.term_filter_input;
+  v.term_filter_text = st_.term_filter_text;
   v.term_hidden = st_.term_hidden;
   v.subagents = st_.subagents;
   v.todos = st_.todos;
@@ -1439,7 +1470,22 @@ void UiApp::load_session_view(const std::string& sid) {
     if (v.side_seq <= 0) v.side_seq = d.side_seq;
   }
   if (v.active_side.empty()) v.active_side = v.side_tabs[0].id;
-  st_.messages = v.messages;
+  // With a backend the transcript always comes from session.turns, so the flat
+  // state starts EMPTY. Painting the previous session's messages here for one
+  // frame and then replacing them with the fetched ones was the visible
+  // "先照原样显示 → 全部消失 → 再重新显示" on every tab switch (and, because
+  // the message cache is keyed by (sid, uid), every one of those nodes was
+  // rebuilt).
+  if (backend_) {
+    // ...but the messages the DISK does not have yet must come back: a send
+    // appends its question (and the "waiting for the model" bubble) optimistically
+    // and the backend persists them only when the turn ends. save_session_view
+    // stashed exactly those (empty turn id), so seed the flat state with them and
+    // let the session.turns reply merge the persisted ones underneath.
+    st_.messages = v.pending_messages;
+  } else {
+    st_.messages = v.messages;
+  }
   st_.plan_path = v.plan_path;
   st_.steering_items = v.steering_items;
   st_.session_loaded = v.session_loaded;
@@ -1454,25 +1500,32 @@ void UiApp::load_session_view(const std::string& sid) {
   st_.edit_turn_id = v.edit_turn_id;
   st_.model = v.model;
   st_.model_provider = v.model_provider;
-  // 会话自己还没选过模型时，用设置里的会话默认模型（如果配了）。仍然为空就
-  // 保持为空，按钮显示"选择模型"——不再凭空塞一个 gpt-4o-mini。
-  if (st_.model.empty() && st_.settings_values.is_object() &&
-      st_.settings_values.contains("session.default.model")) {
-    const Json& dv = st_.settings_values["session.default.model"];
-    if (dv.is_string()) st_.model = dv.get<std::string>();
-    else if (dv.is_object() && dv.contains("value") && dv["value"].is_string()) {
-      st_.model = dv["value"].get<std::string>();
-    }
-  }
+  // NO global-default fallback here. A session that has never picked a model
+  // must stay empty (the button says 选择模型) - filling it from
+  // `session.default.model` made a session with no model of its own silently run
+  // on whatever the DEFAULT was, and after switching providers it looked as if
+  // the previous session's choice had been inherited. The backend already stamps
+  // the default into sessionSettings when a session is CREATED
+  // (SessionManager::create -> default_session_settings), so the only thing this
+  // fallback could do was resurrect a stale/global value in an old session.
   st_.model_index = v.model_index;
   // `model_available` is the result of a BACKEND CHECK, not session data. A
   // stashed false (an old failed check, a slow reply) made the send button
   // permanently disabled after switching tabs. Start optimistic and let the
   // refresh clear it if the model is really gone.
   st_.model_available = true;
-  st_.model_thinking_levels = v.model_thinking_levels;
-  st_.model_thinking_default = v.model_thinking_default;
-  st_.model_provider_label = v.model_provider_label;
+  // The label / thinking ladder belong to the model that was in the box when
+  // they were fetched. Restoring them for a DIFFERENT model showed the old
+  // provider's name next to the new model until session.info landed.
+  if (v.model != st_.model) {
+    st_.model_provider_label.clear();
+    st_.model_thinking_levels.clear();
+    st_.model_thinking_default.clear();
+  } else {
+    st_.model_provider_label = v.model_provider_label;
+    st_.model_thinking_levels = v.model_thinking_levels;
+    st_.model_thinking_default = v.model_thinking_default;
+  }
   st_.permission = v.permission;
   st_.perm_index = v.perm_index;
   st_.auto_mode = v.auto_mode;
@@ -1538,6 +1591,9 @@ void UiApp::load_session_view(const std::string& sid) {
   st_.term_has_more = v.term_has_more;
   st_.term_order = v.term_order;
   st_.term_newest_first = v.term_newest_first;
+  st_.term_filter = v.term_filter;
+  st_.term_filter_input = v.term_filter_input;
+  st_.term_filter_text = v.term_filter_text;
   st_.term_hidden = v.term_hidden;
   st_.subagents = v.subagents;
   st_.todos = v.todos;
@@ -1964,9 +2020,15 @@ void UiApp::load_session(const std::string& sid) {
     Json ss = r.data.contains("sessionSettings") && r.data["sessionSettings"].is_object()
                   ? r.data["sessionSettings"]
                   : Json::object();
+    // UNCONDITIONAL. `if (!m.empty()) v.model = m;` kept whatever the view
+    // already had when the session had no model of its own - and the view is
+    // shared with every earlier session, so an empty session inherited the model
+    // (and the provider, which was assigned unconditionally) of the session the
+    // user came FROM. That is exactly "切换供应商，到其他会话还会继承".
     std::string m = jsonutil::get<std::string>(ss, "model", "");
-    if (!m.empty()) v.model = m;
+    v.model = m;
     v.model_provider = jsonutil::get<std::string>(ss, "provider", "");
+    v.model_provider_label.clear();
     v.thinking = jsonutil::get<std::string>(ss, "thinking", "");
     std::string perm = jsonutil::get<std::string>(ss, "filePerm", "");
     if (!perm.empty()) {
@@ -1983,9 +2045,9 @@ void UiApp::load_session(const std::string& sid) {
       if (!pid.empty()) st_.active_pid = pid;
       st_.model = v.model;
       st_.model_provider = v.model_provider;
-  st_.thinking = v.thinking;
-  st_.auto_round = (v.interrupted || !v.turn_running) ? 0 : v.auto_round;
-  st_.permission = v.permission;
+      st_.thinking = v.thinking;
+      st_.auto_round = (v.interrupted || !v.turn_running) ? 0 : v.auto_round;
+      st_.permission = v.permission;
       st_.perm_index = v.perm_index;
       st_.auto_mode = v.auto_mode;
       st_.enter_send = v.enter_send;
@@ -2675,7 +2737,20 @@ void UiApp::load_balances(bool force) {
 //   * cost / tokens = the usage rows recorded for this session.
 void UiApp::load_session_usage(const std::string& sid) {
   if (sid.empty()) return;
-  call_async("usage.session", Json{{"sid", sid}}, [this, sid](const BackendResult& r) {
+  // Ask with the session's OWN current model/provider. Without them the backend
+  // resolved the window from the last usage row - i.e. from the model that
+  // served the PREVIOUS turn, which after a switch is a different provider's
+  // capacity ("切换供应商…上下文还算的是前面的").
+  const SessionView& sv = views_.get_or_create(sid);
+  std::string ctx_model = sv.model;
+  std::string ctx_provider = sv.model_provider;
+  if (sid == st_.active_tab) {
+    ctx_model = st_.model;
+    ctx_provider = st_.model_provider;
+  }
+  call_async("usage.session",
+             Json{{"sid", sid}, {"model", ctx_model}, {"provider", ctx_provider}},
+             [this, sid](const BackendResult& r) {
     if (!r.ok) return;
     int64_t in = jsonutil::get_int(r.data, "totalIn", 0);
     int64_t out = jsonutil::get_int(r.data, "totalOut", 0);
@@ -10833,8 +10908,13 @@ VNodePtr UiApp::build_terminal_drawer() {
     drawer.add(grip);
   }
 
+  // The header toggles the drawer, so the click handler lives on the caret and
+  // the title ONLY. It used to be on the whole `td-head`, which swallowed every
+  // button inside it: pressing 排序 sent the click to the header as well, the
+  // drawer closed, and the reorder "had no effect" because nobody could see it.
   H head = el("div", "td-head");
-  head.on(EventKind::kClick, [this](const std::string&) {
+  H head_toggle = el("div", "td-head-toggle");
+  head_toggle.on(EventKind::kClick, [this](const std::string&) {
     bool opening = !st_.terminal_open;
     update([&](AppState& s) {
       s.terminal_open = opening;
@@ -10851,41 +10931,28 @@ VNodePtr UiApp::build_terminal_drawer() {
       if (st_.term_tab != "all") load_terminal_grid(st_.term_tab);
     }
   });
-  head.add(el("span", "td-caret").text(st_.terminal_open ? "\u25be" : "\u25b8"));
-  head.add(el("span", "td-title").text(tr("终端")));
+  head_toggle.add(
+      el("span", "td-caret").text(st_.terminal_open ? "\u25be" : "\u25b8"));
+  head_toggle.add(el("span", "td-title").text(tr("终端")));
   if (!st_.terminals.empty()) {
     int running = 0;
     for (size_t i = 0; i < st_.terminals.size(); ++i) {
       if (st_.terminals[i].status == "running") ++running;
     }
-    head.add(comp::badge(itos(running) + "/" +
-                         itos(static_cast<int>(st_.terminals.size()))));
+    head_toggle.add(comp::badge(itos(running) + "/" +
+                                itos(static_cast<int>(st_.terminals.size()))));
   }
-  // List order: newest-first is the default, but a long session may want to walk
-  // forward from the first command. The page is loaded in the chosen direction
-  // by terminal.list; the cursor follows the last row shown.
-  {
-    H ord = comp::icon_button(
-        "\u21c5",
-        st_.term_newest_first ? tr("最新在前；点击改为最早在前")
-                              : tr("最早在前；点击改为最新在前"),
-        [this](const std::string&) {
-      update([&](AppState& s) {
-        s.term_newest_first = !s.term_newest_first;
-        s.term_has_more = false;
-        // The overview follows term_order (the user's tab order). Rebuild it in
-        // the newly requested backend direction instead of keeping the old order.
-        s.term_order.clear();
-      });
-      std::string sid = active_sid();
-      if (!sid.empty()) load_terminals(sid);
-    });
-    ord.key("term-sort");
-    head.add(ord);
-  }
+  head.add(head_toggle);
   drawer.add(head);
 
   if (!st_.terminal_open) return drawer.get();
+
+  // ---- one toolbar for everything that filters or orders the list ----
+  // Sorting used to live in the header (a different row from the filter box,
+  // and on the header's own click target) and the filter only appeared on the
+  // 所有 terminal page once there were 10+ terminals. Both belong here, in one
+  // strip above the list, always visible while the drawer is open.
+  drawer.add(build_terminal_toolbar());
 
   H body = el("div", "td-body");
 
@@ -10896,12 +10963,6 @@ VNodePtr UiApp::build_terminal_drawer() {
     // per terminal would make the list unusable once there are several) and,
     // when clicked, jumping to that terminal. Nothing here is a dead end.
     H list = el("div", "td-all");
-    // With enough terminals to get lost in, the overview grows a live filter
-    // (see build_terminal_search) - this is the page you come to in order to
-    // find one.
-    if (st_.terminals.size() >= kTermSearchThreshold) {
-      list.add(build_terminal_search());
-    }
     std::vector<const TermItem*> shown = filtered_terminals();
     if (!st_.term_filter.empty() && shown.empty()) {
       list.add(comp::empty_state(tr("无匹配终端"), "", nullptr));
@@ -11199,6 +11260,32 @@ VNodePtr UiApp::build_terminal_drawer() {
   add.add(el("i", "fa fa-plus"));
   add.add(el("span", "td-tab-name").text(tr("新增")));
   side.add(add);
+  // Paging belongs to the LIST, but the overview page was the only place it
+  // rendered: on a terminal tab you could not ask for the next page at all, and
+  // a session with more than one page of terminals looked permanently truncated.
+  // The strip is always visible, so the control lives there too.
+  if (st_.term_has_more) {
+    int64_t cursor = 0;
+    for (size_t i = 0; i < st_.terminals.size(); ++i) {
+      int64_t started = st_.terminals[i].started_at;
+      if (started <= 0) continue;
+      if (cursor == 0 ||
+          (st_.term_newest_first ? started < cursor : started > cursor)) {
+        cursor = started;
+      }
+    }
+    std::string sid = active_sid();
+    H more = el("div", "td-tab td-tab-more");
+    more.key("term-tab:more");
+    more.on(EventKind::kClick, [this, sid, cursor](const std::string&) {
+      if (cursor > 0 && !st_.term_loading_more) load_terminals(sid, cursor, true);
+    });
+    more.add(el("i", st_.term_loading_more ? "fa fa-circle-notch fa-spin"
+                                           : "fa fa-ellipsis"));
+    more.add(el("span", "td-tab-name").text(
+        st_.term_loading_more ? tr("加载中…") : tr("加载更多")));
+    side.add(more);
+  }
   body.add(side);
   drawer.add(body);
   return drawer.get();
@@ -11634,8 +11721,15 @@ void UiApp::refresh_loop_state(const std::string& sid) {
   // applying it AFTER `loop.interrupted` put 中止 back on a stopped turn.
   int seq = ++loop_state_seq_[sid];
   int epoch = turn_epoch_by_sid_[sid];
+  refresh_loop_state_seq(sid, seq, epoch, 0);
+}
+
+// One round trip of the loop-state probe. Split out so a reply that turns out to
+// be stale can be RE-ASKED instead of dropped (see below).
+void UiApp::refresh_loop_state_seq(const std::string& sid, int seq, int epoch,
+                                   int retry) {
   call_async("session.loopState", Json{{"sid", sid}},
-             [this, sid, seq, epoch](const BackendResult& r) {
+             [this, sid, seq, epoch, retry](const BackendResult& r) {
     if (!r.ok) return;
     std::map<std::string, int>::iterator sit = loop_state_seq_.find(sid);
     if (sit == loop_state_seq_.end() || seq != sit->second) {
@@ -11651,32 +11745,48 @@ void UiApp::refresh_loop_state(const std::string& sid) {
     // nothing - "挂起功能疑似没做全".
     bool running = state != "idle" && state != "turnDone" && !suspended;
     // A turn lifecycle event changed this session while the request was in
-    // flight: its reply describes an older generation (either a stale "running"
-    // after turn.done or a stale "idle" after turn.started). Never apply it.
-    if (epoch != turn_epoch_by_sid_[sid]) return;
-    if (st_.active_tab != sid) {
-      SessionView& v = views_.get_or_create(sid);
-      v.suspended = suspended;
-      // Do not resurrect 中止 after the user pressed it: the loop may still be
-      // winding down (tool or socket) while the UI already marked it finished.
-      if (v.stop_pending && running) running = false;
-      if (!running) v.stop_pending = false;
-      v.turn_running = running;
-      v.context_compacted = compacted;
+    // flight, so this reply may describe an older generation.
+    //
+    // It used to be DROPPED, which was the worst of both worlds: neither the
+    // stale value nor a fresh one was applied, and nothing re-asked. turn_running
+    // then stayed whatever it was before - a spinner and a dead 发送 button on a
+    // turn that had already ended ("一直显示请求中，实际根本没动"). Ask again
+    // instead; the retry is bounded so a pathological event storm cannot loop.
+    if (epoch != turn_epoch_by_sid_[sid]) {
+      if (retry >= 3) return;
+      refresh_loop_state_seq(sid, seq, turn_epoch_by_sid_[sid], retry + 1);
       return;
     }
-    update([&](AppState& s) {
-      s.suspended = suspended;
-      if (s.stop_pending && running) running = false;
-      if (!running) s.stop_pending = false;
-      s.turn_running = running;
-      s.context_compacted = compacted;
-      // The backend is the authority: a parked/idle loop has no auto round in
-      // flight. Clearing here also recovers from a missed turn.done/auto.halted.
-      if (!running) s.auto_round = 0;
-    });
-    if (!running) flush_pending_now(sid);
+    apply_loop_state(sid, running, suspended, compacted);
   }, true);  // watchdog; a failed poll must not pop an error toast
+}
+
+// The single place that writes loop state, shared by the probe and the pump's
+// periodic re-sync so both agree on the "stop_pending never resurrects 中止" rule.
+void UiApp::apply_loop_state(const std::string& sid, bool running, bool suspended,
+                             bool compacted) {
+  if (st_.active_tab != sid) {
+    SessionView& v = views_.get_or_create(sid);
+    v.suspended = suspended;
+    // Do not resurrect 中止 after the user pressed it: the loop may still be
+    // winding down (tool or socket) while the UI already marked it finished.
+    if (v.stop_pending && running) running = false;
+    if (!running) v.stop_pending = false;
+    v.turn_running = running;
+    v.context_compacted = compacted;
+    return;
+  }
+  update([&](AppState& s) {
+    s.suspended = suspended;
+    if (s.stop_pending && running) running = false;
+    if (!running) s.stop_pending = false;
+    s.turn_running = running;
+    s.context_compacted = compacted;
+    // The backend is the authority: a parked/idle loop has no auto round in
+    // flight. Clearing here also recovers from a missed turn.done/auto.halted.
+    if (!running) s.auto_round = 0;
+  });
+  if (!running) flush_pending_now(sid);
 }
 
 // A session remembers the model it last used, but that model can disappear: the
@@ -15997,7 +16107,25 @@ void UiApp::load_terminal_grid(const std::string& tid) {
         }
         const size_t kTail = 16 * 1024;
         if (text.size() > kTail) text.erase(0, text.size() - kTail);
-        if (!text.empty()) s.term_outputs[tid] = text;
+        if (!text.empty()) {
+          s.term_outputs[tid] = text;
+          // Bounded: this map is per-SESSION and a long session can hold
+          // hundreds of replayed terminals. 16 KB each with no cap was one of
+          // the steady memory growers (500 MB after a few hours). Keep the most
+          // recently touched ones; the rest re-fetch their tail when opened.
+          const size_t kMaxOutputs = 24;
+          if (s.term_outputs.size() > kMaxOutputs) {
+            for (std::map<std::string, std::string>::iterator oit =
+                     s.term_outputs.begin();
+                 oit != s.term_outputs.end() && s.term_outputs.size() > kMaxOutputs;) {
+              if (oit->first == tid) {
+                ++oit;
+                continue;
+              }
+              oit = s.term_outputs.erase(oit);
+            }
+          }
+        }
       }
     });
   });
@@ -16138,33 +16266,62 @@ std::vector<const TermItem*> UiApp::filtered_terminals() const {
   return out;
 }
 
-// Search row for the terminal overview, shown once there are enough terminals to
-// get lost in. Matching is live (every keystroke re-filters) and the two toggles
-// widen it; they are icon-only because the strip is narrow, and their titles
-// carry the explanation.
-H UiApp::build_terminal_search() {
-  H box = el("div", "td-search");
-  box.key("term-search");
-  // update() (not a bare assignment): the filter must re-render the list as you
-  // type. The input keeps focus because patch only rewrites `value` when it
-  // actually changed, and it now matches what the user typed.
+// The terminal toolbar: order + filter, in ONE strip above the list.
+//
+// Both controls answer the same question ("where is that terminal?"), so they
+// live together and are always visible while the drawer is open. The filter used
+// to be rendered inside the 所有 page and only once there were 10+ terminals,
+// and the sort button sat in the header - on a different row, inside the
+// header's own click target, so pressing it also closed the drawer.
+//
+// Matching is live (every keystroke re-filters); the two toggles widen it. They
+// are icon-only because the strip is narrow, and their titles explain them.
+H UiApp::build_terminal_toolbar() {
+  H bar = el("div", "td-tools");
+  bar.key("term-tools");
   H inp = comp::text_input(st_.term_filter, tr("筛选终端…"),
                            [this](const std::string& v) {
     update([&](AppState& s) { s.term_filter = v; });
   });
   inp.key("term-filter-input");
-  box.add(inp);
-  // Icon-only toggles: the strip is narrow, so labels would not fit. The title
-  // (tooltip) carries the full meaning.
-  box.add(comp::icon_button("\u2318", tr("输入匹配：也匹配该终端执行过的命令"),
+  bar.add(inp);
+  bar.add(comp::icon_button("\u2318", tr("输入匹配：也匹配该终端执行过的命令"),
                             [this](const std::string&) {
     update([&](AppState& s) { s.term_filter_input = !s.term_filter_input; });
   }).cls(st_.term_filter_input ? "on" : ""));
-  box.add(comp::icon_button("\u2261", tr("全文匹配：也匹配终端屏幕上的全部内容（含输出）"),
+  bar.add(comp::icon_button("\u2261", tr("全文匹配：也匹配终端屏幕上的全部内容（含输出）"),
                             [this](const std::string&) {
     update([&](AppState& s) { s.term_filter_text = !s.term_filter_text; });
   }).cls(st_.term_filter_text ? "on" : ""));
-  return box;
+  bar.add(el("span", "grow"));
+  if (!st_.term_filter.empty()) {
+    int shown = static_cast<int>(filtered_terminals().size());
+    bar.add(el("span", "td-tools-count dim").text(
+        itos(shown) + "/" + itos(static_cast<int>(st_.terminals.size()))));
+  }
+  // List order: newest-first is the default, but a long session may want to walk
+  // forward from the first command. The page is loaded in the chosen direction
+  // by terminal.list; the cursor follows the last row shown.
+  H ord = comp::icon_button(
+      "\u21c5",
+      st_.term_newest_first ? tr("最新在前；点击改为最早在前")
+                            : tr("最早在前；点击改为最新在前"),
+      [this](const std::string&) {
+    update([&](AppState& s) {
+      s.term_newest_first = !s.term_newest_first;
+      s.term_has_more = false;
+      s.term_loading_more = false;
+      // The overview follows term_order (the user's tab order). Rebuild it in
+      // the newly requested backend direction instead of keeping the old order.
+      s.term_order.clear();
+    });
+    std::string sid = active_sid();
+    if (!sid.empty()) load_terminals(sid);
+  });
+  ord.key("term-sort");
+  ord.cls(st_.term_newest_first ? "on" : "");
+  bar.add(ord);
+  return bar;
 }
 
 // Close a terminal's TAB without ending it. The process keeps running (the model

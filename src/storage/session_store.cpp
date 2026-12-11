@@ -1,9 +1,11 @@
 // session_store.cpp - session files read/write helpers
 #include "session_store.hpp"
 
+#include <chrono>
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <thread>
 
 #include "fs_json.hpp"
 #include "fs_path.hpp"
@@ -493,8 +495,7 @@ bool SessionFileStore::mark_seen(const std::string& sid, int64_t ms) const {
   ghc::filesystem::path p = ps_.session_dir(sid) / "seen.at";
   std::error_code ec;
   ghc::filesystem::create_directories(p.parent_path(), ec);
-  ghc::filesystem::path tmp = p;
-  tmp += ".tmp";
+  ghc::filesystem::path tmp = jsonutil::unique_tmp_name(p.string());
   {
     std::ofstream out(tmp.string(), std::ios::binary | std::ios::trunc);
     if (!out) return false;
@@ -502,12 +503,14 @@ bool SessionFileStore::mark_seen(const std::string& sid, int64_t ms) const {
     out.flush();
     if (!out) return false;
   }
-  ghc::filesystem::rename(tmp, p, ec);
-  if (ec) {
-    ghc::filesystem::remove(p, ec);
-    ec.clear();
+  // Retry instead of removing the target (shared data root between instances).
+  for (int attempt = 0; attempt < 20; ++attempt) {
     ghc::filesystem::rename(tmp, p, ec);
+    if (!ec) break;
+    ec.clear();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
+  if (ec) ghc::filesystem::remove(tmp, ec);
   return !ec;
 }
 

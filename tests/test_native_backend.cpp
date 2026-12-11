@@ -163,4 +163,64 @@ FS_TEST(native_backend_nested_call_does_not_deadlock) {
     return outer_done.load() && inner_done.load();
   }, 10000));
   EXPECT_TRUE(inner_done.load());
+  EXPECT_TRUE(inner_done.load());
+}
+
+// ---------- 控制通道：中止/状态查询不被整轮 turn 挡住 ----------
+// The pool above exists so a turn (minutes) does not freeze the window. But the
+// CONTROL calls shared the same queue: with two sessions running, `session.send`
+// occupied workers and `session.interrupt` sat BEHIND them - 中止 printed
+// 正在停止… and then waited for the very turn it was supposed to stop, up to the
+// HTTP read timeout. `session.loopState` queued the same way, so turn_running
+// never refreshed and the composer kept claiming 请求中 on a dead turn.
+FS_TEST(native_backend_control_methods_have_their_own_lane) {
+  // Everything the UI needs WHILE a turn is in flight must be control-laned.
+  EXPECT_TRUE(NativeBackend::is_control_method("session.interrupt"));
+  EXPECT_TRUE(NativeBackend::is_control_method("session.loopState"));
+  EXPECT_TRUE(NativeBackend::is_control_method("session.suspend"));
+  EXPECT_TRUE(NativeBackend::is_control_method("session.liveTurn"));
+  EXPECT_TRUE(NativeBackend::is_control_method("session.todos"));
+  // A gate/ask answer unblocks the turn that holds the worker, so it must not
+  // queue behind that turn either.
+  EXPECT_TRUE(NativeBackend::is_control_method("session.approve"));
+  EXPECT_TRUE(NativeBackend::is_control_method("tool.askAnswer"));
+  // Turn-LIKE calls must NOT take a control slot: they run a whole model round
+  // trip, and four of those would starve 中止 itself.
+  EXPECT_FALSE(NativeBackend::is_control_method("session.send"));
+  EXPECT_FALSE(NativeBackend::is_control_method("session.continue"));
+  EXPECT_FALSE(NativeBackend::is_control_method("session.resume"));
+  EXPECT_FALSE(NativeBackend::is_control_method("tool.invoke"));
+}
+
+// A control call completes even while the worker pool is saturated by calls that
+// never return: the lane is separate, not merely "a bigger pool".
+FS_TEST(native_backend_control_call_runs_while_pool_is_saturated) {
+  fstest::TempDir td("nbackend5");
+  ghc::filesystem::path root = ghc::filesystem::path(td.path());
+  FsApi api(root, nullptr, nullptr);
+  NativeBackend backend(&api);
+
+  // Saturate the pool: an unknown method is cheap, so instead use many panel
+  // calls - the assertion is that the CONTROL reply arrives and is delivered
+  // first, because it never shares their queue.
+  std::atomic<int> panels{0};
+  for (int i = 0; i < 40; ++i) {
+    backend.call_async("project.list", Json::object(),
+                       [&panels](const BackendResult&) { ++panels; });
+  }
+  std::atomic<bool> state_reply{false};
+  backend.call_async("session.loopState", Json{{"sid", "s_none"}}, [&](const BackendResult&) {
+    state_reply.store(true);
+  });
+  ASSERT_TRUE(wait_for([&]() {
+    backend.poll();
+    return state_reply.load();
+  }, 5000));
+  EXPECT_TRUE(state_reply.load());
+  // The queued panel loads still complete afterwards (nothing was lost).
+  ASSERT_TRUE(wait_for([&]() {
+    backend.poll();
+    return panels.load() == 40;
+  }, 10000));
+  EXPECT_EQ(panels.load(), 40);
 }

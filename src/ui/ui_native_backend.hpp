@@ -53,8 +53,18 @@ class NativeBackend : public IUiBackend {
   BackendResult call(const std::string& method, const Json& args) override;
 
   // Asynchronous: queued for a worker, result delivered by poll().
+  //
+  // CONTROL calls (interrupt / loopState / continue / suspend / resume /
+  // liveTurn) are NOT queued behind the shared worker pool: see
+  // is_control_method() in the .cpp. They run on their own lane so a turn that
+  // occupies a worker for an hour can never delay the request that stops it.
   void call_async(const std::string& method, const Json& args,
                   BackendDone done) override;
+
+  // True for the methods that must never wait for a turn (exposed for tests:
+  // the property is "stopping is not queued behind what it stops", which is
+  // otherwise only observable by timing out a real turn).
+  static bool is_control_method(const std::string& method);
 
   std::function<void()> subscribe(BackendEvent fn) override;
 
@@ -90,6 +100,9 @@ class NativeBackend : public IUiBackend {
   void push(Item item);
   void spawn_worker();
   void worker_main();
+  // Control lane: its own queue and threads, never shared with turns.
+  void control_main();
+  void enqueue_control(Job job);
 
   std::unique_ptr<UiApi> api_;
   // Kept so shutdown can remove the event listener and abort running agents
@@ -103,7 +116,7 @@ class NativeBackend : public IUiBackend {
   std::deque<Item> queue_;
   std::mutex mu_;
 
-  // Work queue + worker pool.
+  // Work queue + worker pool (turns and panel loads).
   std::deque<Job> jobs_;
   std::mutex job_mu_;
   std::condition_variable job_cv_;
@@ -111,6 +124,18 @@ class NativeBackend : public IUiBackend {
   int idle_workers_ = 0;  // guarded by job_mu_
   bool quit_ = false;
   std::atomic<int> active_jobs_{0};
+
+  // Control lane. Deliberately NOT part of the pool above: the whole point is
+  // that "stop this turn" and "is this turn still running" never wait for a
+  // worker that is busy running that very turn. Threads are grown on demand up to
+  // kMaxControlWorkers and then kept, so a press never pays thread creation
+  // latency after the first one.
+  std::deque<Job> ctrl_jobs_;
+  std::mutex ctrl_mu_;
+  std::condition_variable ctrl_cv_;
+  std::vector<std::thread> ctrl_workers_;
+  bool ctrl_quit_ = false;
+  std::atomic<int> active_ctrl_{0};
 };
 
 }  // namespace ui

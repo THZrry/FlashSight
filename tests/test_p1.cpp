@@ -1,9 +1,11 @@
 // test_p1.cpp - P1 AppCore unit tests (M1 验收 + build.md §4 重点项)
+#include <atomic>
 #include <ctime>
 #include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "test_framework.hpp"
@@ -15,6 +17,7 @@
 #include "core/deny_list.hpp"
 #include "core/usage_store.hpp"
 #include "common/fs_clock.hpp"
+#include "common/fs_json.hpp"
 #include "common/fs_path.hpp"
 
 using namespace fs;
@@ -554,4 +557,86 @@ FS_TEST(project_registry_flow) {
   EXPECT_EQ((int)list.size(), 1);
   // 不存在的项目上建会话 → 报错
   EXPECT_TRUE(api.session_new("p_gone", "").code == ErrCode::kNotFound);
+}
+
+// ---------- 原子写：两个实例共用数据根目录时不能互相毁文件 ----------
+//
+// THE BUG THIS PINS
+// write_atomic used `<path>.tmp` as its temp name, so two FlashSight processes
+// writing the same config.json fought over one temp file: the winner renamed it
+// away while the loser was still writing, and the loser's rename then failed -
+// and the retry path REMOVED the target to make room, deleting the file the
+// winner had just published. The other instance read an empty provider list,
+// routed the next request to the wrong connection, and the reply "cut off
+// mid-thought".
+FS_TEST(write_atomic_survives_concurrent_writers) {
+  fstest::TempDir td("atomic");
+  const std::string path =
+      (ghc::filesystem::path(td.path()) / "config.json").string();
+
+  // Temp names must never collide, even for the same target.
+  std::string t1 = jsonutil::unique_tmp_name(path);
+  std::string t2 = jsonutil::unique_tmp_name(path);
+  EXPECT_NE(t1, t2);
+  EXPECT_TRUE(t1 != path);
+
+  // Two writers, 200 rounds each. A reader in between must always see a whole
+  // document - never a missing file, never a half-written one.
+  std::atomic<int> failures{0};
+  std::atomic<int> torn{0};
+  std::atomic<bool> stop{false};
+
+  auto writer = [&](int who) {
+    for (int i = 0; i < 200; ++i) {
+      std::string err;
+      Json j = Json::object();
+      j["who"] = who;
+      j["round"] = i;
+      j["pad"] = std::string(256, 'x');
+      if (!jsonutil::write_atomic(path, j, &err)) failures.fetch_add(1);
+    }
+  };
+  std::thread wa(writer, 1);
+  std::thread wb(writer, 2);
+  std::thread reader([&]() {
+    while (!stop.load()) {
+      std::error_code ec;
+      if (!ghc::filesystem::exists(path, ec)) continue;  // not published yet
+      std::ifstream ifs(path, std::ios::binary);
+      if (!ifs) continue;
+      std::stringstream ss;
+      ss << ifs.rdbuf();
+      const std::string body = ss.str();
+      if (body.empty()) continue;  // raced with the very first create
+      Json parsed = Json::parse(body, nullptr, false);
+      if (parsed.is_discarded() || !parsed.is_object() ||
+          !parsed.contains("round")) {
+        torn.fetch_add(1);
+      }
+    }
+  });
+  wa.join();
+  wb.join();
+  stop.store(true);
+  reader.join();
+
+  EXPECT_EQ(failures.load(), 0);  // every write published
+  EXPECT_EQ(torn.load(), 0);      // no reader ever saw a partial file
+
+  // The final file is intact and belongs to one of the two writers.
+  std::ifstream ifs(path, std::ios::binary);
+  ASSERT_TRUE(static_cast<bool>(ifs));
+  std::stringstream ss;
+  ss << ifs.rdbuf();
+  Json fin = Json::parse(ss.str(), nullptr, false);
+  ASSERT_TRUE(fin.is_object());
+  EXPECT_TRUE(fin.contains("who"));
+  EXPECT_EQ((int)fin["round"], 199);
+
+  // No temp litter left behind (a failed rename must clean up after itself).
+  int leftover = 0;
+  for (const auto& e : ghc::filesystem::directory_iterator(td.path())) {
+    if (e.path().filename().string().find(".tmp") != std::string::npos) ++leftover;
+  }
+  EXPECT_EQ(leftover, 0);
 }

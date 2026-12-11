@@ -8,8 +8,10 @@
 #include <fstream>
 #include <sstream>
 #include <system_error>
+#include <thread>
 #include <vector>
 
+#include "fs_json.hpp"
 namespace fs {
 
 namespace {
@@ -310,8 +312,7 @@ FsResult PlanStore::update(const std::string& sid, const std::string& content,
 
   std::error_code ec;
   ghc::filesystem::create_directories(p.parent_path(), ec);
-  ghc::filesystem::path tmp = p;
-  tmp += ".tmp";
+  ghc::filesystem::path tmp = jsonutil::unique_tmp_name(p.string());
   {
     std::ofstream out(tmp.string(), std::ios::binary | std::ios::trunc);
     if (!out) return FsResult::error(ErrCode::kIo, "cannot write plan document");
@@ -319,13 +320,18 @@ FsResult PlanStore::update(const std::string& sid, const std::string& content,
     out.flush();
     if (!out) return FsResult::error(ErrCode::kIo, "cannot write plan document");
   }
-  ghc::filesystem::rename(tmp, p, ec);
-  if (ec) {
-    // Windows: rename over an existing file can fail; replace explicitly.
-    ghc::filesystem::remove(p, ec);
-    ec.clear();
+  // Retry the rename instead of removing the target first: two FlashSight
+  // instances share this data root, and `remove(p)` between another process's
+  // write and its rename deleted a good document (the plan "disappeared").
+  for (int attempt = 0; attempt < 20; ++attempt) {
     ghc::filesystem::rename(tmp, p, ec);
-    if (ec) return FsResult::error(ErrCode::kIo, "cannot replace plan document");
+    if (!ec) break;
+    ec.clear();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  if (ec) {
+    ghc::filesystem::remove(tmp, ec);
+    return FsResult::error(ErrCode::kIo, "cannot replace plan document");
   }
   // A write does not need to echo the whole document back. The model just wrote
   // it, and the UI only uses exists/status/path/seq. Returning get() duplicated

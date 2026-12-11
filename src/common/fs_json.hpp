@@ -69,6 +69,10 @@ inline std::string dump_safe(const Json& j, int indent = -1) {
 // 原子写 JSON：先写临时文件再 rename（写坏不残留半截文件），实现见 fs_json.cpp
 namespace jsonutil {
 bool write_atomic(const std::string& path, const Json& j, std::string* err);
+// 临时文件名：带 pid + 进程内序号。两个 FlashSight 实例共用同一个数据根目录，
+// 固定的 `<path>.tmp` 会被两边抢写（一方 rename 走了另一方还在写）。非 JSON 的
+// 原子写（会话 mark_seen、规划文档）也要用它。
+std::string unique_tmp_name(const std::string& path);
 }  // namespace jsonutil
 
 }  // namespace fs

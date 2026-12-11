@@ -876,6 +876,12 @@ struct AppState {
 struct SessionView {
   bool loaded = false;  // history/panels fetched from the backend yet?
   std::vector<comp::ChatMsg> messages;
+  // Messages the DISK does not have yet (no turn id): the optimistic question and
+  // the "waiting for the model" bubble of a send whose turn has not been persisted.
+  // Kept apart from `messages` so a switch does not copy a whole transcript, but
+  // still survives the switch (a just-sent message used to vanish until the disk
+  // caught up). Cleared by release_heavy like any other heavy state.
+  std::vector<comp::ChatMsg> pending_messages;
   // Plan document of this session, project-relative ("" = none). Shown as a
   // direct link in the work-log header.
   std::string plan_path;
@@ -1023,6 +1029,7 @@ struct SessionView {
   // `load_session` re-fetches the history when the tab is opened again.
   void release_heavy() {
     std::vector<comp::ChatMsg>().swap(messages);
+    std::vector<comp::ChatMsg>().swap(pending_messages);
     std::vector<AppState::SubagentRow>().swap(subagents);
     std::vector<AppState::OpRow>().swap(session_ops);
     std::vector<AppState::TodoItem>().swap(todos);
@@ -1182,6 +1189,12 @@ class UiApp {
   // mirror it into `suspended`. The button label follows the BACKEND, not the
   // click: suspension is a request that the loop may take a moment to honour.
   void refresh_loop_state(const std::string& sid);
+  // The actual round trip. `retry` bounds the re-ask after a reply turned out to
+  // describe a superseded generation (see the .cpp).
+  void refresh_loop_state_seq(const std::string& sid, int seq, int epoch, int retry);
+  // The single writer of loop state (probe reply AND the pump's re-sync).
+  void apply_loop_state(const std::string& sid, bool running, bool suspended,
+                        bool compacted);
   // Load the session's plan document path and put a direct "规划" link on every
   // work-log header.
   void refresh_plan_path(const std::string& sid);
@@ -1324,8 +1337,8 @@ class UiApp {
   std::vector<const TermItem*> ordered_terminals() const;
   // terminals matching the current filter, in display order (empty filter = all)
   std::vector<const TermItem*> filtered_terminals() const;
-  // the filter row itself (only built once the strip is crowded)
-  H build_terminal_search();
+  // the toolbar above the list: live filter + list order, in one strip
+  H build_terminal_toolbar();
   // send one key press to the selected terminal (VT-encoded by the term engine)
   void send_terminal_key(const KeyInput& k);
   // send the queued keystrokes in order (one write in flight at a time)

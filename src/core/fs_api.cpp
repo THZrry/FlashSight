@@ -3165,12 +3165,48 @@ FsResult FsApi::usage_query(const Json& filter) {
     out["lastCost"] = sum.last.cost;
     out["lastCostKind"] = sum.last.cost_kind;
     out["lastTs"] = sum.last.ts;
-    int64_t window = 0;
-    if (!sum.last.provider.empty() && !sum.last.model.empty()) {
-      ModelEntry me = model_table_->resolve(sum.last.provider, sum.last.model);
-      window = me.caps.context_len;
+  }
+  // The water level is measured against the CURRENT model's window, not the one
+  // that happened to serve the last request. After switching model/provider the
+  // last usage row still describes the OLD model, so resolving the window from
+  // `sum.last` kept showing the previous provider's capacity ("切换供应商…上下文
+  // 还算的是前面的"). The caller passes the session's live choice; `sum.last` is
+  // only the fallback when it does not (a filter over history, or a session that
+  // has not sent anything yet).
+  {
+    std::string ctx_provider = jsonutil::get<std::string>(filter, "contextProvider", "");
+    std::string ctx_model = jsonutil::get<std::string>(filter, "contextModel", "");
+    if (ctx_model.empty() && sum.has_last) {
+      ctx_model = sum.last.model;
+      ctx_provider = sum.last.provider;
     }
-    out["contextWindow"] = window;
+    if (!ctx_model.empty()) {
+      int64_t window = 0;
+      if (!ctx_provider.empty()) {
+        ModelEntry me = model_table_->resolve(ctx_provider, ctx_model);
+        window = me.caps.context_len;
+      }
+      if (window <= 0) {
+        // The provider may be unknown (a session opened before its model table
+        // loaded, or a provider that was deleted): fall back to a match by id.
+        // Same rule as deps.context_limit: a chosen provider that does not serve
+        // the model must NOT borrow another provider's window.
+        if (!ctx_provider.empty()) {
+          window = 0;
+        } else {
+          for (auto& c : providers_->list()) {
+            ModelEntry me = model_table_->resolve(c.id, ctx_model);
+            if (me.id == ctx_model && me.caps.context_len > 0) {
+              window = me.caps.context_len;
+              break;
+            }
+          }
+        }
+      }
+      out["contextWindow"] = window;
+      out["contextModel"] = ctx_model;
+      out["contextProvider"] = ctx_provider;
+    }
   }
   // Cache efficiency from ONE request, not a session aggregate. Summing across
   // calls mixes a 99%-cached follow-up with a cold 0% compaction request and

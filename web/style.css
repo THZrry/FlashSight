@@ -2794,13 +2794,44 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   display: flex; align-items: center; gap: 10px;
   padding: 5px 10px;
   background: #202024;
-  cursor: pointer;      /* whole title row toggles the bar */
   user-select: none;
+}
+/* Only the caret + title toggle the drawer. The handler used to sit on the whole
+   row, so every control placed in it also closed the drawer on click. */
+.td-head-toggle {
+  display: flex; align-items: center; gap: 10px;
+  cursor: pointer;
+  min-width: 0;
 }
 .terminal-bar.open .td-head { border-bottom: 1px solid #333; }
 .td-caret { width: 12px; text-align: center; color: #9a9aa2; }
 .td-title { font-weight: 600; }
 .td-head .fa { font-size: 11px; }
+
+/* order + filter, one strip directly under the title row (always visible while
+   the drawer is open - these two answer the same question and belong together) */
+.td-tools {
+  flex: none;
+  display: flex; align-items: center; gap: 4px;
+  padding: 5px 8px;
+  border-bottom: 1px solid #2f2f36;
+  background: #1c1c22;
+}
+.td-tools .text-input {
+  flex: 0 1 320px; min-width: 90px;
+  background: #101013; color: #d8d8d8;
+  border-color: #333; font-family: var(--mono); font-size: 12px;
+}
+.td-tools .text-input:focus { border-color: var(--accent); }
+.td-tools .icon-btn {
+  flex: none; width: 24px; height: 24px;
+  color: #8a8a92; font-size: 12px;
+}
+.td-tools .icon-btn:hover { color: #fff; background: #33333a; }
+.td-tools .icon-btn.on {
+  color: #fff; background: #2f4f6f; border-color: #3d6a94;
+}
+.td-tools-count { font-size: 11px; }
 
 /* body: output on the left, vertical tab strip on the right */
 .td-body { flex: 1; display: flex; min-height: 0; }
@@ -2889,32 +2920,6 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   overflow: hidden;
   white-space: pre-wrap;
   color: #b8b8c0;
-}
-/* the overview's live filter: input + two icon-only mode toggles. The toggles
-   are icons because the strip is narrow; their title is the tooltip. Sticky, so
-   it stays reachable while you scroll through many terminals. */
-.td-search {
-  flex: none;
-  position: sticky; top: 0; z-index: 1;
-  display: flex; align-items: center; gap: 4px;
-  padding: 6px 8px;
-  border-bottom: 1px solid #2f2f36;
-  background: #1c1c22;
-}
-.td-search .text-input {
-  flex: 1; min-width: 0;
-  background: #101013; color: #d8d8d8;
-  border-color: #333; font-family: var(--mono); font-size: 12px;
-}
-.td-search .text-input:focus { border-color: var(--accent); }
-.td-search .icon-btn {
-  flex: none; width: 24px; height: 24px;
-  color: #8a8a92; font-size: 12px;
-}
-.td-search .icon-btn:hover { color: #fff; background: #33333a; }
-/* an active mode toggle is a filled chip, so "on" is obvious at a glance */
-.td-search .icon-btn.on {
-  color: #fff; background: #2f4f6f; border-color: #3d6a94;
 }
 .td-tab-none { cursor: default; color: #7a7a82; }
 /* restore closed tabs: a closed terminal is only hidden, so this is the way back */
