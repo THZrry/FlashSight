@@ -2796,27 +2796,18 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   background: #202024;
   user-select: none;
 }
-/* Only the caret + title toggle the drawer. The handler used to sit on the whole
-   row, so every control placed in it also closed the drawer on click. */
+/* The handler is on the WHOLE row (see build_terminal_drawer): 排序 moved into
+   the filter strip, so nothing in the header needs to opt out of the click any
+   more. The badge must NOT use margin-left:auto - that pushed the running count
+   into the middle of the bar ("数字标签搞到了中间"); it belongs right after the
+   title. */
+.td-head { cursor: pointer; }
 .td-head-toggle {
   display: flex; align-items: center; gap: 10px;
-  cursor: pointer;
-  /* GROW: the toggle is the header's only clickable child, so its hit area has
-     to be the rest of the row. `min-width: 0` alone left it sized to the caret
-     + title text, and after the buttons moved out of the header the drawer
-     could only be toggled by hitting those few characters. */
   flex: 1 1 auto;
   min-width: 0;
-  align-self: stretch;
-  padding: 0 2px;
-  border-radius: var(--radius-sm);
 }
-.td-head-toggle:hover { background: #26262c; }
-.td-head-toggle .badge { margin-left: auto; }
-.terminal-bar.open .td-head { border-bottom: 1px solid #333; }
-.td-caret { width: 12px; text-align: center; color: #9a9aa2; }
-.td-title { font-weight: 600; }
-.td-head .fa { font-size: 11px; }
+.td-head:hover { background: #26262c; }
 
 /* The filter strip (inside the 所有 page, above the list it filters). This is the
    original layout; the `td-tools` box that batch 44 introduced was rejected -

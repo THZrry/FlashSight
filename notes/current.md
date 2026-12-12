@@ -3766,3 +3766,10 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **终端序号与内容脱钩**：`term_display_no` 用的是**当前显示顺序的下标**，所以一按排序所有 # 整体位移，而终端内容没动。改为**创建顺序排名**：既不会出现 #107（短命令消耗 tid），排序也不会改变编号。`uiapp_terminal_numbers_are_list_ordinals` 补上“反转后 #1 仍标 one”的断言。
   - **终端布局回退**：第 44 批把筛选框和排序塞进新的 `td-tools` 盒子（用户：“莫名其妙给终端按钮多搞个盒子”）。恢复原布局：筛选条 `td-search` 回到 `所有终端` 列表内部（它过滤的就是这个列表），排序回 `td-head`，但放在 `td-head-toggle` 的点击区**之外**（在里面时点排序会连带关抽屉）。`.td-search .text-input` 用 `flex: 1 1 auto`（固定 320px basis 在窄窗口被压到 min-width，“输入框缩成一坨”）。`.td-head-toggle` 补 `flex: 1 1 auto` + `align-self: stretch`，整行可点。
   - **验证**：535 用例 4723 检查全过。新增 `uiapp_terminal_no_is_identity_not_position`。
+
+<176>(FIX): 进程残留 + 模型列表永久转圈 + 上下文窗口不传播 + 终端布局按用户原话重做。
+  - **进程残留（构建时被锁的元凶）**：`start_child_probe()` 起了一个 **`for(;;)` 的 detached 线程**（[res] 内存诊断采样），窗口关掉后它还在跑，进程因此永不退出 —— 表现为“点关闭后后台还在”，而它持有 build 输出目录的句柄，所以重新链接时报文件被占用。现在改成 `g_child_probe_quit` 标志 + `std::thread` 成员，`stop_child_probe()` 在 `UiApp::~UiApp()` 里 join；睡眠拆成 100ms 片，关窗口不必等 10 秒。全仓 `detach()` 只剩 `main.cpp` 的 server stop 一处（对象由 shared_ptr 保活，安全）。
+  - **模型列表永久“加载中”**：`load_picker_models("")` 在**没有供应商**时直接 `return`，而渲染端用 `!model_picker_loaded` 决定画“加载中…”。于是**根本没有请求在飞**，标志却永远不置位 —— 这就是“匪夷所思”的那个现象。上一批只修了请求失败分支，漏了这条空参数提前返回。现在置 `loaded=true` 并给可操作提示“没有可用的供应商，请先在设置里添加”。
+  - **改了上下文窗口，同模型的会话不更新**：`context_window` 来自 `usage.session`（经模型表解析）并按会话缓存。`save_model` 后只刷新了当前会话的思考档位，没重读用量，其它会话的 `session_usage_loaded` 还留着旧值。现在保存模型后立刻 `load_session_usage(active)`，并把其它会话的 `session_usage_loaded` 置 false，下次进入时重取。
+  - **终端布局（按用户原话）**：排序按钮从 `td-head` 移到 **`td-search` 筛选条里，和筛选/两个匹配开关并列**（“把排序按钮放到输入框旁边和筛选按钮并列”）。`td-head` 的点击处理回到**整行**（排序走了，header 里没有会被吞的控件了），`.td-head { cursor: pointer }` + `:hover`，不再只有 label 可点。删掉 `.td-head-toggle .badge { margin-left: auto }` —— 正是它把运行计数推到了栏中间（“数字标签搞到了中间”）。
+  - **验证**：536 用例 4725 检查全过。`uiapp_terminal_toolbar_always_visible` 改为断言 `term-sort` 在 `term-search` 内、且不在 `term-head-toggle` 内；新增 `uiapp_model_picker_without_provider_is_not_stuck_loading`。

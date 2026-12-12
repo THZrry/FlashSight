@@ -1222,9 +1222,9 @@ FS_TEST(uiapp_terminal_filter_modes) {
 }
 
 // The filter strip lives in the 所有 list and is always there - it used to be
-// hidden below 10 terminals. The SORT control is a header control (its original
-// home) and must sit OUTSIDE the header's toggle hit area, or pressing it also
-// closes the drawer.
+// hidden below 10 terminals. 排序 sits IN that strip, next to the filter and the
+// two match toggles (they all answer "where is that terminal?"), and the whole
+// title row is one click target for the drawer.
 FS_TEST(uiapp_terminal_toolbar_always_visible) {
   NullDom dom;
   AppState st = AppState::make();
@@ -1240,11 +1240,12 @@ FS_TEST(uiapp_terminal_toolbar_always_visible) {
   const VNodePtr& tree = app.tree_for_test();
   VNodePtr sort = find_by_key(tree, "term-sort");
   EXPECT_TRUE(sort != nullptr);
-  // The sort button must NOT be a descendant of the drawer toggle.
-  VNodePtr toggle = find_by_key(tree, "term-head-toggle");
-  if (toggle) {
-    EXPECT_TRUE(find_by_key(toggle, "term-sort") == nullptr);
-  }
+  // 排序 belongs to the filter strip, not to the header.
+  VNodePtr strip = find_by_key(tree, "term-search");
+  EXPECT_TRUE(strip != nullptr);
+  if (strip) EXPECT_TRUE(find_by_key(strip, "term-sort") != nullptr);
+  VNodePtr head = find_by_key(tree, "term-head-toggle");
+  if (head) EXPECT_TRUE(find_by_key(head, "term-sort") == nullptr);
 }
 
 // A terminal's # is its IDENTITY (creation order), not its row in the current
@@ -6115,4 +6116,20 @@ FS_TEST(uiapp_history_total_tracks_disk_even_when_transcript_is_same) {
   app.show("sess_a");
   // total 必须跟上磁盘，否则下一条乐观消息会拿到已被占用的 uid。
   EXPECT_EQ(app.state().history_total, 3);
+}
+
+// 模型选择器打开时若一个供应商都没有，`load_picker_models("")` 以前直接
+// return，`model_picker_loaded` 永远为 false，渲染端就永远画“加载中…”。
+// 没有任何请求在飞，却一直转圈 —— 这就是“时间长了模型列表不加载”。
+FS_TEST(uiapp_model_picker_without_provider_is_not_stuck_loading) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) { seed_session(s, "sess_a"); });
+  app.open_model_picker("composer", "");
+  // 一个供应商都没有：不能停在“加载中”，要给出可操作的提示。
+  EXPECT_TRUE(app.state().model_picker_loaded);
+  EXPECT_FALSE(dump_has(dom, "加载中"));
+  EXPECT_TRUE(dump_has(dom, "没有可用的供应商"));
 }

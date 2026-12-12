@@ -226,16 +226,34 @@ void refresh_child_stats() {
   g_thread_count.store(thread_count, std::memory_order_relaxed);
 }
 
+// Background sampler for the [res] diagnostic. Its lifetime is the PROCESS's,
+// not the window's: `for (;;)` with a detached thread kept running after the
+// window closed, so the process never exited and the exe stayed in Task Manager
+// (and kept the build output locked - "点关闭后后台还在，构建链接时坑我" ).
+// The loop now watches a flag and the thread is joined at shutdown.
+std::atomic<bool> g_child_probe_quit(false);
+std::thread g_child_probe_thread;
+
 void start_child_probe() {
   static std::once_flag once;
   std::call_once(once, []() {
-    std::thread([]() {
-      for (;;) {
+    g_child_probe_quit.store(false);
+    g_child_probe_thread = std::thread([]() {
+      while (!g_child_probe_quit.load()) {
         refresh_child_stats();
-        std::this_thread::sleep_for(std::chrono::seconds(10));
+        // Sleep in slices so shutdown does not wait 10 s for the tick.
+        for (int i = 0; i < 100 && !g_child_probe_quit.load(); ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
       }
-    }).detach();
+    });
   });
+}
+
+// Called from the UI shutdown path (before FsApi and the DOM are destroyed).
+void stop_child_probe() {
+  g_child_probe_quit.store(true);
+  if (g_child_probe_thread.joinable()) g_child_probe_thread.join();
 }
 
 std::string process_memory_stats() {
@@ -293,6 +311,8 @@ std::string process_memory_stats() {
 }
 #else
 void note_render_stack() {}
+void start_child_probe() {}
+void stop_child_probe() {}
 std::string process_memory_stats() { return std::string(); }
 #endif
 
@@ -862,6 +882,9 @@ UiApp::~UiApp() {
   // drop all handlers this app registered (ids are monotonic; a new app starts
   // fresh above the old high-water mark)
   if (unsubscribe_events_) unsubscribe_events_();
+  // The [res] sampler is a PROCESS-lifetime thread; without this join the
+  // process outlived its window (see start_child_probe).
+  stop_child_probe();
   comp::markdown_cache_clear();
   bus().retain(std::vector<int>());
 }
@@ -10978,13 +11001,17 @@ VNodePtr UiApp::build_terminal_drawer() {
     drawer.add(grip);
   }
 
-  // The header toggles the drawer, so the click handler lives on the caret and
-  // the title ONLY. It used to be on the whole `td-head`, which swallowed every
-  // button inside it: pressing 排序 sent the click to the header as well, the
-  // drawer closed, and the reorder "had no effect" because nobody could see it.
+  // The WHOLE title row toggles the drawer.
+  //
+  // The handler used to sit on `td-head` and swallowed every control inside it
+  // (pressing 排序 also closed the drawer), so it was narrowed to a
+  // `td-head-toggle` child - which then collapsed to the caret + title text and
+  // left the rest of the bar dead ("依旧只有 label 而不是整个栏可点击"). 排序 now
+  // lives in the filter strip, so there is nothing left in the header to
+  // swallow: the handler goes back on the row itself.
   H head = el("div", "td-head");
   H head_toggle = el("div", "td-head-toggle");
-  head_toggle.on(EventKind::kClick, [this](const std::string&) {
+  head.on(EventKind::kClick, [this](const std::string&) {
     bool opening = !st_.terminal_open;
     update([&](AppState& s) {
       s.terminal_open = opening;
@@ -11014,27 +11041,6 @@ VNodePtr UiApp::build_terminal_drawer() {
                                 itos(static_cast<int>(st_.terminals.size()))));
   }
   head.add(head_toggle);
-  // Sort lives in the HEADER (where it always was), but OUTSIDE the toggle's
-  // click target: inside it, pressing 排序 also toggled the drawer, so the
-  // reorder happened and the panel closed on top of it.
-  head.add(el("span", "grow"));
-  {
-    H ord = comp::icon_button(
-        "\u21c5",
-        st_.term_newest_first ? tr("最新在前；点击改为最早在前")
-                              : tr("最早在前；点击改为最新在前"),
-        [this](const std::string&) {
-      update([&](AppState& s) { s.term_newest_first = !s.term_newest_first; });
-      // Re-fetch in the new direction AND drop the local ordering: term_order no
-      // longer decides the order (a terminal's # never changes), so the list has
-      // to come back from the backend in the requested direction.
-      std::string sid = active_sid();
-      if (!sid.empty()) load_terminals(sid);
-    });
-    ord.key("term-sort");
-    ord.cls(st_.term_newest_first ? "on" : "");
-    head.add(ord);
-  }
   drawer.add(head);
 
   if (!st_.terminal_open) return drawer.get();
@@ -15341,6 +15347,22 @@ void UiApp::save_model() {
     // kept showing the old options (or the fallback pair) until the session was
     // reopened - "我设置了模型，输入框那也没变".
     refresh_model_availability();
+    // THE CONTEXT WINDOW IS A PROPERTY OF THE MODEL, and it was just edited.
+    // `context_window` is read from usage.session (which resolves it through
+    // the model table) and cached per session, so every session already using
+    // this model kept dividing by the OLD window until it was reopened - the
+    // "改了上下文窗口，用同模型的会话不更新" report. Re-read it for the open
+    // tab now, and drop the cached flag on the others so their next visit
+    // re-fetches instead of trusting a stale percentage.
+    {
+      std::string sid = active_sid();
+      if (!sid.empty() && sid != "home") load_session_usage(sid);
+      std::vector<std::string> keys = views_.keys();
+      for (size_t i = 0; i < keys.size(); ++i) {
+        if (keys[i] == sid) continue;
+        views_.get_or_create(keys[i]).session_usage_loaded = false;
+      }
+    }
   });
 }
 
@@ -15448,7 +15470,19 @@ void UiApp::open_model_picker(const std::string& owner, const std::string& targe
 }
 
 void UiApp::load_picker_models(const std::string& provider_id) {
-  if (provider_id.empty()) return;
+  if (provider_id.empty()) {
+    // NO provider to ask about. Returning silently left `model_picker_loaded`
+    // false, and the render paints "加载中…" on !loaded - so a picker opened
+    // before the provider list existed (or after it came back empty) span a
+    // spinner FOREVER with no request in flight. That is the "时间长了模型列表
+    // 不加载" report: nothing was loading, the flag just never moved.
+    update([&](AppState& s) {
+      s.model_picker_loaded = true;
+      s.model_picker_models.clear();
+      s.model_picker_status = tr("没有可用的供应商，请先在设置里添加");
+    });
+    return;
+  }
   // model.allEnabled returns every enabled model across ALL providers, with the
   // provider attached. The picker filters by provider in memory, so one request
   // covers the whole popup (switching providers costs nothing) and the list is
@@ -16389,6 +16423,24 @@ H UiApp::build_terminal_toolbar() {
                             [this](const std::string&) {
     update([&](AppState& s) { s.term_filter_text = !s.term_filter_text; });
   }).cls(st_.term_filter_text ? "on" : ""));
+  // 排序 sits NEXT TO the filter, in the same row: both answer "where is that
+  // terminal?". It used to live in the header, where the row's own click
+  // handler swallowed it (reorder + close at once); moving it here is also what
+  // lets the header go back to being one big click target.
+  H ord = comp::icon_button(
+      "\u21c5",
+      st_.term_newest_first ? tr("最新在前；点击改为最早在前")
+                            : tr("最早在前；点击改为最新在前"),
+      [this](const std::string&) {
+    update([&](AppState& s) { s.term_newest_first = !s.term_newest_first; });
+    // Re-fetch in the new direction: the list order comes from the backend, and
+    // a terminal's # is its creation rank, so nothing here renumbers.
+    std::string sid = active_sid();
+    if (!sid.empty()) load_terminals(sid);
+  });
+  ord.key("term-sort");
+  ord.cls(st_.term_newest_first ? "on" : "");
+  box.add(ord);
   return box;
 }
 
