@@ -6025,3 +6025,55 @@ FS_TEST(uiapp_remove_titlebar_setting_is_platform_gated) {
     EXPECT_TRUE(dump_has(dom, "\u8fd4\u56de"));  // 返回
   }
 }
+
+// 切页后气泡一定显示错误：uid 撞号导致缓存节点串了。
+//
+// 乐观消息的 uid 是 `history_total + messages.size()`，而 history_total 只在
+// 内容变化时才从 session.turns 的 total 更新。磁盘上的 turn 数变了（另一个
+// 实例写入、或上一轮刚落地）但可见内容没变时，history_total 保持旧值，
+// 新消息就拿到一个已被某个存储 turn 占用的 uid；msg_nodes_ 以 (sid, uid) 为键，
+// 于是新气泡拿到那条 turn 的缓存节点，渲染出别人的文字。
+FS_TEST(uiapp_history_total_tracks_disk_even_when_transcript_is_same) {
+  NullDom dom;
+  AppState st = AppState::make();
+  // 第一次 session.turns：1 轮；第二次：3 轮，但可见内容相同（同一页）。
+  class GrowingBackend : public IUiBackend {
+   public:
+    int turns_calls = 0;
+    BackendResult call(const std::string& method, const Json&) override {
+      BackendResult r;
+      r.ok = true;
+      if (method == "session.turns") {
+        ++turns_calls;
+        int total = turns_calls == 1 ? 1 : 3;
+        Json turns = Json::array();
+        turns.push_back(Json{{"role", "user"}, {"promptRaw", "Q"},
+                             {"ts", 10}, {"turnId", "t1"}});
+        turns.push_back(Json{{"role", "assistant"}, {"streamSummary", "A"},
+                             {"ts", 11}, {"turnId", "t1"}});
+        r.data = Json{{"turns", turns}, {"start", 0}, {"total", total},
+                      {"hasMore", false}};
+      } else if (method == "session.info") {
+        r.data = Json{{"meta", Json{{"sid", "sess_a"}, {"pid", "p1"}}},
+                      {"sessionSettings", Json{{"model", "m1"}}},
+                      {"systemOps", Json::array()}};
+      } else if (method == "session.loopState") {
+        r.data = Json{{"running", false}, {"suspended", false}};
+      }
+      return r;
+    }
+    std::function<void()> subscribe(BackendEvent) override { return []() {}; }
+  };
+  GrowingBackend backend;
+  UiApp app(dom, st, &backend);
+  app.mount();
+  app.update([](AppState& s) { seed_session(s, "sess_a"); });
+  app.open_session("sess_a", "A");
+  app.show("sess_a");
+  EXPECT_EQ(app.state().history_total, 1);
+  // 再进一次：磁盘多了两轮，可见内容一模一样。
+  app.show("home");
+  app.show("sess_a");
+  // total 必须跟上磁盘，否则下一条乐观消息会拿到已被占用的 uid。
+  EXPECT_EQ(app.state().history_total, 3);
+}

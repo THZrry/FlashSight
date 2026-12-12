@@ -2801,8 +2801,18 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .td-head-toggle {
   display: flex; align-items: center; gap: 10px;
   cursor: pointer;
+  /* GROW: the toggle is the header's only clickable child, so its hit area has
+     to be the rest of the row. `min-width: 0` alone left it sized to the caret
+     + title text, and after the buttons moved out of the header the drawer
+     could only be toggled by hitting those few characters. */
+  flex: 1 1 auto;
   min-width: 0;
+  align-self: stretch;
+  padding: 0 2px;
+  border-radius: var(--radius-sm);
 }
+.td-head-toggle:hover { background: #26262c; }
+.td-head-toggle .badge { margin-left: auto; }
 .terminal-bar.open .td-head { border-bottom: 1px solid #333; }
 .td-caret { width: 12px; text-align: center; color: #9a9aa2; }
 .td-title { font-weight: 600; }
@@ -2818,7 +2828,13 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   background: #1c1c22;
 }
 .td-tools .text-input {
-  flex: 0 1 320px; min-width: 90px;
+  /* GROW, do not shrink: `flex: 0 1 320px` let a narrow window squeeze the box
+     down to its 90px min-width and it read as "the input collapsed". The
+     toolbar has one text field, so it takes the free space. */
+  flex: 1 1 auto; min-width: 120px;
+  background: #101013; color: #d8d8d8;
+  border-color: #333; font-family: var(--mono); font-size: 12px;
+}
   background: #101013; color: #d8d8d8;
   border-color: #333; font-family: var(--mono); font-size: 12px;
 }

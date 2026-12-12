@@ -953,8 +953,12 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
     std::map<std::string, std::unique_ptr<AgentLoop> >::iterator it = loops_.find(sid);
     if (it != loops_.end() && it->second) {
       LoopState ls = it->second->state();
+      // kWaiting means the turn PARKED on an ask/permission gate: run_loop has
+      // already returned, so there is no thread left to drain a queued item.
+      // Treating it as busy swallowed the user's message into a queue nobody
+      // reads - the "引导完全不生效" report. A send here must resume the turn.
       bool busy = ls != LoopState::kIdle && ls != LoopState::kTurnDone &&
-                  !it->second->parked();
+                  ls != LoopState::kWaiting && !it->second->parked();
       if (busy) {
         FsResult q = steering_push(sid, "round-end", text);
         q.data["queued"] = true;

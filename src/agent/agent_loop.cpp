@@ -145,6 +145,14 @@ bool AgentLoop::needs_approval(const std::string& tool, const Json& args) const 
 // send / append
 // ---------------------------------------------------------------------------
 FsResult AgentLoop::send(const std::string& text) {
+  // A PARKED loop is continued, not queued. This check MUST come before the
+  // state test below: a loop parked on a permission gate / ask has
+  // `state_ == kWaiting`, so the old order pushed the text into
+  // `steering_queue_` and returned success - but a parked loop has no thread
+  // left to drain it, so the message vanished and the UI (which had already
+  // switched to "running") waited forever. That is the "偶尔中断后点击继续就
+  // 状态卡死" report.
+  if (parked_ && saved_valid_) return continue_task(text);
   // kTurnDone is a parked state, not a running one.
   if (state_ != LoopState::kIdle && state_ != LoopState::kTurnDone) {
     steering_queue_.push_back(text);
@@ -156,7 +164,6 @@ FsResult AgentLoop::send(const std::string& text) {
   // fresh turn here would rebuild the history from disk, which does not contain
   // the tool results the turn was parked on - the paused work would silently
   // vanish ("挂起之后发消息，之前那步白跑了").
-  if (parked_ && saved_valid_) return continue_task(text);
   std::string combined = text;
   if (!steering_queue_.empty()) {
     for (auto& s : steering_queue_) combined += "\n" + s;
@@ -175,6 +182,22 @@ FsResult AgentLoop::append(const std::string& text) {
   return FsResult::success();
 }
 
+// Drain BOTH guidance sources into one string. The host queue and the loop's own
+// queue are separate (a host-owned queue is listable/editable from the UI), and
+// every consumer has to read both or one of them silently loses text.
+std::string AgentLoop::drain_pending_guidance() {
+  std::string combined;
+  if (drain_steering) combined = drain_steering();
+  if (!steering_queue_.empty()) {
+    for (size_t i = 0; i < steering_queue_.size(); ++i) {
+      if (!combined.empty()) combined += "\n";
+      combined += steering_queue_[i];
+    }
+    steering_queue_.clear();
+  }
+  return combined;
+}
+
 // Apply guidance that arrived while the turn was running: it becomes a user
 // message before the NEXT model call in the SAME turn. Starting a new turn from
 // the UI was the bug: the old turn stayed open, its tools reported into the new
@@ -185,21 +208,7 @@ bool AgentLoop::apply_steering(Json* messages) {
     suppress_steering_once_ = false;
     return false;
   }
-  std::string combined;
-  if (drain_steering) {
-    combined = drain_steering();
-  }
-  // ALWAYS drain the loop's own queue too. When the host installed a queue
-  // callback, this branch used to be skipped, so a `send()` that raced a running
-  // turn (it pushes here) was queued and then never read - the guidance simply
-  // vanished. Host and embedded callers share one injection point.
-  if (!steering_queue_.empty()) {
-    for (size_t i = 0; i < steering_queue_.size(); ++i) {
-      if (!combined.empty()) combined += "\n";
-      combined += steering_queue_[i];
-    }
-    steering_queue_.clear();
-  }
+  std::string combined = drain_pending_guidance();
   if (combined.empty()) return false;
   messages->push_back(Json{{"role", "user"},
                            {"content", AgentContext::wrap_user_turn(
@@ -1847,6 +1856,46 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
   // the user sees the notice while the context is at 81% rather than after the
   // next manual send.
   if (!auto_continue) compress_durable_history(nullptr);
+  // GUIDANCE THAT ARRIVED DURING THE FINAL ROUND MUST NOT BE DROPPED.
+  //
+  // `apply_steering` is only called from inside the turn (before a model call),
+  // so text queued while the LAST reply was streaming had no consumer left: the
+  // turn ended, `state_` became kTurnDone, and the item sat in the queue until
+  // some unrelated send happened to drain it. From the user's side the guidance
+  // simply never took effect. Start one more round with it instead - this is the
+  // same turn, so the answer stays attached to the question it belongs to.
+  if (!opts_.unattended) {
+    std::string pending = drain_pending_guidance();
+    if (!pending.empty()) {
+      Json msgs = messages;
+      if (!result.text.empty()) {
+        Json asst = Json::object();
+        asst["role"] = "assistant";
+        asst["content"] = result.text;
+        msgs.push_back(asst);
+      }
+      msgs.push_back(Json{{"role", "user"},
+                          {"content", AgentContext::wrap_user_turn(
+                                          runtime_block(), pending)}});
+      applied_steering_.push_back(pending);
+      applied_steering_after_.push_back(
+          executed_calls_.is_array() ? static_cast<size_t>(executed_calls_.size()) : 0);
+      emit("steering.applied", Json{{"sid", opts_.sid}, {"text", pending},
+                                    {"tools", static_cast<int64_t>(
+                                                  applied_steering_after_.back())}});
+      last_user_text_ = pending;
+      turn_started_ms_ = WallClock().now_ms();
+      auto_pending_ = true;
+      auto_pending_messages_ = msgs;
+      auto_pending_model_ = opts_.model;
+      auto_pending_tools_ = tools;
+      // Keep the save point: this is still the same task, and a stop during the
+      // guidance round must resume from here.
+      saved_messages_ = msgs;
+      saved_valid_ = true;
+      return FsResult::success();
+    }
+  }
   current_auto_round_.store(0);
   current_auto_reason_.clear();
   auto_continues_ = 0;

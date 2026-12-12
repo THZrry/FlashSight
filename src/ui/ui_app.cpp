@@ -2155,11 +2155,19 @@ void UiApp::load_session(const std::string& sid) {
       const bool first_load = !st_.session_loaded;
       if (!same) {
         st_.messages = next;
-        st_.history_total = total;
         st_.history_start = start;
         st_.history_has_more = has_more;
         st_.history_loading_older = false;
       }
+      // `history_total` is the BASE of every optimistic message's uid
+      // (`history_total + messages.size()`), so it must track the disk even when
+      // the visible transcript did not change. Leaving it stale made the next
+      // appended message reuse a uid that a stored turn already owns - and
+      // `msg_nodes_` is keyed by (sid, uid), so the new bubble was handed the
+      // CACHED NODE of that other turn and rendered its text. That is the
+      // "切页面后气泡一定显示错误" report: deterministic, and it survived a
+      // reload because the wrong uid was already in the cache.
+      st_.history_total = total;
       // The page's animation replay token is for the FIRST content arrival only.
       // Setting it on every revisit replayed the entrance animation over a fully
       // rendered transcript, which reads as a twitch on the native renderers.
@@ -6034,6 +6042,22 @@ void UiApp::on_backend_event(const std::string& event, const Json& payload) {
     st_.toast_deadline_ms = now_ms() + kToastMs;
   } else if (event == "steering.queued") {
     if (!sid.empty()) refresh_steering(sid);
+  } else if (event == "steering.applied") {
+    // The loop DRAINED the queue and put the text into the model request.
+    // Without this branch the rows stayed on screen saying "下一次调用带上"
+    // forever - the user typed guidance, watched it sit in the queue, and
+    // concluded it never took effect. Re-read instead of clearing locally: the
+    // loop may have drained only part of it (a "send now" item is taken
+    // separately), and the host owns the list.
+    if (!sid.empty()) refresh_steering(sid);
+    // Show it in the transcript too: the applied guidance is part of the turn
+    // (persisted as `guidance`), so the answer must not appear to have been
+    // produced out of nowhere.
+    std::string applied = jsonutil::get<std::string>(payload, "text", "");
+    if (!applied.empty()) {
+      add_work_notice(tr("已带上引导：") + applied);
+    }
+  } else if (event == "plan.update") {
   } else if (event == "plan.update") {
     // `plan.update` carries the DOCUMENT (path/status/content), not a step tree
     // to draw. Refresh the header link so the plan can be opened from the work
@@ -15369,7 +15393,16 @@ void UiApp::load_picker_models(const std::string& provider_id) {
   call_async("model.allEnabled", Json::object(),
              [this, provider_id](const BackendResult& r) {
     if (!r.ok) {
-      update([&](AppState& s) { s.model_picker_status = "加载失败：" + r.message; });
+      // `model_picker_loaded` MUST be set even on failure. The render checks
+      // `!loaded` to decide whether to paint "加载中…", so a failed request left
+      // the picker showing a spinner forever with no retry - the "时间长了模型
+      // 列表不加载" report. The failure is reported by the status line below.
+      update([&](AppState& s) {
+        if (s.model_picker_provider != provider_id) return;
+        s.model_picker_loaded = true;
+        s.model_picker_models.clear();
+        s.model_picker_status = "加载失败：" + r.message;
+      });
       return;
     }
     std::vector<AppState::ModelRow> rows;

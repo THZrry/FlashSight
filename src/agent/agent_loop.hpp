@@ -223,6 +223,10 @@ class AgentLoop {
   FsResult continue_task(const std::string& guidance,
                          bool suppress_queue_once = false);
 
+  // Drain every pending guidance source (the host's queue and this loop's own)
+  // into one string. Both `apply_steering` and the end-of-turn check use it, so
+  // a guidance item can never be readable from only one of them.
+  std::string drain_pending_guidance();
   // 最后一轮的文本输出 / 消息数组（子代理摘要用）
   const std::string& last_text() const { return last_text_; }
   const Json& last_messages() const { return last_messages_; }
