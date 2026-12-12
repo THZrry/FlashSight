@@ -873,9 +873,9 @@ FS_TEST(uiapp_reopened_tab_appends) {
   EXPECT_EQ(ord[2]->tid, std::string("2"));  // appended, not back in the middle
 }
 
-// Visible terminal numbers are the ORDER in the user's list, not the backend
-// tid: short unrecorded commands consumed tids, so a list of 11 terminals could
-// display #107.
+// Visible terminal numbers are a CREATION RANK over the current list, not the raw
+// backend tid (short unrecorded commands consumed tids, so a list of 11 terminals
+// could display #107) and NOT the current row (sorting must not renumber them).
 FS_TEST(uiapp_terminal_numbers_are_list_ordinals) {
   NullDom dom;
   AppState st = AppState::make();
@@ -892,6 +892,14 @@ FS_TEST(uiapp_terminal_numbers_are_list_ordinals) {
   EXPECT_TRUE(d.find("#1 ") != std::string::npos);
   EXPECT_TRUE(d.find("#2 ") != std::string::npos);
   EXPECT_TRUE(d.find("#107") == std::string::npos);
+
+  // Reordering the VIEW must not renumber: #1 still labels "one".
+  app.update([](AppState& s) {
+    std::reverse(s.terminals.begin(), s.terminals.end());
+    s.term_order = {"108", "107"};
+  });
+  EXPECT_TRUE(app.term_display_no_for_test("107") == std::string("1"));
+  EXPECT_TRUE(app.term_display_no_for_test("108") == std::string("2"));
 }
 
 // The 文件 button uploads (a DOM-adapter binding opens the chooser) instead of
@@ -1149,9 +1157,9 @@ FS_TEST(uiapp_terminal_filter_modes) {
     }
     s.term_tab = "all";
   });
-  // The filter + sort toolbar is ALWAYS there while the drawer is open (it used
-  // to appear only past 10 terminals and only on the 所有 page).
-  EXPECT_TRUE(dump_has(dom, "td-tools"));
+  // The filter strip lives INSIDE the 所有 list, where it filters - not in a
+  // separate box above the whole drawer.
+  EXPECT_TRUE(dump_has(dom, "td-search"));
   EXPECT_TRUE(dump_has(dom, "筛选终端"));
 
   // name match: the labelled terminal survives, the others are filtered out
@@ -1213,8 +1221,10 @@ FS_TEST(uiapp_terminal_filter_modes) {
   EXPECT_FALSE(overview_has(dom, "#1 pwsh"));
 }
 
-// The filter is not hidden when there are only a few terminals: it lives in the
-// toolbar above the list, which is always visible while the drawer is open.
+// The filter strip lives in the 所有 list and is always there - it used to be
+// hidden below 10 terminals. The SORT control is a header control (its original
+// home) and must sit OUTSIDE the header's toggle hit area, or pressing it also
+// closes the drawer.
 FS_TEST(uiapp_terminal_toolbar_always_visible) {
   NullDom dom;
   AppState st = AppState::make();
@@ -1226,12 +1236,41 @@ FS_TEST(uiapp_terminal_toolbar_always_visible) {
     s.terminals.push_back(TermItem{"1", "pwsh", "", "running"});
     s.term_tab = "all";
   });
-  EXPECT_TRUE(dump_has(dom, "td-tools"));
-  // and the sort control sits INSIDE that toolbar, not in the drawer header
-  // (where its click also toggled the drawer and closed it).
+  EXPECT_TRUE(dump_has(dom, "td-search"));
   const VNodePtr& tree = app.tree_for_test();
   VNodePtr sort = find_by_key(tree, "term-sort");
   EXPECT_TRUE(sort != nullptr);
+  // The sort button must NOT be a descendant of the drawer toggle.
+  VNodePtr toggle = find_by_key(tree, "term-head-toggle");
+  if (toggle) {
+    EXPECT_TRUE(find_by_key(toggle, "term-sort") == nullptr);
+  }
+}
+
+// A terminal's # is its IDENTITY (creation order), not its row in the current
+// sort. Pressing 排序 renumbered everything: #1 became #7 while #1's content
+// stayed put, so the number stopped matching the terminal it labels.
+FS_TEST(uiapp_terminal_no_is_identity_not_position) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    s.terminal_open = true;
+    s.terminals.push_back(TermItem{"1", "pwsh", "build", "running"});
+    s.terminals.push_back(TermItem{"2", "pwsh", "serve", "running"});
+    s.terminals.push_back(TermItem{"3", "pwsh", "test", "running"});
+    s.term_tab = "all";
+  });
+  EXPECT_TRUE(overview_has(dom, "#1 build"));
+  EXPECT_TRUE(overview_has(dom, "#3 test"));
+  // Reverse the DISPLAY order: the numbers must not move with it.
+  app.update([](AppState& s) {
+    std::reverse(s.terminals.begin(), s.terminals.end());
+  });
+  EXPECT_TRUE(overview_has(dom, "#1 build"));
+  EXPECT_TRUE(overview_has(dom, "#3 test"));
 }
 
 // Every terminal-strip entry is keyed. Unkeyed items get matched positionally by

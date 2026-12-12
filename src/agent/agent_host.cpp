@@ -237,8 +237,14 @@ void AgentHost::reap_subagent_threads() {
 }
 
 void AgentHost::emit(const std::string& event, const Json& payload) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
-  // session.keypoint：收集要点，persist_turn 时写入当前 turn（单会话持久记忆）
+  // Take the host lock ONLY to touch host state. `deps_.event` must run
+  // UNLOCKED.
+  //
+  // This used to deliver the event while holding the host lock, and the turn
+  // thread emits on every stream delta. That turned each token into a lock
+  // acquisition that every OTHER session's interrupt / loopState / steering
+  // push had to queue behind - the "所有开着的会话一起卡" symptom. Events are
+  // append-only notifications; they do not need the host's mutable state.
   if (event == "session.keypoint" && payload.contains("points") &&
       payload["points"].is_array()) {
     // sid 需由调用方在 payload 带上；ToolContext.emit 闭包可注入
@@ -1099,12 +1105,20 @@ FsResult AgentHost::subagent_steer(const std::string& id, const std::string& tex
 
 // 权限门批准/拒绝（approve 档）
 FsResult AgentHost::approve(const std::string& sid, bool yes) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
-  auto it = loops_.find(sid);
-  if (it == loops_.end()) {
-    return FsResult::error(ErrCode::kNotFound, "no loop for session: " + sid);
+  // Approving runs the gated tool AND the rest of the round: approve() ends in
+  // run_loop() (see AgentLoop::approve). Doing that under the host lock froze
+  // every other session for the whole model round trip - the "中断后点继续，所有
+  // 开着的会话一起卡死" report. Same rule as send()/continue_task()/resume().
+  AgentLoop* loop = nullptr;
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    auto it = loops_.find(sid);
+    if (it == loops_.end() || !it->second) {
+      return FsResult::error(ErrCode::kNotFound, "no loop for session: " + sid);
+    }
+    loop = it->second.get();
   }
-  return it->second->approve(yes);
+  return loop->approve(yes);
 }
 
 FsResult AgentHost::suspend(const std::string& sid) {
@@ -1166,13 +1180,22 @@ FsResult AgentHost::cancel_wake(const std::string& sid) {
 FsResult AgentHost::tool_invoke(const std::string& sid, const std::string& name,
                                 const Json& args, bool auto_mode,
                                 const std::string& permission) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
   // 自动模式：ask 已从工具列表移除
   if (auto_mode && name == "ask") {
     return FsResult::error(ErrCode::kBusy, "ask not available in auto mode");
   }
-  ToolContext ctx = make_ctx(sid, auto_mode);
-  ctx.permission = permission;
+  // Build the context under the lock, RUN the tool outside it.
+  //
+  // A `terminal_exec` can run for minutes. This used to hold the host lock for
+  // the whole call, so one session running a command blocked every other
+  // session's steering.list / provider.listProviders / loopState - which is
+  // exactly what "引导发不出去 / 模型列表不加载 / 前后端像断连" looked like.
+  ToolContext ctx;
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    ctx = make_ctx(sid, auto_mode);
+    ctx.permission = permission;
+  }
   FsResult r = tools_.invoke(ctx, name, args);
   // 落库 tool 调用记录（由调用方拼 turn；此处发 tool.update 事件）
   emit("tool.update", Json{{"sid", sid}, {"name", name}, {"ok", r.ok()}});
@@ -1181,9 +1204,19 @@ FsResult AgentHost::tool_invoke(const std::string& sid, const std::string& name,
 
 FsResult AgentHost::ask_answer(const std::string& sid, int ask_id,
                                const std::string& selection) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
-  AgentLoop& loop = loop_for(sid, false);
-  return loop.answer_ask(ask_id, selection);
+  // Answering the LAST question resumes the turn: answer_ask ends in run_loop,
+  // i.e. a whole model round trip. Holding the host lock across it blocked every
+  // other session's requests for that whole time.
+  AgentLoop* loop = nullptr;
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    auto it = loops_.find(sid);
+    if (it == loops_.end() || !it->second) {
+      return FsResult::error(ErrCode::kNotFound, "no loop for session: " + sid);
+    }
+    loop = it->second.get();
+  }
+  return loop->answer_ask(ask_id, selection);
 }
 
 FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& kind,
@@ -1706,13 +1739,18 @@ FsResult AgentHost::steering_list(const std::string& sid) {
 }
 
 FsResult AgentHost::persist_turn(const std::string& sid, const Json& turn) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
   if (!deps_.append_turn) {
     return FsResult::error(ErrCode::kInternal, "persist not wired");
   }
-  // 附上待落库的要点（summarize_session 经 session.keypoint 事件收集）
+  // Merge the pending key points under the lock, then WRITE outside it.
+  //
+  // append_turn is a disk write (and on a long session a shard rewrite). It used
+  // to run with the host lock held, so every other session's panel load, loopState
+  // probe and steering push queued behind it. The lock protects the in-memory
+  // maps, not the file.
   Json t = turn;
   {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
     std::lock_guard<std::mutex> lock(keypoint_mu_);
     auto it = pending_keypoints_.find(sid);
     if (it != pending_keypoints_.end() && !it->second.empty()) {

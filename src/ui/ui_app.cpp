@@ -1069,14 +1069,60 @@ void UiApp::pump() {
   }
 }
 
+// The number in front of a terminal (#3) is its CREATION RANK, not its row in the
+// current sort and not the raw tid.
+//
+// Two separate bugs met here:
+//   * the number used to be the index into the CURRENT display order, so pressing
+//     排序 renumbered every terminal - #1 became #7 while #1's content stayed put.
+//     The user is right that the number is bound to the terminal's content and
+//     must not move ("终端内容是跟随序号的，序号怎么能随便脱钩").
+//   * the raw tid is stable but not READABLE: short unrecorded commands consume
+//     ids, so a list of 11 terminals could show #107.
+//
+// Creation rank satisfies both: it counts how many listed terminals were created
+// before this one, so it is 1..N over the current list, and REORDERING THE VIEW
+// DOES NOT CHANGE IT.
 std::string UiApp::term_display_no(const std::string& tid) const {
-  for (size_t i = 0; i < st_.term_order.size(); ++i) {
-    if (st_.term_order[i] == tid) return itos(static_cast<int>(i) + 1);
-  }
+  if (tid.empty()) return "?";
+  const TermItem* me = nullptr;
   for (size_t i = 0; i < st_.terminals.size(); ++i) {
-    if (st_.terminals[i].tid == tid) return itos(static_cast<int>(i) + 1);
+    if (st_.terminals[i].tid == tid) { me = &st_.terminals[i]; break; }
   }
-  return "?";
+  if (!me) return "?";
+  // "Created before" needs ONE comparable key. A numeric tid is the registry's
+  // creation counter; a restored/imported record without one falls back to its
+  // start time. Mixing both would need a sort that can disagree with itself, so
+  // prefer the timestamp when the terminal has one, else the numeric tid.
+  auto rank_key = [](const TermItem& t, bool* by_time) {
+    bool numeric = !t.tid.empty();
+    for (size_t i = 0; i < t.tid.size(); ++i) {
+      if (t.tid[i] < '0' || t.tid[i] > '9') { numeric = false; break; }
+    }
+    if (t.started_at > 0 || !numeric) {
+      *by_time = true;
+      return t.started_at;
+    }
+    *by_time = false;
+    return static_cast<int64_t>(std::strtoll(t.tid.c_str(), nullptr, 10));
+  };
+  bool me_by_time = false;
+  int64_t mine = rank_key(*me, &me_by_time);
+  int rank = 1;
+  for (size_t i = 0; i < st_.terminals.size(); ++i) {
+    const TermItem& o = st_.terminals[i];
+    if (o.tid == tid) continue;
+    bool o_by_time = false;
+    int64_t theirs = rank_key(o, &o_by_time);
+    // Compare on the same scale only; a terminal counted by time cannot
+    // outrank one counted by tid, so ties fall back to the tid string.
+    if (o_by_time != me_by_time) {
+      if (o.tid < tid) ++rank;
+      continue;
+    }
+    if (theirs < mine) ++rank;
+  }
+  return itos(rank);
 }
 
 // Terminal refresh, driven by its own (faster) timer: a terminal must keep up
@@ -10955,6 +11001,7 @@ VNodePtr UiApp::build_terminal_drawer() {
       if (st_.term_tab != "all") load_terminal_grid(st_.term_tab);
     }
   });
+  head_toggle.key("term-head-toggle");
   head_toggle.add(
       el("span", "td-caret").text(st_.terminal_open ? "\u25be" : "\u25b8"));
   head_toggle.add(el("span", "td-title").text(tr("终端")));
@@ -10967,16 +11014,30 @@ VNodePtr UiApp::build_terminal_drawer() {
                                 itos(static_cast<int>(st_.terminals.size()))));
   }
   head.add(head_toggle);
+  // Sort lives in the HEADER (where it always was), but OUTSIDE the toggle's
+  // click target: inside it, pressing 排序 also toggled the drawer, so the
+  // reorder happened and the panel closed on top of it.
+  head.add(el("span", "grow"));
+  {
+    H ord = comp::icon_button(
+        "\u21c5",
+        st_.term_newest_first ? tr("最新在前；点击改为最早在前")
+                              : tr("最早在前；点击改为最新在前"),
+        [this](const std::string&) {
+      update([&](AppState& s) { s.term_newest_first = !s.term_newest_first; });
+      // Re-fetch in the new direction AND drop the local ordering: term_order no
+      // longer decides the order (a terminal's # never changes), so the list has
+      // to come back from the backend in the requested direction.
+      std::string sid = active_sid();
+      if (!sid.empty()) load_terminals(sid);
+    });
+    ord.key("term-sort");
+    ord.cls(st_.term_newest_first ? "on" : "");
+    head.add(ord);
+  }
   drawer.add(head);
 
   if (!st_.terminal_open) return drawer.get();
-
-  // ---- one toolbar for everything that filters or orders the list ----
-  // Sorting used to live in the header (a different row from the filter box,
-  // and on the header's own click target) and the filter only appeared on the
-  // 所有 terminal page once there were 10+ terminals. Both belong here, in one
-  // strip above the list, always visible while the drawer is open.
-  drawer.add(build_terminal_toolbar());
 
   H body = el("div", "td-body");
 
@@ -10987,6 +11048,9 @@ VNodePtr UiApp::build_terminal_drawer() {
     // per terminal would make the list unusable once there are several) and,
     // when clicked, jumping to that terminal. Nothing here is a dead end.
     H list = el("div", "td-all");
+    // The filter strip goes INSIDE the list it filters (its original home), not
+    // in a separate box above the whole drawer.
+    list.add(build_terminal_toolbar());
     std::vector<const TermItem*> shown = filtered_terminals();
     if (!st_.term_filter.empty() && shown.empty()) {
       list.add(comp::empty_state(tr("无匹配终端"), "", nullptr));
@@ -16299,62 +16363,33 @@ std::vector<const TermItem*> UiApp::filtered_terminals() const {
   return out;
 }
 
-// The terminal toolbar: order + filter, in ONE strip above the list.
+// The terminal filter strip: matching modes + the search box.
 //
-// Both controls answer the same question ("where is that terminal?"), so they
-// live together and are always visible while the drawer is open. The filter used
-// to be rendered inside the 所有 page and only once there were 10+ terminals,
-// and the sort button sat in the header - on a different row, inside the
-// header's own click target, so pressing it also closed the drawer.
+// This is the ORIGINAL layout (a `td-search` row inside the 所有 page). Batch 44
+// moved it into a new `td-tools` box with the sort button, which is what the user
+// rejected: "莫名其妙给终端按钮多搞个盒子". The search belongs with the list it
+// filters; ordering is a header control and lives in `td-head`.
 //
 // Matching is live (every keystroke re-filters); the two toggles widen it. They
 // are icon-only because the strip is narrow, and their titles explain them.
 H UiApp::build_terminal_toolbar() {
-  H bar = el("div", "td-tools");
-  bar.key("term-tools");
+  H box = el("div", "td-search");
+  box.key("term-search");
   H inp = comp::text_input(st_.term_filter, tr("筛选终端…"),
                            [this](const std::string& v) {
     update([&](AppState& s) { s.term_filter = v; });
   });
   inp.key("term-filter-input");
-  bar.add(inp);
-  bar.add(comp::icon_button("\u2318", tr("输入匹配：也匹配该终端执行过的命令"),
+  box.add(inp);
+  box.add(comp::icon_button("\u2318", tr("输入匹配：也匹配该终端执行过的命令"),
                             [this](const std::string&) {
     update([&](AppState& s) { s.term_filter_input = !s.term_filter_input; });
   }).cls(st_.term_filter_input ? "on" : ""));
-  bar.add(comp::icon_button("\u2261", tr("全文匹配：也匹配终端屏幕上的全部内容（含输出）"),
+  box.add(comp::icon_button("\u2261", tr("全文匹配：也匹配终端屏幕上的全部内容（含输出）"),
                             [this](const std::string&) {
     update([&](AppState& s) { s.term_filter_text = !s.term_filter_text; });
   }).cls(st_.term_filter_text ? "on" : ""));
-  bar.add(el("span", "grow"));
-  if (!st_.term_filter.empty()) {
-    int shown = static_cast<int>(filtered_terminals().size());
-    bar.add(el("span", "td-tools-count dim").text(
-        itos(shown) + "/" + itos(static_cast<int>(st_.terminals.size()))));
-  }
-  // List order: newest-first is the default, but a long session may want to walk
-  // forward from the first command. The page is loaded in the chosen direction
-  // by terminal.list; the cursor follows the last row shown.
-  H ord = comp::icon_button(
-      "\u21c5",
-      st_.term_newest_first ? tr("最新在前；点击改为最早在前")
-                            : tr("最早在前；点击改为最新在前"),
-      [this](const std::string&) {
-    update([&](AppState& s) {
-      s.term_newest_first = !s.term_newest_first;
-      s.term_has_more = false;
-      s.term_loading_more = false;
-      // The overview follows term_order (the user's tab order). Rebuild it in
-      // the newly requested backend direction instead of keeping the old order.
-      s.term_order.clear();
-    });
-    std::string sid = active_sid();
-    if (!sid.empty()) load_terminals(sid);
-  });
-  ord.key("term-sort");
-  ord.cls(st_.term_newest_first ? "on" : "");
-  bar.add(ord);
-  return bar;
+  return box;
 }
 
 // Close a terminal's TAB without ending it. The process keeps running (the model

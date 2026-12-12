@@ -1449,7 +1449,10 @@ class UiApp {
   // test hook: the current VNode tree. Keys are framework-level identities and
   // deliberately do not reach the DOM, so list-keying can only be asserted here.
   const VNodePtr& tree_for_test() const { return tree_; }
-  // test hook: rebuild one stored turn exactly as the loader does.
+  // test hook: the # shown in front of a terminal (creation rank, not row).
+  std::string term_display_no_for_test(const std::string& tid) const {
+    return term_display_no(tid);
+  }
   comp::ChatMsg turn_to_message_for_test(const Json& t, int64_t abs_index) {
     return turn_to_message(t, abs_index);
   }

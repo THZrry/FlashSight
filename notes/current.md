@@ -3751,3 +3751,18 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **自动续跑提示彻底移除**：`agent_loop` 里“本轮执行过工具 → 即使没建 todo/plan 也继续”的分支删掉，改由 `loop_auto_stops_after_tool_work_without_todo` 钉住（原测试名是 `..._continues_...`）。
   - **内存**：`prune_inactive_views` 对非运行会话调 `release_heavy()`（messages / pending_messages / subagents / session_ops / todos / term_outputs / term_grids 全部 swap 掉），切回来时按需重新拉。
   - **验证**：533 用例 4714 检查全过；新增 `native_backend_control_methods_have_their_own_lane`、`native_backend_control_call_runs_while_pool_is_saturated`（8 个 worker 全被 turn 占死时，control 调用仍在毫秒级返回）、`write_atomic_survives_concurrent_writers`（两个写者各 200 轮 + 一个读者，0 失败 0 撕裂、无 tmp 残留）、`uiapp_terminal_toolbar_always_visible`、`uiapp_terminal_filter_modes`、`loop_auto_stops_after_tool_work_without_todo`。
+
+<174>(FIX): 全局锁范围是“所有会话一起卡”的唯一根因 + 引导链路 + 终端序号与布局。
+  - **根因：`AgentHost` 与 `FsApi` 共用同一把 `recursive_mutex`，而四个方法把整把锁握着跑整轮模型请求**。用户的原话是“同时开两个实例更严重”“所有开着的会话都卡死”“引导发不出去”“模型列表不加载”——这些不是四个 bug，是同一个：
+    - `AgentHost::tool_invoke`：`terminal_exec` 能跑几分钟，整段时间其他会话的 `steering.list` / `provider.listProviders` / `loopState` 全部排队。改成锁内只建 `ToolContext`，`tools_.invoke` 在锁外跑。
+    - `AgentHost::approve`：`AgentLoop::approve` 末尾是 `run_loop(...)`，即一整个模型往返。改成锁内取 loop 指针，`approve` 在锁外跑（与 `send`/`continue_task`/`resume` 同一规则）。
+    - `AgentHost::ask_answer`：同样以 `run_loop` 收尾（最后一问答完就恢复本轮）。同上改法。
+    - `AgentHost::persist_turn`：`deps_.append_turn` 是磁盘写（长会话还要重写 shard）。改成锁内合并 keyPoints，锁外落盘。
+    - `AgentHost::emit`：**每个 stream delta 都会走这里**，而它在持锁状态下调 `deps_.event`。于是每个 token 都是一次锁获取，其他会话的“停止/继续/引导”全排在这些 token 后面。现在只在 `session.keypoint` 分支持锁，事件分发在锁外。
+  - **引导不生效**（三处叠加）：`AgentHost::send` 用 `ls != kIdle && ls != kTurnDone && !parked()` 判“本轮在跑”，但停在 ask/权限门时 `state_ == kWaiting`、`run_loop` 已返回、没有线程会 drain → 文字被塞进 `steering_[sid]` 并返回成功，永远没人取。`kWaiting` 不再算 busy。另加：turn 收尾时主动 drain 一次残留引导（否则“最后一轮流式期间写的引导”要等到下一次无关发送才被带走）；UI 补上 `steering.applied` 分支（原来根本没有，队列行一直挂着“下一次调用带上”）。
+  - **中断后点继续卡死**：`AgentLoop::send` 先判 `state_` 再判 `parked_`，而停在门上的 loop 是 `kWaiting` → 文字进 `steering_queue_` 返回 success，但 parked 的 loop 没有线程 drain，UI 乐观置上的 `turn_running` 永远等不到结果。`parked_ && saved_valid_` 的判断提到最前。
+  - **切页气泡显示错误**：`history_total` 只在 `if (!same)` 里更新。乐观消息 uid = `history_total + messages.size()`，`msg_nodes_` 以 `(sid, uid)` 为键缓存 VNode，所以磁盘 turn 数变了但可见内容没变时，下一条消息拿到一个已被某个存储 turn 占用的 uid → 直接命中别人的缓存节点。改成无条件跟随磁盘。
+  - **模型列表不加载**：`load_picker_models` 失败分支只写 status，没把 `model_picker_loaded` 置 true，渲染端用 `!loaded` 决定画“加载中…”，于是一次失败之后选择器永远转圈且无重试路径。
+  - **终端序号与内容脱钩**：`term_display_no` 用的是**当前显示顺序的下标**，所以一按排序所有 # 整体位移，而终端内容没动。改为**创建顺序排名**：既不会出现 #107（短命令消耗 tid），排序也不会改变编号。`uiapp_terminal_numbers_are_list_ordinals` 补上“反转后 #1 仍标 one”的断言。
+  - **终端布局回退**：第 44 批把筛选框和排序塞进新的 `td-tools` 盒子（用户：“莫名其妙给终端按钮多搞个盒子”）。恢复原布局：筛选条 `td-search` 回到 `所有终端` 列表内部（它过滤的就是这个列表），排序回 `td-head`，但放在 `td-head-toggle` 的点击区**之外**（在里面时点排序会连带关抽屉）。`.td-search .text-input` 用 `flex: 1 1 auto`（固定 320px basis 在窄窗口被压到 min-width，“输入框缩成一坨”）。`.td-head-toggle` 补 `flex: 1 1 auto` + `align-self: stretch`，整行可点。
+  - **验证**：535 用例 4723 检查全过。新增 `uiapp_terminal_no_is_identity_not_position`。

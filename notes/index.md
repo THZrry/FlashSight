@@ -2057,3 +2057,4 @@ The process of project: P0 环境搭建
 - <171> 终端屏幕改单 HTML（削节点）；只留可见网格/输出尾巴；终端列表倒序；[res] 增加 vnode 统计。
 - <172> 多会话按会话隔离：epoch/auto_round/后台中断关闭消息/引导判定/后台不画前台；引导队列宽度对齐。
 - <173> 控制请求独立车道（停止/继续/loopState 不再排 turn 后）；loopState 重试；双实例原子写带 pid；切页不闪空；终端工具条合并 + 500 上限；会话级模型不继承；自动续跑提示移除。
+- <174> 全局锁范围收窄（tool_invoke/approve/ask_answer/persist_turn/emit 不再握锁跑整轮，这是“所有会话一起卡”的根因）；引导链路（kWaiting 不算 busy + turn 收尾 drain + UI 处理 steering.applied）；继续卡死（parked 判定前置）；切页气泡串号（history_total 跟随磁盘）；模型列表失败不再永久转圈；终端序号改创建排名 + 布局回退。

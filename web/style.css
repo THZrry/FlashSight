@@ -2818,36 +2818,32 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .td-title { font-weight: 600; }
 .td-head .fa { font-size: 11px; }
 
-/* order + filter, one strip directly under the title row (always visible while
-   the drawer is open - these two answer the same question and belong together) */
-.td-tools {
+/* The filter strip (inside the 所有 page, above the list it filters). This is the
+   original layout; the `td-tools` box that batch 44 introduced was rejected -
+   ordering is a header control, the search belongs with the list. */
+.td-search {
   flex: none;
   display: flex; align-items: center; gap: 4px;
-  padding: 5px 8px;
+  padding: 6px 8px;
   border-bottom: 1px solid #2f2f36;
   background: #1c1c22;
 }
-.td-tools .text-input {
-  /* GROW, do not shrink: `flex: 0 1 320px` let a narrow window squeeze the box
-     down to its 90px min-width and it read as "the input collapsed". The
-     toolbar has one text field, so it takes the free space. */
+.td-search .text-input {
+  /* GROW. A fixed 320px basis made a narrow window squeeze the box to its
+     min-width, which read as "the input collapsed into a sliver". */
   flex: 1 1 auto; min-width: 120px;
   background: #101013; color: #d8d8d8;
   border-color: #333; font-family: var(--mono); font-size: 12px;
 }
-  background: #101013; color: #d8d8d8;
-  border-color: #333; font-family: var(--mono); font-size: 12px;
-}
-.td-tools .text-input:focus { border-color: var(--accent); }
-.td-tools .icon-btn {
+.td-search .text-input:focus { border-color: var(--accent); }
+.td-search .icon-btn {
   flex: none; width: 24px; height: 24px;
   color: #8a8a92; font-size: 12px;
 }
-.td-tools .icon-btn:hover { color: #fff; background: #33333a; }
-.td-tools .icon-btn.on {
+.td-search .icon-btn:hover { color: #fff; background: #33333a; }
+.td-search .icon-btn.on {
   color: #fff; background: #2f4f6f; border-color: #3d6a94;
 }
-.td-tools-count { font-size: 11px; }
 
 /* body: output on the left, vertical tab strip on the right */
 .td-body { flex: 1; display: flex; min-height: 0; }
