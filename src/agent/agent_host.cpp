@@ -1046,9 +1046,16 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
     // here on a turn is in flight, and a concurrent send must see that and queue
     // as guidance instead of starting a second turn on the same loop.
     //
-    // run_loop clears the flag on every exit path (TurnActiveGuard), including
-    // exceptions, so a failed turn cannot leave the loop looking busy forever.
-    loop->begin_turn();
+    // The claim can FAIL: the check above ran under the same lock, but a turn
+    // that was claimed by another thread in between (a resume, a continue) wins.
+    // In that case this send must become guidance, not a second turn - which is
+    // exactly the "空转" symptom if it did not.
+    if (!loop->begin_turn()) {
+      FsResult q = steering_push(sid, "round-end", text);
+      q.data["queued"] = true;
+      q.data["mode"] = "guidance";
+      return q;
+    }
   }
   if (was_parked) {
     // Resuming a parked task carries the queued guidance: the user wrote it
@@ -1091,7 +1098,10 @@ FsResult AgentHost::continue_task(const std::string& sid, const std::string& gui
     // Claim the loop BEFORE releasing the lock, exactly like send(). Without
     // this a continue issued while the previous turn was still winding down
     // started a second turn on the same loop.
-    loop->begin_turn();
+    if (!loop->begin_turn()) {
+      return FsResult::error(ErrCode::kBusy,
+                             "a turn is already running; stop it first");
+    }
   }
   return loop->continue_task(guidance, suppress_queue_once);
 }
@@ -1183,7 +1193,10 @@ FsResult AgentHost::resume(const std::string& sid) {
       return FsResult::success();
     }
     // A parked resume is a whole turn: claim the loop under the lock first.
-    loop->begin_turn();
+    if (!loop->begin_turn()) {
+      return FsResult::error(ErrCode::kBusy,
+                             "a turn is already running; stop it first");
+    }
   }
   return loop->resume_task();
 }

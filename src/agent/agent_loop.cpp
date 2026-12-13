@@ -1246,13 +1246,6 @@ FsResult AgentLoop::run_turn_impl(const std::string& user_text) {
 // the way to the backend call, and NOTHING was persisted - the user's question
 // stayed on disk with no answer, no tool log, no error. "我前面讲的所有内容都
 // 必须保存" means the failure path has to write too.
-// Clears turn_active_ on EVERY exit path (normal, early return, exception).
-// A leaked flag would make the loop permanently look busy, so the next send
-// would be queued as guidance that nothing ever drains - the "空转" symptom.
-//
-// The early returns in continue_task/resume_task that never reach run_loop are
-// covered by their own guards (see those functions).
-
 FsResult AgentLoop::run_loop(Json messages, const std::string& model, const Json& tools) {
   // Auto-continue used to recurse (`return run_loop(new_messages, ...)`), so an
   // unbounded auto mode eventually overflowed the stack. Iterate instead: each
