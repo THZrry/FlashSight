@@ -3781,3 +3781,11 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **序号与模型看到的对不上**：这是第三次改这个数字。第一版是**当前显示顺序的下标**（排序就重编号）；第二版是**创建排名 1..N**（排序稳定了，但**仍然不是模型读到的那个 id** —— 工具结果写“（终端 #5）”，抽屉里显示 #2）。用户的原话是“序号依旧不是模型看到的那个序号”，所以唯一正确答案就是 **tid 本身**：它永不变、就是 `terminal_exec`/`terminal_poll`/`terminal_kill` 的入参、也是工具结果里回显的那个数。`term_display_no` 现在直接返回 tid。
   - **验证**：536 用例 4724 检查全过。`uiapp_terminal_numbers_are_list_ordinals` 改名为 `uiapp_terminal_no_is_the_tid_the_model_sees`，并反转断言（现在 `#107` 必须出现、`#1` 必须不出现）；`uiapp_terminal_no_is_identity_not_position` 仍守着“排序不重编号”。
   - **未验证**：多实例。`write_atomic` 已带 pid + 序号，但 `providers.json` / `config.json` 仍是各进程独立读入内存、各自覆盖写，两个实例同时改设置会互相覆盖。这是独立的一条线。
+<179>(FIX): 空转 + steering not found 的共同根因（两个都是状态机的竞态）。
+  - **空转（发送了显示在跑但实际不动）**：`AgentHost::send` 用 `loop->state()` 判断“本轮在不在跑”，但 `state_` 只在 `run_turn_impl` 里才置 `kPlanning`，而 `run_turn_impl` 是在**释放 host 锁之后**才执行的。于是这个窗口里到达的第二次发送看到 `kIdle/kTurnDone`，就在**同一个 AgentLoop 上开了第二个 turn**：两个线程同时写 `state_`/`live_`/transcript。UI 显示转圈，两个 turn 都不推进。修法：新增 `AgentLoop::turn_active_`（atomic），由 `AgentHost` 在**持锁期间**用 `begin_turn()`（CAS）认领，`run_turn`/`continue_task`/`resume_task` 各自用 `TurnActiveGuard` 在**所有退出路径**（含异常、早退）释放。`AgentHost::send` 的 busy 判据改成 `turn_active() && !parked()`。
+  - **steering not found**：UI 在“本轮在跑”时先插一行占位引导（`id = -1`），等 `session.send` 回包再把真实 id 填进去。回包没带 id 时 `-1` 就永久留着，点“立即/编辑/删除”就拿 `-1` 去调 `steering.take/edit/erase` —— 队列里从来没有这个 id，于是报 not found。修法：三个按钮在 `id <= 0` 时不再发请求，改为 `refresh_steering()` 重读；回包无 id 时删掉占位行并重读，让权威行带着真 id 回来。
+  - **`AgentLoop::send` 的 kWaiting 分支**：停在 ask/权限门的 loop 是 `state_ == kWaiting` 但 `parked_` 可能还没置位，原逻辑会把文字塞进 loop 自己的私有队列（`steering.list` 只读 host 队列，UI 永远看不到），而 run_loop 已返回、没人 drain。现在 `kWaiting && saved_valid_` 直接 `continue_task`。
+  - **切会话历史消失加剧**：`prune_inactive_views` 只跳过 `turn_running`/`auto_round` 的 view，但 `pending_messages`（磁盘还没有的乐观消息 + 正在流式的回答）在别处不存在，`release_heavy()` 一清就永久丢失。现在 `pending_messages` 非空也跳过。
+  - **多会话并发发送失败**：`AgentHost::continue_task` / `resume` 也没在锁内认领 loop，和 send 同样的窗口。已补 `begin_turn()`。
+  - **验证**：538 用例 4737 检查全过。新增 `loop_turn_active_is_claimed_before_dispatch`（CAS 只能成功一次）和 `loop_turn_active_cleared_after_failed_turn`（失败路径必须释放，否则永久 busy）。
+  - **未验证**：没有 GUI 手动验证。并发时序是单元测试造不出来的，需要实机开两个会话交叉发送确认。

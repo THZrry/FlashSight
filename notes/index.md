@@ -2060,3 +2060,4 @@ The process of project: P0 环境搭建
 - <174> 全局锁范围收窄（tool_invoke/approve/ask_answer/persist_turn/emit 不再握锁跑整轮，这是“所有会话一起卡”的根因）；引导链路（kWaiting 不算 busy + turn 收尾 drain + UI 处理 steering.applied）；继续卡死（parked 判定前置）；切页气泡串号（history_total 跟随磁盘）；模型列表失败不再永久转圈；终端序号改创建排名 + 布局回退。
 - <176> 进程残留（[res] 采样线程 `for(;;)` detached → 关窗后进程不退、锁住构建产物）；模型列表在“无供应商”时永久转圈（空参数提前 return 没置 loaded）；改上下文窗口后同模型会话不更新；终端排序并入筛选条 + 标题整行可点 + 计数不再居中。
 - <177> 终端标题栏 hover 回退（悬停变色读起来像按钮）；终端列表改为进会话就加载（不再点开才加载）；筛选条 sticky 不再随卡片滚走；终端序号改为 **tid 本身**（模型工具结果里回显的那个数，前两版分别是行下标和创建排名，都对不上）。
+- <178> 空转 + steering not found 的共同根因：`AgentHost::send` 用 `state()` 判 busy，而 `state_` 在释放锁后才置 kPlanning → 窗口内第二次发送在同一 loop 上开了第二个 turn。新增 `turn_active_`（持锁 CAS 认领 + 所有退出路径释放）。引导占位行 `id = -1` 被直接发给后端 → not found，改为重读。`prune_inactive_views` 不再清掉 `pending_messages`（切会话历史消失）。

@@ -1349,4 +1349,55 @@ FS_TEST(loop_compact_now_uses_hint_and_saves) {
   std::string user = jsonutil::get<std::string>(summary_req[1], "content", "");
   EXPECT_TRUE(user.find("keep the public API") != std::string::npos);
   EXPECT_TRUE(rec.saw("context.compressed"));
+  EXPECT_TRUE(rec.saw("context.compressed"));
+}
+
+// A SECOND send while a turn is in flight must be GUIDANCE, not a second turn
+// on the same loop.
+//
+// THE BUG THIS PINS
+// AgentHost::send decided "busy" from loop->state(), but state_ is only set to
+// kPlanning INSIDE run_turn_impl - which runs after the host lock is released.
+// A send arriving in that window saw kIdle/kTurnDone and started a SECOND turn
+// on the same AgentLoop: two threads owning state_, live_ and the transcript.
+// The UI showed a spinner while neither turn made progress ("一轮后空转：发送了
+// 显示在跑但实际上不动"). `turn_active_` is claimed under the host lock, so the
+// window no longer exists.
+FS_TEST(loop_turn_active_is_claimed_before_dispatch) {
+  AgentLoop::Options opts;
+  opts.sid = "s_turn_active";
+  AgentLoop loop(opts);
+  EXPECT_TRUE(!loop.turn_active());
+  // Claiming twice must fail: that is exactly what makes a concurrent send
+  // queue as guidance instead of starting a second turn.
+  EXPECT_TRUE(loop.begin_turn());
+  EXPECT_TRUE(loop.turn_active());
+  EXPECT_TRUE(!loop.begin_turn());
+  loop.end_turn();
+  EXPECT_TRUE(!loop.turn_active());
+  // ...and the loop can be claimed again for the next turn.
+  EXPECT_TRUE(loop.begin_turn());
+  loop.end_turn();
+}
+
+// The flag must be released even when the turn fails, or the loop would look
+// busy forever and swallow every later message into a queue nothing drains.
+FS_TEST(loop_turn_active_cleared_after_failed_turn) {
+  AgentLoop::Options opts;
+  opts.sid = "s_turn_fail";
+  AgentLoop loop(opts);
+  loop.load_history = [](Json* out) -> FsResult {
+    *out = Json::object();
+    return FsResult::success();
+  };
+  loop.call_model = [](const ModelCallRequest&, ModelCallResult* out,
+                       const std::function<void(const std::string&)>&) -> FsResult {
+    out->error = "provider exploded";
+    return FsResult::error(ErrCode::kIo, "provider exploded");
+  };
+  ASSERT_TRUE(loop.begin_turn());
+  FsResult r = loop.send("hello");
+  EXPECT_TRUE(!r.ok());
+  // run_turn's guard released it on the failure path.
+  EXPECT_TRUE(!loop.turn_active());
 }

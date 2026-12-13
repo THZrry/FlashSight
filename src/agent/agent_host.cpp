@@ -958,13 +958,20 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
     std::lock_guard<std::recursive_mutex> host_lock(lock());
     std::map<std::string, std::unique_ptr<AgentLoop> >::iterator it = loops_.find(sid);
     if (it != loops_.end() && it->second) {
-      LoopState ls = it->second->state();
-      // kWaiting means the turn PARKED on an ask/permission gate: run_loop has
-      // already returned, so there is no thread left to drain a queued item.
-      // Treating it as busy swallowed the user's message into a queue nobody
-      // reads - the "引导完全不生效" report. A send here must resume the turn.
-      bool busy = ls != LoopState::kIdle && ls != LoopState::kTurnDone &&
-                  ls != LoopState::kWaiting && !it->second->parked();
+      // `turn_active()` is the authority, NOT `state()`.
+      //
+      // state() is only set to kPlanning inside run_turn_impl, which runs AFTER
+      // this lock is released. A send arriving in that window saw kIdle and
+      // started a SECOND turn on the same loop: two threads owning state_, live_
+      // and the transcript. The UI showed a spinner while neither made progress -
+      // the "一轮后空转：发送了显示在跑但实际上不动" report. turn_active_ is
+      // claimed under this very lock before the turn is dispatched, so the
+      // window is gone.
+      //
+      // A parked loop (ask / permission gate, or a suspend) is NOT busy: run_loop
+      // has returned, so nothing would ever drain a queued item. Those sends
+      // resume the turn instead (see AgentLoop::send / continue_task).
+      bool busy = it->second->turn_active() && !it->second->parked();
       if (busy) {
         FsResult q = steering_push(sid, "round-end", text);
         q.data["queued"] = true;
@@ -1035,6 +1042,13 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
       loop->set_last_prompt_tokens(deps_.last_prompt_tokens(sid));
     }
     loop->set_tools(ctx.tools);
+    // CLAIM THE LOOP before releasing the lock. Everything above is setup; from
+    // here on a turn is in flight, and a concurrent send must see that and queue
+    // as guidance instead of starting a second turn on the same loop.
+    //
+    // run_loop clears the flag on every exit path (TurnActiveGuard), including
+    // exceptions, so a failed turn cannot leave the loop looking busy forever.
+    loop->begin_turn();
   }
   if (was_parked) {
     // Resuming a parked task carries the queued guidance: the user wrote it
@@ -1074,6 +1088,10 @@ FsResult AgentHost::continue_task(const std::string& sid, const std::string& gui
       return FsResult::error(ErrCode::kNotFound, "no loop for session: " + sid);
     }
     loop = it->second.get();
+    // Claim the loop BEFORE releasing the lock, exactly like send(). Without
+    // this a continue issued while the previous turn was still winding down
+    // started a second turn on the same loop.
+    loop->begin_turn();
   }
   return loop->continue_task(guidance, suppress_queue_once);
 }
@@ -1164,6 +1182,8 @@ FsResult AgentHost::resume(const std::string& sid) {
       loop->resume();
       return FsResult::success();
     }
+    // A parked resume is a whole turn: claim the loop under the lock first.
+    loop->begin_turn();
   }
   return loop->resume_task();
 }

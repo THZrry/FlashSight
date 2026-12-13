@@ -10,7 +10,22 @@
 #include "provider/prompt_adapter.hpp"
 
 namespace fs {
+namespace {
 
+// Clears turn_active_ on EVERY exit path (normal, early return, exception).
+//
+// turn_active_ is claimed by AgentHost under the host lock BEFORE a turn is
+// dispatched, so a concurrent send sees it and queues as guidance instead of
+// starting a second turn on the same loop. A leaked flag would make the loop
+// look busy forever and swallow every later message into a queue nothing
+// drains - the "空转" symptom.
+struct TurnActiveGuard {
+  std::atomic<bool>* flag;
+  explicit TurnActiveGuard(std::atomic<bool>* f) : flag(f) {}
+  ~TurnActiveGuard() { flag->store(false); }
+};
+
+}  // namespace
 const char* loop_state_str(LoopState s) {
   switch (s) {
     case LoopState::kIdle: return "idle";
@@ -96,6 +111,9 @@ void AgentLoop::resume() {
 // as-is - no extra user message, because the user asked to continue the SAME
 // task, not to say something new.
 FsResult AgentLoop::resume_task() {
+  // AgentHost::resume claimed the loop with begin_turn(); release it on every
+  // path (the early returns below never reach run_loop).
+  TurnActiveGuard turn_guard(&turn_active_);
   if (!parked_) return FsResult::success();
   if (!saved_valid_) {
     parked_ = false;
@@ -153,8 +171,23 @@ FsResult AgentLoop::send(const std::string& text) {
   // switched to "running") waited forever. That is the "偶尔中断后点击继续就
   // 状态卡死" report.
   if (parked_ && saved_valid_) return continue_task(text);
+  // A loop waiting on an ask / permission gate is PARKED even when `parked_`
+  // has not been set yet (the gate path sets state_ = kWaiting and returns
+  // without touching parked_). Queuing here is the same dead end: run_loop has
+  // already returned, so nothing will ever drain `steering_queue_`. Resume
+  // instead, which is what the user asked for by typing.
+  if (state_ == LoopState::kWaiting && saved_valid_) {
+    return continue_task(text);
+  }
   // kTurnDone is a parked state, not a running one.
   if (state_ != LoopState::kIdle && state_ != LoopState::kTurnDone) {
+    // A live turn is running: the text becomes guidance for the NEXT model
+    // call. It goes into the loop's own queue, which `apply_steering` drains
+    // before every call - but the HOST's queue is what the UI lists, so the
+    // host must own it (see AgentHost::send, which decides this case before
+    // ever reaching here). This branch is the last-resort path for a direct
+    // AgentLoop user (unit tests, embedded); it still reports the queue so the
+    // caller can show it.
     steering_queue_.push_back(text);
     emit("steering.queued", Json{{"len", static_cast<int>(steering_queue_.size())},
                                  {"sid", opts_.sid}});
@@ -1020,6 +1053,10 @@ FsResult AgentLoop::run_turn(const std::string& user_text) {
   // persisting the user turn, a JSON dump on invalid bytes) escaped while the
   // loop still said "planning". is_running() then reported the session as
   // running forever, which is the "错误了的会话切换后还显示运行中" report.
+  //
+  // turn_active_ was claimed by AgentHost::send under the host lock; this guard
+  // releases it on every path.
+  TurnActiveGuard turn_guard(&turn_active_);
   try {
     return run_turn_impl(user_text);
   } catch (const std::exception& e) {
@@ -1209,11 +1246,22 @@ FsResult AgentLoop::run_turn_impl(const std::string& user_text) {
 // the way to the backend call, and NOTHING was persisted - the user's question
 // stayed on disk with no answer, no tool log, no error. "我前面讲的所有内容都
 // 必须保存" means the failure path has to write too.
+// Clears turn_active_ on EVERY exit path (normal, early return, exception).
+// A leaked flag would make the loop permanently look busy, so the next send
+// would be queued as guidance that nothing ever drains - the "空转" symptom.
+//
+// The early returns in continue_task/resume_task that never reach run_loop are
+// covered by their own guards (see those functions).
+
 FsResult AgentLoop::run_loop(Json messages, const std::string& model, const Json& tools) {
   // Auto-continue used to recurse (`return run_loop(new_messages, ...)`), so an
   // unbounded auto mode eventually overflowed the stack. Iterate instead: each
   // round returns with `auto_pending_` set, and this loop starts the next one
   // with the same (conservative) exception handling.
+  // NOTE: no TurnActiveGuard here. run_loop is called by run_turn /
+  // continue_task / resume_task, and THOSE own the flag. A guard here would
+  // clear it when run_loop returns - which happens for every auto round, while
+  // the turn is still going.
   Json cur_messages = std::move(messages);
   std::string cur_model = model;
   Json cur_tools = tools;
@@ -2021,6 +2069,10 @@ void AgentLoop::maybe_persist_live() {
 // addon2 任务健壮性：打断后续接
 FsResult AgentLoop::continue_task(const std::string& guidance,
                                   bool suppress_queue_once) {
+  // The caller (AgentHost::continue_task) already claimed the loop with
+  // begin_turn(); this guard makes sure EVERY exit path releases it, including
+  // the early returns below that never reach run_loop.
+  TurnActiveGuard turn_guard(&turn_active_);
   suppress_steering_once_ = suppress_queue_once;
   if (!saved_valid_) {
     if (guidance.empty()) {

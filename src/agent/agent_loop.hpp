@@ -125,6 +125,26 @@ class AgentLoop {
   LoopState state() const { return state_.load(); }
   bool suspend_requested() const { return suspend_requested_.load(); }
   bool has_saved_context() const { return saved_valid_.load(); }
+  // A turn is IN FLIGHT. This is the ONE predicate the host uses to decide
+  // "queue this as guidance" vs "start a turn", and it must not be derived
+  // from `state()` alone.
+  //
+  // Between `AgentHost::send` releasing the host lock and `run_turn_impl`
+  // setting `state_ = kPlanning`, the loop still reads kIdle/kTurnDone. A
+  // second send in that window saw "not running" and started a SECOND turn on
+  // the same loop - two threads writing state_, live_ and the transcript. The
+  // UI showed a spinner while neither turn made progress ("一轮后空转：发送了
+  // 显示在跑但实际上不动"). `turn_active_` is set under the host lock before
+  // the turn is dispatched, so the window does not exist.
+  bool turn_active() const { return turn_active_.load(); }
+  // Claim the loop for a turn. Returns false when one is already in flight.
+  // Called by AgentHost under its lock; the turn clears it in its terminal
+  // paths (see run_turn / continue_task / resume_task).
+  bool begin_turn() {
+    bool expected = false;
+    return turn_active_.compare_exchange_strong(expected, true);
+  }
+  void end_turn() { turn_active_.store(false); }
 
   // 会话级属性更新（FsApi 读 sessionSettings 后传入）
   void set_permission(const std::string& perm) { opts_.permission = perm; }
@@ -294,7 +314,8 @@ class AgentLoop {
   // boundary with the transcript saved). Distinguishes "parked by the user from
   // a still-running turn" - only the former needs resume_task to continue.
   std::atomic<bool> parked_{false};
-
+  // See turn_active(): set before the turn is dispatched, cleared when it ends.
+  std::atomic<bool> turn_active_{false};
   std::vector<std::string> steering_queue_;
   // "Send now" already put its text directly into the resumed messages; do not
   // also drain the remaining queue on that first call. The rest go at the NEXT

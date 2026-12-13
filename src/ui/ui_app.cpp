@@ -1481,6 +1481,13 @@ void UiApp::prune_inactive_views(const std::string& keep_a,
     // applied there. An idle one only needs the cheap UI state; its transcript is
     // re-fetched when opened and save_session_view refills the view when left.
     if (v.turn_running || v.auto_round > 0) continue;
+    // `pending_messages` are the messages the DISK does not have yet (an
+    // optimistic send, a streaming answer). They exist NOWHERE else - the
+    // session.turns reply cannot restore them - so releasing them loses the
+    // user's just-sent text. This is the "切会话历史消失" that got worse as
+    // more sessions were open: the more views existed, the more likely this
+    // prune ran on the one that had unsaved messages.
+    if (!v.pending_messages.empty()) continue;
     v.release_heavy();
   }
 }
@@ -2230,10 +2237,13 @@ void UiApp::load_session(const std::string& sid) {
       v.messages.clear();
       v.messages.shrink_to_fit();
     }
-    // Terminals are NOT fetched here: the list can be long, and the session page
-    // does not show it until the terminal drawer is opened. `load_terminals` runs
-    // when that drawer opens (or after a spawn), which also keeps reopening a
-    // session cheap.
+    // Terminals are fetched HERE too, not only when the drawer opens.
+    //
+    // `terminal.list` used to run on the drawer's open click, so the count in
+    // the title bar was 0/0 until you clicked - "点开才会加载终端数". The list
+    // is one request per session open (and the drawer still refreshes on open),
+    // so it is cheap enough to do eagerly.
+    load_terminals(sid);
   });
 }
 
@@ -8666,6 +8676,14 @@ VNodePtr UiApp::build_session() {
         send.on(EventKind::kClick, [this, id](const std::string&) {
           std::string sid = active_sid();
           if (sid.empty()) return;
+          // A placeholder row (id <= 0) has no backend identity yet. Sending its
+          // -1 to steering.take is what produced "steering item not found":
+          // the queue never had that id. Re-read the list instead, which
+          // replaces the placeholder with the real item.
+          if (id <= 0) {
+            refresh_steering(sid);
+            return;
+          }
           call_async("steering.take", Json{{"sid", sid}, {"id", id}},
                      [this, sid](const BackendResult& r) {
             if (!r.ok) {
@@ -8691,6 +8709,12 @@ VNodePtr UiApp::build_session() {
         edit.attr("type", "button");
         edit.text(tr("编辑"));
         edit.on(EventKind::kClick, [this, id, text](const std::string&) {
+          // Editing a placeholder would call steering.edit with id -1 ("item not
+          // found"). Re-read first; the real row replaces it.
+          if (id <= 0) {
+            refresh_steering(active_sid());
+            return;
+          }
           st_.steering_edit_id = id;
           st_.steering_edit_text = text;
           render();
@@ -8700,6 +8724,10 @@ VNodePtr UiApp::build_session() {
         del.text(tr("删除"));
         del.on(EventKind::kClick, [this, id](const std::string&) {
           std::string sid = active_sid();
+          if (id <= 0) {
+            refresh_steering(sid);
+            return;
+          }
           call_async("steering.erase", Json{{"sid", sid}, {"id", id}},
                      [this, sid](const BackendResult&) { refresh_steering(sid); }, true);
         });
@@ -11021,10 +11049,16 @@ VNodePtr UiApp::build_terminal_drawer() {
     // Overview: one card per terminal showing its LAST FEW LINES (a full screen
     // per terminal would make the list unusable once there are several) and,
     // when clicked, jumping to that terminal. Nothing here is a dead end.
+    // The filter strip is a SIBLING of the scrolling list, not a child.
+    //
+    // It used to live inside `.td-all` (the overflow:auto container) with
+    // `position: sticky`. Sticky does not work reliably inside a flex column
+    // scroller, so the input scrolled away with the cards - "输入框会一同滚动".
+    // Taking it out of the scroller makes it structurally fixed.
+    H wrap = el("div", "td-all-wrap");
+    wrap.add(build_terminal_toolbar());
     H list = el("div", "td-all");
-    // The filter strip goes INSIDE the list it filters (its original home), not
-    // in a separate box above the whole drawer.
-    list.add(build_terminal_toolbar());
+    wrap.add(list);
     std::vector<const TermItem*> shown = filtered_terminals();
     if (!st_.term_filter.empty() && shown.empty()) {
       list.add(comp::empty_state(tr("无匹配终端"), "", nullptr));
@@ -11094,7 +11128,7 @@ VNodePtr UiApp::build_terminal_drawer() {
     if (st_.terminals.empty()) {
       list.add(comp::empty_state(tr("点「新增」启动一个终端"), "", nullptr));
     }
-    left.add(list);
+    left.add(wrap);
   } else {
     // The terminal surface: focusable, gets raw keys, draws the cell grid, and
     // SCROLLS - a terminal you cannot scroll back through cannot show you what
@@ -14593,11 +14627,20 @@ void UiApp::dispatch_message(const std::string& sid, const std::string& text,
           if (jsonutil::get_int(it, "id", 0) != -1) continue;
           if (jsonutil::get<std::string>(it, "text", "") != shown) continue;
           // Adopt the backend id now so 编辑/删除/立即 work without waiting for
-          // the list refresh. -1 stays only if the reply carried no id.
-          if (real_id > 0) it["id"] = real_id;
+          // the list refresh.
+          if (real_id > 0) {
+            it["id"] = real_id;
+          } else {
+            // The reply carried no id. Leaving the -1 in place is what made
+            // 立即/编辑/删除 send id -1 to the backend and report "steering item
+            // not found" - the queue never had that id. Drop the placeholder
+            // and re-read: the authoritative row carries the real id.
+            s.steering_items.erase(s.steering_items.begin() + static_cast<long>(i));
+          }
           break;
         }
       });
+      if (real_id <= 0) refresh_steering(sid);
       if (!likely_guidance) {
         // Rare stale-UI race: the backend turned a send we drew as a new turn
         // into guidance. Take the optimistic bubbles back out; the item now

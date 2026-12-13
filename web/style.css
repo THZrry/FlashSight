@@ -2815,16 +2815,16 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .td-title { font-weight: 600; }
 .td-head .fa { font-size: 11px; }
 
-/* The filter strip (inside the 所有 page, above the list it filters). This is the
-   original layout; the `td-tools` box that batch 44 introduced was rejected -
-   ordering is a header control, the search belongs with the list.
-
-   STICKY: the strip is the first child of `.td-all`, which is the scrolling
-   container, so without this the input scrolled away with the cards and could
-   not be reached while reading the list. */
+/* The filter strip, now a SIBLING of the scrolling list (see
+   build_terminal_drawer). It was `position: sticky` inside `.td-all`, which does
+   not hold inside a flex column scroller - the input scrolled away with the
+   cards. Fixed by layout instead of by sticky. */
+.td-all-wrap {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+}
 .td-search {
   flex: none;
-  position: sticky; top: 0; z-index: 1;
   display: flex; align-items: center; gap: 4px;
   padding: 6px 8px;
   border-bottom: 1px solid #2f2f36;
