@@ -23,10 +23,11 @@ thread_local int g_in_backend_call = 0;
 // or a terminal grid fetch can hold another. 4 left no headroom, so every panel
 // call queued behind the turns and the window showed stale state.
 constexpr int kMaxWorkers = 8;
-// The control lane's own cap. A turn can never be queued here, so this only has
-// to absorb a burst of control calls (a stop, a loopState probe, a markSeen and a
-// settings write arriving in the same frame); four is plenty and stays fixed.
 constexpr int kMaxControlWorkers = 4;
+// The query lane's cap. Read-only panel loads (model list, a tab switch, the
+// subagent list) run here so a turn cannot block them; four covers a session
+// open, which fires info + turns + terminals + todos at once.
+constexpr int kMaxQueryWorkers = 4;
 // The UI queue is bounded. The UI thread drains it every 50 ms, but a long
 // tool-heavy turn can emit hundreds of events per second, and if the UI thread
 // is stuck for a while (a big patch, a slow machine, a compositor stall) the
@@ -77,6 +78,39 @@ bool NativeBackend::is_control_method(const std::string& m) {
          m == "steering.take" || m == "steering.reorder";
 }
 
+// READ-ONLY QUERIES get their own lane too.
+//
+// A turn holds a worker for MINUTES. Everything the UI reads WHILE a turn runs
+// used to queue behind it in the shared pool, so with one turn in flight:
+//
+//   * the model picker spun on "加载中…" until that turn finished
+//     ("模型列表不加载"),
+//   * a freshly spawned subagent took minutes to appear ("子代理很久才加载
+//     出来，感觉要等一轮完成"),
+//   * a tab switch showed an empty transcript until the turn ended.
+//
+// These calls are short, they only READ, and the UI needs them exactly when a
+// turn is busy - which is the definition of "must not be queued behind it".
+// They are deliberately NOT on the control lane: a slow one (git.status spawns a
+// process, provider.balances probes endpoints) must never delay 中止.
+bool NativeBackend::is_query_method(const std::string& m) {
+  return m == "model.allEnabled" || m == "model.list" ||
+         m == "provider.listProviders" || m == "provider.listModels" ||
+         m == "provider.getProvider" || m == "provider.templates" ||
+         m == "subagent.list" || m == "subagent.detail" ||
+         m == "subagent.presets" ||
+         m == "session.info" || m == "session.turns" ||
+         m == "session.list" || m == "session.get" ||
+         m == "session.context" || m == "usage.session" ||
+         m == "usage.query" || m == "terminal.list" ||
+         m == "terminal.show" || m == "terminal.search" ||
+         m == "plan.get" || m == "plan.list" ||
+         m == "workflow.list" || m == "workflow.get" ||
+         m == "workflow.runs" || m == "git.status" ||
+         m == "git.log" || m == "git.diff" || m == "git.branches" ||
+         m == "skill.list" || m == "mcp.list" || m == "settings.dump";
+}
+
 NativeBackend::NativeBackend(FsApi* api)
     : api_(new UiApi(api)), fs_api_(api) {
   if (api) {
@@ -114,6 +148,15 @@ NativeBackend::~NativeBackend() {
     if (ctrl_workers_[i].joinable()) ctrl_workers_[i].join();
   }
   ctrl_workers_.clear();
+  {
+    std::lock_guard<std::mutex> lk(query_mu_);
+    query_quit_ = true;
+  }
+  query_cv_.notify_all();
+  for (size_t i = 0; i < query_workers_.size(); ++i) {
+    if (query_workers_[i].joinable()) query_workers_[i].join();
+  }
+  query_workers_.clear();
   {
     std::lock_guard<std::mutex> lk(job_mu_);
     quit_ = true;
@@ -178,6 +221,10 @@ void NativeBackend::call_async(const std::string& method, const Json& args,
     enqueue_control(std::move(j));
     return;
   }
+  if (is_query_method(method)) {
+    enqueue_query(std::move(j));
+    return;
+  }
   bool need_worker = false;
   {
     std::lock_guard<std::mutex> lk(job_mu_);
@@ -206,6 +253,43 @@ void NativeBackend::enqueue_control(Job job) {
     ctrl_workers_.push_back(std::thread([this]() { control_main(); }));
   }
   ctrl_cv_.notify_all();
+}
+
+void NativeBackend::enqueue_query(Job job) {
+  std::lock_guard<std::mutex> lk(query_mu_);
+  query_jobs_.push_back(std::move(job));
+  ++active_query_;
+  // A few threads: opening a session fires info + turns + terminals + todos at
+  // once, and they should not serialize behind each other.
+  if (static_cast<int>(query_workers_.size()) < kMaxQueryWorkers &&
+      static_cast<int>(query_workers_.size()) < static_cast<int>(query_jobs_.size())) {
+    query_workers_.push_back(std::thread([this]() { query_main(); }));
+  }
+  query_cv_.notify_all();
+}
+
+void NativeBackend::query_main() {
+  for (;;) {
+    Job job;
+    {
+      std::unique_lock<std::mutex> lk(query_mu_);
+      query_cv_.wait(lk, [this]() { return query_quit_ || !query_jobs_.empty(); });
+      if (query_quit_ && query_jobs_.empty()) return;
+      job = std::move(query_jobs_.front());
+      query_jobs_.pop_front();
+    }
+    BackendResult r = call(job.method, job.args);
+    Item item;
+    item.is_event = false;
+    item.name = job.method;
+    item.payload = r.data;
+    item.ok = r.ok;
+    item.code = r.code;
+    item.message = r.message;
+    item.done = job.done;
+    push(std::move(item));
+    --active_query_;
+  }
 }
 
 void NativeBackend::control_main() {

@@ -4076,8 +4076,20 @@ FS_TEST(uiapp_stored_tool_rows_are_kept_and_windowed) {
   Json step_turn = Json{{"role", "assistant"},
                         {"streamSummary", "done"},
                         {"toolCalls", cs}};
+  // complete_step's OUTPUT survives a reload, and it goes in the WORK LOG
+  // (`notices`), not the turn's `summary`.
+  //
+  // `summary` renders as a plain block directly under the answer, so a
+  // complete-step's report read as if the MAIN agent had said it - the user's
+  // "complete_step 把子代理输出放到摘要里，可应该放正常地方". A step result is
+  // context about the work, which is exactly what notices are.
   comp::ChatMsg sm = app.turn_to_message_for_test(step_turn, 0);
-  EXPECT_TRUE(sm.summary.find("implemented the parser") != std::string::npos);
+  EXPECT_TRUE(sm.summary.find("implemented the parser") == std::string::npos);
+  bool in_notices = false;
+  for (size_t i = 0; i < sm.notices.size(); ++i) {
+    if (sm.notices[i].find("implemented the parser") != std::string::npos) in_notices = true;
+  }
+  EXPECT_TRUE(in_notices);
   EXPECT_EQ(m.interim.size(), size_t(2));
 }
 

@@ -65,6 +65,10 @@ class NativeBackend : public IUiBackend {
   // the property is "stopping is not queued behind what it stops", which is
   // otherwise only observable by timing out a real turn).
   static bool is_control_method(const std::string& method);
+  // True for the read-only panel queries that must not wait for a turn either
+  // (the model picker, a tab switch, the subagent list). Separate from the
+  // control lane so a slow read can never delay 中止.
+  static bool is_query_method(const std::string& method);
 
   std::function<void()> subscribe(BackendEvent fn) override;
 
@@ -126,16 +130,25 @@ class NativeBackend : public IUiBackend {
   std::atomic<int> active_jobs_{0};
 
   // Control lane. Deliberately NOT part of the pool above: the whole point is
-  // that "stop this turn" and "is this turn still running" never wait for a
-  // worker that is busy running that very turn. Threads are grown on demand up to
-  // kMaxControlWorkers and then kept, so a press never pays thread creation
-  // latency after the first one.
   std::deque<Job> ctrl_jobs_;
   std::mutex ctrl_mu_;
   std::condition_variable ctrl_cv_;
   std::vector<std::thread> ctrl_workers_;
   bool ctrl_quit_ = false;
   std::atomic<int> active_ctrl_{0};
+
+  // Query lane: read-only panel loads. A turn holds a worker for minutes, so a
+  // model list / tab switch / subagent list must not queue behind it. Kept
+  // SEPARATE from the control lane so a slow read (git.status spawns a process)
+  // can never delay 中止.
+  void query_main();
+  void enqueue_query(Job job);
+  std::deque<Job> query_jobs_;
+  std::mutex query_mu_;
+  std::condition_variable query_cv_;
+  std::vector<std::thread> query_workers_;
+  bool query_quit_ = false;
+  std::atomic<int> active_query_{0};
 };
 
 }  // namespace ui

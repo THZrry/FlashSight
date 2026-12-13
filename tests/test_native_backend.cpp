@@ -190,6 +190,28 @@ FS_TEST(native_backend_control_methods_have_their_own_lane) {
   EXPECT_FALSE(NativeBackend::is_control_method("session.continue"));
   EXPECT_FALSE(NativeBackend::is_control_method("session.resume"));
   EXPECT_FALSE(NativeBackend::is_control_method("tool.invoke"));
+  EXPECT_FALSE(NativeBackend::is_control_method("tool.invoke"));
+}
+
+// Read-only panel queries get their OWN lane: a turn holds a worker for minutes,
+// so the model picker / a tab switch / the subagent list must not queue behind
+// it. This was the "模型列表不加载" and "子代理很久才加载出来，感觉要等一轮完成"
+// report.
+FS_TEST(native_backend_read_queries_have_their_own_lane) {
+  EXPECT_TRUE(NativeBackend::is_query_method("model.allEnabled"));
+  EXPECT_TRUE(NativeBackend::is_query_method("provider.listProviders"));
+  EXPECT_TRUE(NativeBackend::is_query_method("subagent.list"));
+  EXPECT_TRUE(NativeBackend::is_query_method("session.info"));
+  EXPECT_TRUE(NativeBackend::is_query_method("session.turns"));
+  EXPECT_TRUE(NativeBackend::is_query_method("terminal.list"));
+  // A query is NOT a control call: a slow read (git.status spawns a process)
+  // must never delay 中止, so the two lanes stay separate.
+  EXPECT_FALSE(NativeBackend::is_control_method("model.allEnabled"));
+  EXPECT_FALSE(NativeBackend::is_control_method("session.turns"));
+  // And a turn-like call is neither.
+  EXPECT_FALSE(NativeBackend::is_query_method("session.send"));
+  EXPECT_FALSE(NativeBackend::is_query_method("session.continue"));
+  EXPECT_FALSE(NativeBackend::is_query_method("tool.invoke"));
 }
 
 // A control call completes even while the worker pool is saturated by calls that

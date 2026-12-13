@@ -1139,6 +1139,34 @@ FsResult AgentLoop::run_turn_impl(const std::string& user_text) {
   Json full = Json::object();
   bool have_history = false;
   if (load_history && load_history(&full).ok()) have_history = true;
+  // NO DISK HISTORY BUT AN IN-MEMORY TRANSCRIPT: continue it.
+  //
+  // This is the subagent case. A subagent has no session file, so `load_history`
+  // is not wired and `have_history` is false - which meant every turn started
+  // from a bare system prompt. The work round ran, then the forced "report what
+  // you did" turn rebuilt the conversation from NOTHING, so the model saw a
+  // prompt that said "you produced no report" with zero evidence of its own work
+  // and dutifully replied that it had done nothing. That is the reported
+  // "子代理跑了很久，API 断了之后它以为自己什么都没干" - the context was not
+  // lost by the provider, it was thrown away here.
+  //
+  // `last_messages_` is the transcript of the previous turn of THIS loop, which
+  // is exactly what a follow-up turn must build on.
+  if (!have_history && last_messages_.is_array() && !last_messages_.empty()) {
+    HistoryBuilder hb(hopts);
+    HistoryResult hist = hb.build_neutral(Json::object());
+    messages = hist.messages;
+    if (!messages.is_array()) messages = Json::array();
+    // Append the previous turn's messages after the fresh system prefix. The
+    // stored copy already carries its own system message at index 0; drop it so
+    // the CURRENT prefix (model/permission/tools) wins.
+    for (size_t i = 0; i < last_messages_.size(); ++i) {
+      const Json& m = last_messages_[i];
+      if (!m.is_object()) continue;
+      if (jsonutil::get<std::string>(m, "role", "") == "system") continue;
+      messages.push_back(m);
+    }
+  }
   if (have_history) {
     HistoryBuilder hb(hopts);
     // Estimate the raw conversation size first: the decision is reported to the

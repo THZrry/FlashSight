@@ -3789,3 +3789,13 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **多会话并发发送失败**：`AgentHost::continue_task` / `resume` 也没在锁内认领 loop，和 send 同样的窗口。已补 `begin_turn()`。
   - **验证**：538 用例 4737 检查全过。新增 `loop_turn_active_is_claimed_before_dispatch`（CAS 只能成功一次）和 `loop_turn_active_cleared_after_failed_turn`（失败路径必须释放，否则永久 busy）。
   - **未验证**：没有 GUI 手动验证。并发时序是单元测试造不出来的，需要实机开两个会话交叉发送确认。
+
+<179>(FIX): 子代理上下文丢失 + 查询请求排队 + 切页历史游标 + 轮次 id + 引导占位行。
+  - **子代理上下文丢失（最严重）**：`run_subagent` 在 work round 结束后如果没拿到最终文本，会再发一轮“报告你做了什么”。子代理**没有会话文件**，`load_history` 没接，于是 `have_history == false`，历史构建器从**一个空 system prompt** 开始 —— 模型看到的是“你没产出报告”且**看不到自己刚做的任何事**，于是回答“我什么都没做”。这就是“子代理跑了很久 API 断了之后以为自己什么都没干”。修法：`run_loop_impl` 在无磁盘历史但 `last_messages_` 非空时，用后者继续（丢掉它自己的 system 消息，用当前前缀）。`last_messages_` 本来就在 `unattended` 时保留，只是没人读。
+  - **模型列表不加载 / 子代理加载慢**：`NativeBackend` 只有 turn 池和 control 池，**只读查询走 turn 池**。一个 turn 占住 worker 几分钟，`model.allEnabled` / `session.turns` / `subagent.list` 全排在它后面 → 模型选择器一直“加载中”、子代理几分钟才出现、切页空白。新增 **query lane**（`is_query_method` + `enqueue_query`/`query_main`，`kMaxQueryWorkers = 4`），与 control lane 分开，慢查询（`git.status` 起进程）不会拖住中止。
+  - **切会话历史消失（旧消息）**：`prune_inactive_views` 调 `release_heavy()`，后者把 `history_total`/`history_start`/`history_has_more` 一起清零。重进会话时分页游标归零，滚到顶也加载不出更早的轮次 —— 磁盘上还在，UI 里没了。现在只释放大对象，三个游标字段原样保留。
+  - **“无可用轮次id”**：`turn_id` 只在 turn 落盘时由 `SessionManager::append_turn` 盖章。乐观发送 / 正在流式的气泡没有 id，分支/回滚/忘记按钮直接报“没有可用的轮次 id”。改为说明真实原因（“还没写进历史，等它结束后再操作”），不再像坏了。
+  - **引导偶发不插入**：`refresh_steering` 用后端列表**整体替换** `steering_items`，把还在飞的乐观占位行（`id = -1`）冲掉 —— 用户看到引导出现又消失，而按钮拿着 `-1` 去调 `steering.take` 就是“steering not found”。改为**合并**：真实项优先，占位行保留到自己的回包替换它。
+  - **complete_step 输出位置**：步骤输出原本追加到 `ChatMsg::summary`，而 summary 渲染在回答正下方，读起来像主代理说的话。改为 `notices`（工作日志）。
+  - **验证**：539 用例 4750 检查全过。新增 `native_backend_read_queries_have_their_own_lane`；`uiapp_stored_tool_rows_are_kept_and_windowed` 改为断言步骤输出**不在** summary 而在 notices。
+  - **未验证**：没有 GUI 手动验证。多实例仍未充分验证。

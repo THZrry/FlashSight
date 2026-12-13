@@ -1496,6 +1496,12 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   // tool-free report turn instead.
   std::string summary = loop.last_text();
   if (summary.empty()) {
+    // The report turn CONTINUES the work transcript, so the model still sees
+    // everything it just did. It used to start from a bare system prompt (a
+    // subagent has no session file, so the history builder had nothing to
+    // replay) - the model read "you produced no report" with no evidence of its
+    // own work and answered that it had done nothing. That is the reported
+    // "API 断了之后子代理以为自己什么都没干".
     loop.set_auto_mode(false);  // the report is not another work round
     FsResult report = loop.send(
         "Your work has ended but you produced no final report. Do not call any "
@@ -1505,7 +1511,12 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
         "sees.");
     if (report.ok()) summary = loop.last_text();
   }
-  if (summary.empty()) summary = "subagent finished without producing a summary";
+  if (summary.empty()) {
+    // Never hand the parent "finished without a summary": it reads that as "the
+    // work was not done" and redoes it. Say what actually happened instead.
+    summary = "subagent ended without a final report; its work transcript is in "
+              "the record";
+  }
   Json full = Json::object();
   full["transcript"] = loop.last_messages();
   if (out) {

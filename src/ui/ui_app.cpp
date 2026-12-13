@@ -1488,7 +1488,25 @@ void UiApp::prune_inactive_views(const std::string& keep_a,
     // more sessions were open: the more views existed, the more likely this
     // prune ran on the one that had unsaved messages.
     if (!v.pending_messages.empty()) continue;
+    // Do NOT wipe the paging cursor.
+    //
+    // `release_heavy()` also resets history_total / history_start /
+    // history_has_more. Those three are what make the NEXT page reachable: with
+    // them at 0 the reopened session thinks it has no earlier turns, so
+    // scrolling to the top loads nothing and the older history is gone from the
+    // UI even though it is still on disk ("切会话消失的是历史消息，旧的，以前的").
+    // The transcript itself is re-fetched on open; the cursor must survive.
+    const int keep_total = v.history_total;
+    const int keep_start = v.history_start;
+    const bool keep_more = v.history_has_more;
     v.release_heavy();
+    v.history_total = keep_total;
+    v.history_start = keep_start;
+    v.history_has_more = keep_more;
+    // `session_loaded` drives the entrance animation only; keeping it true
+    // avoids replaying the animation over a transcript that is about to be
+    // refetched.
+    v.session_loaded = true;
   }
 }
 
@@ -1935,11 +1953,15 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
             if (jsonutil::get<std::string>(d, "kind", "") == "complete-step") {
               std::string out = jsonutil::get<std::string>(d, "summary", "");
               if (!out.empty()) {
-                // The summary block under the answer is always visible; the work
-                // log is collapsed by default on a finished turn, which is where
-                // the output used to disappear.
-                if (!m.summary.empty()) m.summary += "\n";
-                m.summary += tr("步骤输出：") + cut_display(out, 1200, "…");
+                // The step's output belongs in the WORK LOG, not in the turn's
+                // summary line.
+                //
+                // `m.summary` is rendered as a plain block directly under the
+                // answer, so a complete-step's report appeared as if the MAIN
+                // agent had said it - the user's "complete_step 把子代理输出放到
+                // 摘要里，应该放正常地方". `notices` is the work-log notice list:
+                // that is where a step result is context, not the answer.
+                m.notices.push_back(tr("步骤输出：") + cut_display(out, 1200, "…"));
               }
             }
           } catch (...) {
@@ -2259,7 +2281,25 @@ void UiApp::refresh_steering(const std::string& sid) {
                    : (r.data.contains("items") && r.data["items"].is_array()
                           ? r.data["items"] : Json::array());
     if (st_.active_tab == sid) {
-      st_.steering_items = items;
+      // KEEP the optimistic placeholders (id <= 0).
+      //
+      // The send path shows the user's text immediately as a row with id -1 and
+      // adopts the real id when the reply arrives. A refresh that REPLACED the
+      // whole list therefore deleted a row whose send was still in flight - the
+      // user typed guidance, saw it appear, then vanish ("输入了偶发不插入"),
+      // and the row's buttons addressed an id the queue never had ("steering
+      // not found"). Merge: real items win, placeholders survive until their own
+      // reply replaces them.
+      Json merged = Json::array();
+      if (items.is_array()) {
+        for (size_t i = 0; i < items.size(); ++i) merged.push_back(items[i]);
+      }
+      for (size_t i = 0; i < st_.steering_items.size(); ++i) {
+        const Json& old = st_.steering_items[i];
+        if (jsonutil::get_int(old, "id", 0) > 0) continue;
+        merged.push_back(old);
+      }
+      st_.steering_items = merged;
       render();
     } else {
       views_.get_or_create(sid).steering_items = items;
@@ -5702,14 +5742,17 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       }
       if (touched) msgs[i].rev = next_msg_rev_++;
     }
-    // The step's OUTPUT, not just its tool rows. The tool result carries the
-    // summary the model receives; the user should see it too instead of having
-    // to open the subagent record and hunt for it.
+    // The step's OUTPUT belongs in the WORK LOG (`notices`), not in the turn's
+    // `summary`.
+    //
+    // `summary` renders as a plain block directly under the answer, so a
+    // complete-step's report read as if the MAIN agent had said it - the user's
+    // "complete_step 把子代理输出放到摘要里，可应该放正常地方". A step result is
+    // context about the work, which is exactly what notices are.
     if (kind == "complete-step" && !summary.empty()) {
       for (size_t i = msgs.size(); i-- > 0;) {
         if (msgs[i].role != "assistant") continue;
-        if (!msgs[i].summary.empty()) msgs[i].summary += "\n";
-        msgs[i].summary += tr("步骤输出：") + cut_display(summary, 1200, "…");
+        msgs[i].notices.push_back(tr("步骤输出：") + cut_display(summary, 1200, "…"));
         msgs[i].work_open = true;
         msgs[i].rev = next_msg_rev_++;
         break;
@@ -11746,7 +11789,12 @@ void UiApp::turn_action(size_t message_index, const std::string& action) {
     return;
   }
   if (turn_id.empty()) {
-    toast(tr("这一轮没有可用的轮次 id"));
+    // A message that is still streaming (or was sent optimistically and not yet
+    // persisted) has NO stored turn id - the backend only stamps one when the
+    // turn is written. Refusing here is correct for fork/rollback/forget (they
+    // address a STORED turn), but the message must not look broken: say WHY and
+    // offer the one action that does work.
+    toast(tr("这一轮还没写进历史（正在运行或刚发出），等它结束后再操作"));
     return;
   }
   if (action == "fork") {
