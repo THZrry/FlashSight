@@ -2800,20 +2800,31 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
    the filter strip, so nothing in the header needs to opt out of the click any
    more. The badge must NOT use margin-left:auto - that pushed the running count
    into the middle of the bar ("数字标签搞到了中间"); it belongs right after the
-   title. */
+   title.
+
+   NO hover tint: a title row that lights up under the cursor reads as a button,
+   and the user explicitly preferred the quiet version. */
 .td-head { cursor: pointer; }
 .td-head-toggle {
   display: flex; align-items: center; gap: 10px;
   flex: 1 1 auto;
   min-width: 0;
 }
-.td-head:hover { background: #26262c; }
+.terminal-bar.open .td-head { border-bottom: 1px solid #333; }
+.td-caret { width: 12px; text-align: center; color: #9a9aa2; }
+.td-title { font-weight: 600; }
+.td-head .fa { font-size: 11px; }
 
 /* The filter strip (inside the 所有 page, above the list it filters). This is the
    original layout; the `td-tools` box that batch 44 introduced was rejected -
-   ordering is a header control, the search belongs with the list. */
+   ordering is a header control, the search belongs with the list.
+
+   STICKY: the strip is the first child of `.td-all`, which is the scrolling
+   container, so without this the input scrolled away with the cards and could
+   not be reached while reading the list. */
 .td-search {
   flex: none;
+  position: sticky; top: 0; z-index: 1;
   display: flex; align-items: center; gap: 4px;
   padding: 6px 8px;
   border-bottom: 1px solid #2f2f36;

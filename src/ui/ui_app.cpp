@@ -1092,60 +1092,20 @@ void UiApp::pump() {
   }
 }
 
-// The number in front of a terminal (#3) is its CREATION RANK, not its row in the
-// current sort and not the raw tid.
+// The number in front of a terminal (#3) IS its tid - the same id the model sees.
 //
-// Two separate bugs met here:
-//   * the number used to be the index into the CURRENT display order, so pressing
-//     排序 renumbered every terminal - #1 became #7 while #1's content stayed put.
-//     The user is right that the number is bound to the terminal's content and
-//     must not move ("终端内容是跟随序号的，序号怎么能随便脱钩").
-//   * the raw tid is stable but not READABLE: short unrecorded commands consume
-//     ids, so a list of 11 terminals could show #107.
+// Two wrong answers preceded this one:
+//   * the index into the CURRENT display order, so pressing 排序 renumbered every
+//     terminal while its content stayed put;
+//   * a "creation rank" 1..N over the visible list, which is stable across a sort
+//     but is still NOT the id the model reads back. A tool result says
+//     "（终端 #5）" and the drawer showed #2 for that same terminal.
 //
-// Creation rank satisfies both: it counts how many listed terminals were created
-// before this one, so it is 1..N over the current list, and REORDERING THE VIEW
-// DOES NOT CHANGE IT.
+// The user's rule is that the number is bound to the terminal's content and to
+// what the model reports. Only the raw tid satisfies both: it never changes, and
+// it is exactly what `terminal_exec` / `terminal_poll` / `terminal_kill` take.
 std::string UiApp::term_display_no(const std::string& tid) const {
-  if (tid.empty()) return "?";
-  const TermItem* me = nullptr;
-  for (size_t i = 0; i < st_.terminals.size(); ++i) {
-    if (st_.terminals[i].tid == tid) { me = &st_.terminals[i]; break; }
-  }
-  if (!me) return "?";
-  // "Created before" needs ONE comparable key. A numeric tid is the registry's
-  // creation counter; a restored/imported record without one falls back to its
-  // start time. Mixing both would need a sort that can disagree with itself, so
-  // prefer the timestamp when the terminal has one, else the numeric tid.
-  auto rank_key = [](const TermItem& t, bool* by_time) {
-    bool numeric = !t.tid.empty();
-    for (size_t i = 0; i < t.tid.size(); ++i) {
-      if (t.tid[i] < '0' || t.tid[i] > '9') { numeric = false; break; }
-    }
-    if (t.started_at > 0 || !numeric) {
-      *by_time = true;
-      return t.started_at;
-    }
-    *by_time = false;
-    return static_cast<int64_t>(std::strtoll(t.tid.c_str(), nullptr, 10));
-  };
-  bool me_by_time = false;
-  int64_t mine = rank_key(*me, &me_by_time);
-  int rank = 1;
-  for (size_t i = 0; i < st_.terminals.size(); ++i) {
-    const TermItem& o = st_.terminals[i];
-    if (o.tid == tid) continue;
-    bool o_by_time = false;
-    int64_t theirs = rank_key(o, &o_by_time);
-    // Compare on the same scale only; a terminal counted by time cannot
-    // outrank one counted by tid, so ties fall back to the tid string.
-    if (o_by_time != me_by_time) {
-      if (o.tid < tid) ++rank;
-      continue;
-    }
-    if (theirs < mine) ++rank;
-  }
-  return itos(rank);
+  return tid.empty() ? std::string("?") : tid;
 }
 
 // Terminal refresh, driven by its own (faster) timer: a terminal must keep up
@@ -2142,6 +2102,13 @@ void UiApp::load_session(const std::string& sid) {
   refresh_session_todos(sid);
   refresh_plan_path(sid);
   refresh_steering(sid);
+  // Load the terminal strip up front, not on the first drawer open.
+  //
+  // The header shows "运行中/总数" and the strip needs the tabs BEFORE anyone
+  // clicks the bar. Fetching only on open meant the badge was blank and the
+  // first click showed an empty list for a round trip ("点开才会加载终端数，
+  // 表现效果不好"). It is one cheap request per session open.
+  load_terminals(sid);
   call_async("session.turns", Json{{"sid", sid}, {"before", -1}, {"limit", kHistoryPage}},
              [this, sid](const BackendResult& r) {
     if (!r.ok) return;
@@ -11022,10 +10989,11 @@ VNodePtr UiApp::build_terminal_drawer() {
         std::map<std::string, Json>().swap(s.term_grids);
       }
     });
-    // refresh on open so terminals started while the bar was collapsed appear
-    if (opening && !active_sid().empty()) {
-      load_terminals(active_sid());
-      if (st_.term_tab != "all") load_terminal_grid(st_.term_tab);
+    // The list is already loaded (load_session fetches it), so opening only has
+    // to fetch the SCREEN of the selected terminal. Re-listing here made the
+    // first click wait a round trip and briefly show an empty strip.
+    if (opening && !active_sid().empty() && st_.term_tab != "all") {
+      load_terminal_grid(st_.term_tab);
     }
   });
   head_toggle.key("term-head-toggle");
@@ -16432,8 +16400,8 @@ H UiApp::build_terminal_toolbar() {
       st_.term_newest_first ? tr("最新在前；点击改为最早在前")
                             : tr("最早在前；点击改为最新在前"),
       [this](const std::string&) {
-    update([&](AppState& s) { s.term_newest_first = !s.term_newest_first; });
-    // Re-fetch in the new direction: the list order comes from the backend, and
+    // Re-fetch in the new direction: the list order comes from the backend.
+    // Nothing renumbers - the # shown is the tid, which the model also sees.
     // a terminal's # is its creation rank, so nothing here renumbers.
     std::string sid = active_sid();
     if (!sid.empty()) load_terminals(sid);

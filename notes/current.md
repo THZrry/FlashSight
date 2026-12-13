@@ -3773,3 +3773,11 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **改了上下文窗口，同模型的会话不更新**：`context_window` 来自 `usage.session`（经模型表解析）并按会话缓存。`save_model` 后只刷新了当前会话的思考档位，没重读用量，其它会话的 `session_usage_loaded` 还留着旧值。现在保存模型后立刻 `load_session_usage(active)`，并把其它会话的 `session_usage_loaded` 置 false，下次进入时重取。
   - **终端布局（按用户原话）**：排序按钮从 `td-head` 移到 **`td-search` 筛选条里，和筛选/两个匹配开关并列**（“把排序按钮放到输入框旁边和筛选按钮并列”）。`td-head` 的点击处理回到**整行**（排序走了，header 里没有会被吞的控件了），`.td-head { cursor: pointer }` + `:hover`，不再只有 label 可点。删掉 `.td-head-toggle .badge { margin-left: auto }` —— 正是它把运行计数推到了栏中间（“数字标签搞到了中间”）。
   - **验证**：536 用例 4725 检查全过。`uiapp_terminal_toolbar_always_visible` 改为断言 `term-sort` 在 `term-search` 内、且不在 `term-head-toggle` 内；新增 `uiapp_model_picker_without_provider_is_not_stuck_loading`。
+
+<177>(FIX): 终端栏 hover 回退、列表提前加载、筛选条不随内容滚动、序号改用模型可见的 tid。
+  - **hover 回退**：上一批给 `.td-head` 加了 `:hover { background: #26262c }`（当时为了让“整行可点”看得出来）。用户明确不要：标题栏一悬停就变色读起来像按钮。删掉 hover，保留 `cursor: pointer`；顺手把之前误删的 `.terminal-bar.open .td-head { border-bottom }`、`.td-caret`、`.td-title`、`.td-head .fa` 四条样式补回。
+  - **终端列表点开才加载**：`load_terminals` 只在抽屉打开、`terminal.*` 工具事件、`terminal.exit`、`新建` 时调用，所以 header 的“运行中/总数”徽章在首次点开前是空的，第一次点开还要等一个往返才出列表（“点开才会加载终端数，表现效果不好”）。现在 `load_session` 里直接 `load_terminals(sid)`（一次便宜请求），抽屉打开只补 `load_terminal_grid`。
+  - **输入框跟着滚**：`td-search` 是滚动容器 `.td-all` 的第一个子节点，但没定位，卡片一多输入框就随内容滚走。加 `position: sticky; top: 0; z-index: 1`。
+  - **序号与模型看到的对不上**：这是第三次改这个数字。第一版是**当前显示顺序的下标**（排序就重编号）；第二版是**创建排名 1..N**（排序稳定了，但**仍然不是模型读到的那个 id** —— 工具结果写“（终端 #5）”，抽屉里显示 #2）。用户的原话是“序号依旧不是模型看到的那个序号”，所以唯一正确答案就是 **tid 本身**：它永不变、就是 `terminal_exec`/`terminal_poll`/`terminal_kill` 的入参、也是工具结果里回显的那个数。`term_display_no` 现在直接返回 tid。
+  - **验证**：536 用例 4724 检查全过。`uiapp_terminal_numbers_are_list_ordinals` 改名为 `uiapp_terminal_no_is_the_tid_the_model_sees`，并反转断言（现在 `#107` 必须出现、`#1` 必须不出现）；`uiapp_terminal_no_is_identity_not_position` 仍守着“排序不重编号”。
+  - **未验证**：多实例。`write_atomic` 已带 pid + 序号，但 `providers.json` / `config.json` 仍是各进程独立读入内存、各自覆盖写，两个实例同时改设置会互相覆盖。这是独立的一条线。

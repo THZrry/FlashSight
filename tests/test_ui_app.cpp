@@ -873,10 +873,14 @@ FS_TEST(uiapp_reopened_tab_appends) {
   EXPECT_EQ(ord[2]->tid, std::string("2"));  // appended, not back in the middle
 }
 
-// Visible terminal numbers are a CREATION RANK over the current list, not the raw
-// backend tid (short unrecorded commands consumed tids, so a list of 11 terminals
-// could display #107) and NOT the current row (sorting must not renumber them).
-FS_TEST(uiapp_terminal_numbers_are_list_ordinals) {
+// The number in front of a terminal IS its tid - the id the model reads back in a
+// tool result ("（终端 #5）") and the id `terminal_poll` / `terminal_kill` take.
+//
+// Two earlier answers were wrong: the row index (pressing 排序 renumbered
+// everything) and a "creation rank" 1..N (stable across a sort, but still not the
+// number the model reports - the drawer said #2 for the terminal the model called
+// #5). The tid satisfies both: it never moves and it is what the model sees.
+FS_TEST(uiapp_terminal_no_is_the_tid_the_model_sees) {
   NullDom dom;
   AppState st = AppState::make();
   UiApp app(dom, st, nullptr);
@@ -889,17 +893,16 @@ FS_TEST(uiapp_terminal_numbers_are_list_ordinals) {
     s.term_order = {"107", "108"};
   });
   std::string d = dom.dump();
-  EXPECT_TRUE(d.find("#1 ") != std::string::npos);
-  EXPECT_TRUE(d.find("#2 ") != std::string::npos);
-  EXPECT_TRUE(d.find("#107") == std::string::npos);
+  EXPECT_TRUE(d.find("#107") != std::string::npos);
+  EXPECT_TRUE(d.find("#108") != std::string::npos);
 
-  // Reordering the VIEW must not renumber: #1 still labels "one".
+  // Reordering the VIEW must not renumber: the number belongs to the content.
   app.update([](AppState& s) {
     std::reverse(s.terminals.begin(), s.terminals.end());
     s.term_order = {"108", "107"};
   });
-  EXPECT_TRUE(app.term_display_no_for_test("107") == std::string("1"));
-  EXPECT_TRUE(app.term_display_no_for_test("108") == std::string("2"));
+  EXPECT_TRUE(app.term_display_no_for_test("107") == std::string("107"));
+  EXPECT_TRUE(app.term_display_no_for_test("108") == std::string("108"));
 }
 
 // The 文件 button uploads (a DOM-adapter binding opens the chooser) instead of
