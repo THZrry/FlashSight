@@ -10136,16 +10136,26 @@ VNodePtr UiApp::build_side_panel() {
               e.contains("toolCalls") && e["toolCalls"].is_array() &&
               !e["toolCalls"].empty();
           if (text.empty() && !has_tools) continue;
-          H row_h = el("div", "sap-msg " + (role.empty() ? std::string("note") : role));
-          row_h.add(el("div", "sap-role").text(role));
-          if (role == "assistant" && !text.empty()) {
-            // The subagent's answer is markdown like the main one. It used to be
-            // dumped into a <pre>, so headings, lists and code fences were shown
-            // as literal source.
-            std::vector<H> blocks = comp::markdown_blocks(text, nullptr, nullptr);
-            for (size_t b = 0; b < blocks.size(); ++b) row_h.add(blocks[b]);
-          } else if (!text.empty()) {
-            row_h.add(el("pre", "sap-body").text(text));
+          // RENDER IT AS A CONVERSATION, not as a bespoke panel.
+          //
+          // The subagent page used to hand-roll its own row: a role label, a
+          // <pre> for the user turn, markdown only for the assistant, and tool
+          // blocks appended flat. It showed the same data in a different shape
+          // from the main transcript - "侧边栏看子代理的体验和主会话一样好"
+          // was the request, and the fix is to reuse the SAME renderer.
+          //
+          // A message is built from the stored entry and handed to
+          // comp::chat_message, so bubbles, the work-log fold, thinking blocks,
+          // markdown and tool rows all behave exactly like the main chat. The
+          // callbacks a subagent cannot use (fork/rollback/context menu) are
+          // passed as null.
+          comp::ChatMsg cm;
+          cm.role = role.empty() ? std::string("system") : role;
+          cm.text = text;
+          cm.uid = next_live_uid_++;
+          cm.rev = next_msg_rev_++;
+          if (role == "assistant") {
+            cm.work_open = det->tools_open;
           }
           if (has_tools) {
             for (size_t c = 0; c < e["toolCalls"].size(); ++c) {
@@ -10180,10 +10190,18 @@ VNodePtr UiApp::build_side_panel() {
                 tb.input = cut_display(dump_safe(args, 2), 6000,
                                        "\n… (输入已截断)");
               }
-              row_h.add(comp::tool_block(tb, nullptr, nullptr));
+              cm.tools.push_back(tb);
             }
           }
-          body.add(row_h);
+          EventFn sub_toggle = [this, sub_id](const std::string&) {
+            std::map<std::string, AppState::SubagentDetail>::iterator dit =
+                st_.subagent_details.find(sub_id);
+            if (dit == st_.subagent_details.end()) return;
+            dit->second.tools_open = !dit->second.tools_open;
+            render();
+          };
+          body.add(comp::chat_message(cm, nullptr, sub_toggle, sub_toggle,
+                                      nullptr, nullptr, nullptr, nullptr, false));
         }
       } else {
         body.add(comp::empty_state(tr("这个子代理还没有对话记录。"), "", nullptr));

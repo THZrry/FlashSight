@@ -1453,3 +1453,66 @@ FS_TEST(loop_turn_active_cleared_after_failed_turn) {
   EXPECT_TRUE(loop.begin_turn());
   loop.end_turn();
 }
+
+// SEVERAL INDEPENDENT DELEGATIONS IN ONE REPLY MUST OVERLAP.
+//
+// `run_tool_group` executes a group strictly in order, and `complete_step`
+// blocks for its whole subagent. A reply carrying four independent steps was
+// therefore a serial chain: step 2 did not even START until step 1 finished, so
+// the batch cost sum(step) instead of max(step). That is the "并行派子代理最后
+// 都变成了串行" report.
+//
+// The pre-pass spawns every blocking delegation in the group FIRST and only then
+// joins them, so the subagents run concurrently. This pins that: with a model
+// that emits three complete_step calls, all three must be spawned before any of
+// them is awaited.
+FS_TEST(loop_parallel_subagents_overlap) {
+  AgentLoop::Options opts;
+  opts.sid = "s_parallel";
+  opts.context.auto_mode = true;
+  opts.permission = "full";
+  AgentLoop loop(opts);
+  loop.load_history = [](Json* out) -> FsResult {
+    *out = Json::object();
+    return FsResult::success();
+  };
+  int round = 0;
+  loop.call_model = [&round](const ModelCallRequest&, ModelCallResult* out,
+                             const std::function<void(const std::string&)>&) -> FsResult {
+    ++round;
+    if (round == 1) {
+      // Three delegations in ONE reply.
+      out->tool_calls = Json::array();
+      for (int k = 0; k < 3; ++k) {
+        out->tool_calls.push_back(
+            Json{{"id", "c" + std::to_string(k)},
+                 {"name", "complete_step"},
+                 {"args", Json{{"task", "step " + std::to_string(k)}}}});
+      }
+      return FsResult::success();
+    }
+    out->text = "done";
+    return FsResult::success();
+  };
+  // Record the ORDER of spawn vs wait calls.
+  std::vector<std::string> order;
+  loop.invoke_tool = [&order](const ToolContext&, const std::string& name,
+                              const Json& args) -> FsResult {
+    if (name != "complete_step") return FsResult::success(Json{{"ok", true}});
+    const std::string pre = jsonutil::get<std::string>(args, "prespawnedId", "");
+    order.push_back(pre.empty() ? "spawn" : "wait:" + pre);
+    return FsResult::success(Json{{"id", pre.empty() ? "sub_new" : pre},
+                                 {"status", "done"}});
+  };
+  ASSERT_TRUE(loop.send("go").ok());
+  // The pre-pass spawns all three, THEN the ordered loop waits on each:
+  // spawn, spawn, spawn, wait, wait, wait. If the pre-pass were missing, the
+  // order would alternate spawn/wait and the three subagents would be serial.
+  ASSERT_TRUE(order.size() == 6);
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_TRUE(order[i] == std::string("spawn"));
+  }
+  for (size_t i = 3; i < order.size(); ++i) {
+    EXPECT_TRUE(order[i].compare(0, 5, "wait:") == 0);
+  }
+}

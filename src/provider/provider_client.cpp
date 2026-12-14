@@ -287,7 +287,7 @@ FsResult ProviderClient::chat_openai_chat(const ChatRequest& req, ChatResponse* 
   std::string effort = wire_thinking(req.thinking);
   if (!effort.empty()) body["reasoning_effort"] = effort;
   body["temperature"] = req.temperature;
-  body["max_tokens"] = req.max_tokens;
+  if (req.limit_output_tokens) body["max_tokens"] = req.max_tokens;
   body["stream"] = req.stream;
   if (req.stream) {
     // Without this a streamed reply carries no usage block, so every streamed
@@ -505,7 +505,7 @@ FsResult ProviderClient::chat_openai_response(const ChatRequest& req, ChatRespon
   // OpenAI-Responses provider did nothing.
   std::string effort = wire_thinking(req.thinking);
   if (!effort.empty()) body["reasoning"] = Json{{"effort", effort}};
-  body["max_output_tokens"] = req.max_tokens;
+  if (req.limit_output_tokens) body["max_output_tokens"] = req.max_tokens;
   body["stream"] = req.stream;
 
   HttpRequest http;
@@ -647,13 +647,18 @@ FsResult ProviderClient::chat_anthropic(const ChatRequest& req, ChatResponse* ou
       else if (lvl == "low") budget = 2048;
       else if (lvl == "high") budget = 8192;
       else if (lvl == "max" || lvl == "xhigh" || lvl == "extra-high") budget = 16384;
-      if (req.max_tokens > 0 && budget >= req.max_tokens) budget = req.max_tokens / 2;
+      if (req.limit_output_tokens && req.max_tokens > 0 && budget >= req.max_tokens) {
+        budget = req.max_tokens / 2;
+      }
       if (budget > 0) {
         body["thinking"] = Json{{"type", "enabled"}, {"budget_tokens", budget}};
       }
     }
   }
-  body["max_tokens"] = req.max_tokens;
+  // Anthropic REQUIRES max_tokens. Sending our guessed 4096 truncated long
+  // answers for the same reason as above, so an unbounded call asks for the
+  // largest value the API accepts and lets the model stop on its own.
+  body["max_tokens"] = req.limit_output_tokens ? req.max_tokens : 64000;
   if (!req.tools.is_null() && !req.tools.empty()) body["tools"] = req.tools;
   body["stream"] = req.stream;
 
@@ -757,15 +762,16 @@ FsResult ProviderClient::chat_anthropic(const ChatRequest& req, ChatResponse* ou
     Json content = j.contains("content") && j["content"].is_array()
                        ? j["content"] : Json::array();
     std::string text;
+    // The non-streaming body carries the reason too; without it a truncated
+    // answer looked identical to a finished one.
+    std::string sr = jsonutil::get<std::string>(j, "stop_reason", "");
+    if (!sr.empty()) out->stop_reason = sr;
     for (auto& c : content) {
       if (c.is_object() && jsonutil::get<std::string>(c, "type", "") == "text") {
         text += jsonutil::get<std::string>(c, "text", "");
       }
     }
     out->text = text;
-    // Non-streaming Anthropic body: the reason sits at the top level.
-    std::string sr = jsonutil::get<std::string>(j, "stop_reason", "");
-    if (!sr.empty()) out->stop_reason = sr;
     Json u = j.contains("usage") && j["usage"].is_object() ? j["usage"] : Json::object();
     out->in_tokens = jsonutil::get_int(u, "input_tokens", 0);
     out->out_tokens = jsonutil::get_int(u, "output_tokens", 0);
@@ -793,6 +799,7 @@ FsResult ProviderClient::test_connection(ChatResponse* out,
   msg["role"] = "user";
   msg["content"] = "ping";
   req.messages = Json::array({msg});
+  req.limit_output_tokens = true;
   req.max_tokens = 8;
   req.stream = false;
   return chat(req, out, nullptr);

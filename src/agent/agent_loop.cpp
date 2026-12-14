@@ -1,6 +1,7 @@
 // agent_loop.cpp - Agent 主循环状态机实现
 #include "agent_loop.hpp"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,14 @@ const char* loop_state_str(LoopState s) {
   return "idle";
 }
 
+// Did the ENDPOINT stop the reply because it ran out of output room?
+//
+// Both OpenAI ("length") and Anthropic ("max_tokens") report it this way, and
+// it is the one stop reason that means "the answer is incomplete" rather than
+// "the model chose to stop".
+bool stop_reason_is_truncation(const std::string& raw) {
+  return raw == "length" || raw == "max_tokens" || raw == "max_output_tokens";
+}
 AgentLoop::AgentLoop(Options opts)
     : opts_(std::move(opts)), overfit_(OverfitDetector::Options()) {
   // 默认关（agent-loop.md §5）：Options 的默认构造已是 enabled=false。
@@ -578,6 +587,54 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
       t["streaming"] = false;
     }
   }
+  // ---- PARALLEL SUBAGENT PRE-PASS -----------------------------------------
+  //
+  // One assistant reply can carry several INDEPENDENT delegation calls ("these
+  // four steps do not depend on each other"). Executing the group strictly in
+  // order made that a serial chain: `complete_step` blocks for its whole
+  // subagent, so step 2 did not even start until step 1 had finished - N steps
+  // cost sum(step) instead of max(step), which is exactly the "并行派子代理最后
+  // 都变成了串行" report.
+  //
+  // Every blocking delegation in the group is spawned FIRST (non-blocking), then
+  // joined one at a time below. The join is cheap: the work already overlaps.
+  // Only `complete_step` / `subagent_spawn(wait:true)` are affected; every other
+  // tool keeps the strict in-order contract (a write must follow the read that
+  // produced it).
+  std::map<std::string, std::string> prespawned;  // callId -> subagent id
+  if (calls.size() > 1 && invoke_tool) {
+    for (size_t i = 0; i < calls.size(); ++i) {
+      if (!calls[i].is_object()) continue;
+      Json n = prompt::normalize_tool_call(
+          calls[i], "call_" + std::to_string(turn_started_ms_) + "_" + std::to_string(i));
+      std::string nm = jsonutil::get<std::string>(n, "name", "");
+      if (nm != "complete_step" && nm != "subagent_spawn") continue;
+      Json a = n.contains("args") ? n["args"] : Json::object();
+      // `complete_step` implies wait; `subagent_spawn` only blocks when asked.
+      const bool blocks = nm == "complete_step" || jsonutil::get<bool>(a, "wait", false);
+      if (!blocks) continue;
+      Json spawn_args = a;
+      spawn_args["wait"] = false;
+      ToolContext ctx;
+      ctx.sid = opts_.sid;
+      ctx.pid = opts_.pid;
+      ctx.cwd = opts_.cwd;
+      ctx.auto_mode = opts_.context.auto_mode;
+      ctx.permission = opts_.permission;
+      ctx.approved = true;
+      ctx.thinking_lang = opts_.thinking_lang;
+      ctx.cancel = [this]() {
+        return abort_requested_.load() ||
+               (opts_.external_cancel && opts_.external_cancel());
+      };
+      ctx.emit = [this](const std::string& e, const Json& pl) { emit(e, pl); };
+      FsResult sr = invoke_tool(ctx, nm, spawn_args);
+      std::string sub_id = sr.ok() ? jsonutil::get<std::string>(sr.data, "id", "") : "";
+      if (sub_id.empty()) continue;  // fall back to the in-order path
+      prespawned[jsonutil::get<std::string>(n, "id", "")] = sub_id;
+    }
+  }
+
   for (size_t i = 0; i < calls.size(); ++i) {
     Json call = calls[i];
     if (!call.is_object()) continue;
@@ -729,7 +786,14 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
     }
 
     current_call_id_ = call_id;
-    FsResult tr = execute_tool(name, args);
+    // A delegation already spawned by the parallel pre-pass: hand its id down
+    // so the tool layer WAITS for it instead of spawning a second subagent.
+    Json exec_args = args;
+    {
+      std::map<std::string, std::string>::const_iterator pit = prespawned.find(call_id);
+      if (pit != prespawned.end()) exec_args["prespawnedId"] = pit->second;
+    }
+    FsResult tr = execute_tool(name, exec_args);
     if (!tr.ok()) {
       // Tool infrastructure failure (not a tool-level error): stop the turn but
       // keep the transcript so the user can continue.
@@ -1464,6 +1528,34 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
                                   {"error", why}});
     state_ = LoopState::kTurnDone;
     return r;
+  }
+
+  // A SERVER-SIDE truncation is not a finished answer: the model hit its own
+  // output ceiling and stopped mid-thought. Ask it to CONTINUE in the same turn
+  // instead of handing the user a clipped reply they have to re-request.
+  //
+  // The client never truncates (see ChatRequest::limit_output_tokens), so a
+  // "length"/"max_tokens" stop can only come from the endpoint.
+  int truncation_continues = 0;
+  while (stop_reason_is_truncation(result.stop_reason) && truncation_continues < 3 &&
+         !abort_requested_.load() && !(opts_.external_cancel && opts_.external_cancel())) {
+    ++truncation_continues;
+    if (!result.text.empty()) {
+      messages.push_back(Json{{"role", "assistant"}, {"content", result.text}});
+    }
+    messages.push_back(Json{{"role", "user"},
+                            {"content", "Your previous reply was cut off by the output limit. "
+                                        "Continue EXACTLY where it stopped - no preamble, "
+                                        "no repetition of what you already wrote."}});
+    ModelCallResult more;
+    FsResult mr = call_model_once(messages, tools, &more);
+    if (!mr.ok() || !more.error.empty()) break;  // the failure path below reports it
+    result.text += more.text;
+    result.thinking += more.thinking;
+    result.stop_reason = more.stop_reason;
+    result.tool_calls = more.tool_calls;
+    result.in_tokens += more.in_tokens;
+    result.out_tokens += more.out_tokens;
   }
 
   int rounds = 0;

@@ -1716,10 +1716,19 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .tb-body.tb-prose { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Thin bars on both axes, thumb appearing on hover: a transcript full of tool
    rows must not read as a stack of rails. */
+/* `scrollbar-gutter: stable` + an always-present (dim) thumb.
+  
+   The thumb used to be `transparent` and only appear on :hover. That made the
+   scrollbar take 8px of layout space the moment the pointer entered, which
+   re-wrapped a `white-space: pre` body, clamped its scrollTop and froze the
+   auto-follow of a RUNNING tool ("hover 后正在运行的工具的滚动进度条会停住").
+   Reserving the gutter and only changing the thumb COLOUR keeps the layout -
+   and therefore the scroll position - identical in both states. */
 .tb-body::-webkit-scrollbar { width: 8px; height: 8px; }
 .tb-body::-webkit-scrollbar-track { background: transparent; }
-.tb-body::-webkit-scrollbar-thumb { background: transparent; border-radius: 4px; }
+.tb-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 .tb-body:hover::-webkit-scrollbar-thumb { background: var(--border-strong); }
+.tb-body { scrollbar-gutter: stable; scrollbar-color: var(--border) transparent; }
 .tb-body:hover { scrollbar-color: var(--border-strong) transparent; }
 
 /* A turn that stopped on an error: the partial answer stays, this says why. */

@@ -732,8 +732,17 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       // exactly the context cost delegation exists to avoid.
       if (kind == "complete-step") wait = true;
       std::string id;
-      FsResult r = subagent_spawn(sid, kind, task, model, 1, timeout, &id);
-      if (!r.ok()) return r;
+      // Already spawned by AgentLoop's parallel pre-pass: do NOT spawn a second
+      // one, just wait for the existing subagent. This is what makes several
+      // independent delegations in one reply actually overlap.
+      const std::string prespawned = jsonutil::get<std::string>(args, "prespawnedId", "");
+      if (!prespawned.empty()) {
+        id = prespawned;
+        wait = true;
+      } else {
+        FsResult r = subagent_spawn(sid, kind, task, model, 1, timeout, &id);
+        if (!r.ok()) return r;
+      }
       // A step-scoped subagent: remember which checklist item it implements, so
       // the panel can show "step 3/7" and the item is ticked when it reports
       // back. The link lives here (host state), not in the prompt.
@@ -789,6 +798,58 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       }
       Json res = Json{{"id", id}, {"kind", kind}, {"status", "running"}};
       if (!step.empty()) res["step"] = step;
+      if (out) *out = res;
+      return FsResult::success(res);
+    }
+    if (op == "waitMany") {
+      // Wait for a BATCH of subagents that were spawned together.
+      //
+      // The model routinely emits several independent `complete_step` calls in
+      // one reply ("these four steps do not depend on each other"). Spawning
+      // them one at a time with wait=true made that a serial chain: each call
+      // blocked for its whole subagent before the next one even started. The
+      // batch is spawned first (wait=false) and joined here, so N steps take
+      // max(step) instead of sum(step).
+      std::vector<std::string> ids;
+      if (args.contains("ids") && args["ids"].is_array()) {
+        for (auto& v : args["ids"]) {
+          if (v.is_string()) ids.push_back(v.get<std::string>());
+        }
+      }
+      const int64_t timeout = jsonutil::get_int(args, "timeoutMs", 0);
+      const int64_t kPollMs = 50;
+      int64_t waited = 0;
+      std::vector<Json> results(ids.size(), Json::object());
+      for (;;) {
+        bool all_done = true;
+        {
+          std::lock_guard<std::recursive_mutex> host_lock(lock());
+          for (size_t i = 0; i < ids.size(); ++i) {
+            const SubagentRecord* rec = subagents_.find(ids[i]);
+            if (rec && rec->status != SubagentStatus::kRunning) {
+              results[i] = Json{{"id", ids[i]},
+                                {"status", rec->failed ? "failed" : "done"}};
+              if (rec->failed) results[i]["failed"] = true;
+              if (!rec->summary.empty()) results[i]["summary"] = rec->summary;
+            } else {
+              all_done = false;
+            }
+          }
+        }
+        if (all_done) break;
+        if (cancel_flag && cancel_flag()) {
+          for (size_t i = 0; i < ids.size(); ++i) subagent_cancel(ids[i]);
+          break;
+        }
+        if (timeout > 0 && waited >= timeout) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
+        waited += kPollMs;
+      }
+      for (size_t i = 0; i < results.size(); ++i) {
+        if (results[i].empty()) results[i] = Json{{"id", ids[i]}, {"status", "running"}};
+      }
+      Json res = Json{{"results", Json::array()}};
+      for (size_t i = 0; i < results.size(); ++i) res["results"].push_back(results[i]);
       if (out) *out = res;
       return FsResult::success(res);
     }

@@ -24,7 +24,15 @@ struct ChatRequest {
   // Empty = do not send the field at all (a model without levels rejects it).
   std::string thinking;
   double temperature = 0.7;
-  int64_t max_tokens = 4096;
+  // NO `max_tokens` IS SENT BY DEFAULT. The client cannot know the model's real
+  // output budget, and guessing produced "回答被截断（达到输出长度上限）" on long
+  // answers: the request asked for 4096 and the endpoint obliged. With the field
+  // absent the provider applies the model's own default.
+  //
+  // A caller that really needs a bound (the one-token connection test) sets
+  // `limit_output_tokens`; that is the ONLY path that emits the field.
+  bool limit_output_tokens = false;
+  int64_t max_tokens = 4096;   // honoured only when limit_output_tokens
   bool stream = true;
   // 会话亲和 id（kPlan 套餐自动带 x-opencode-session；opencode 实证：亲和/路由 id，非 token）
   std::string session_id;

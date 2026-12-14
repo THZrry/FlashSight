@@ -3818,4 +3818,18 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **stop_reason 中断原因**：provider 的 `finish_reason` / `stop_reason` 之前**完全没有解析**，中转站中途断流和模型正常结束无法区分。现在 OpenAI 流式/非流式、Anthropic 流式/非流式四处都解析到 `ChatResponse::stop_reason` → `ModelCallResult` → turn 的 `stopReason` → `turn.done` 事件。UI 在气泡下方渲染 `turn-stop` 信息条（“回答被截断（达到输出长度上限）”等），**不是**红色错误条；`stop`/`end_turn` 等正常结束不显示。消息菜单新增 `retry`：找到这条回答对应的用户问题**重新发送**，旧（截断的）轮次留在历史里作为记录，UI 不写任何东西。
   - **验证**：547 用例 4789 检查全过。新增 `provider_client_records_stop_reason`（OpenAI + Anthropic）、`session_and_turn_carry_schema_version`、`uiapp_live_uid_never_collides_with_stored_index`、`uiapp_reasoning_is_not_rendered_twice`、`uiapp_stop_reason_is_informational_not_an_error`、`uiapp_normal_stop_reason_is_silent`。
   - **过程中自己引入并修掉的 bug**：`ensure_turn_message` 被误删 `m.push_back(a);` → 返回空 vector 的 `back()`，`uiapp_background_session_events_are_isolated` SEGV；`turn_to_message` 末尾重复 `return m;` 让清理代码变死代码；`provider_client.cpp` 的 Anthropic 非流式分支误删 `Json u = ...` 导致 `u` 未声明。
-  - **未验证**：没有 GUI 手动验证。`blocks` 目前只写不读（保留给后续渲染重构），`schemaVersion`/`v` 也还没有分支读取——它们的价值是让**以后**的格式改动可安全落地。
+
+<182>(FIX): 并行子代理真并行 + 客户端不再自己截断 + 服务端截断自动续跑 + 子代理侧边栏复用主会话渲染 + hover 停住进度条。
+  - **并行子代理变串行（根因）**：`run_tool_group` 是**严格顺序**的 for 循环，而 `complete_step` 强制 `wait=true`。模型在一轮里发出 4 个独立步骤时，步骤 2 要等步骤 1 的整个子代理跑完才**开始**，所以 N 步的成本是 sum(step) 而不是 max(step)。这不是队列问题，是执行模型问题。
+    修法：`run_tool_group` 增加**并行预派**（pre-pass）。当一组里有多于一个调用时，先把所有**阻塞型**委派（`complete_step` / `subagent_spawn(wait:true)`）以 `wait=false` 全部 spawn 出来，按 `callId -> subagentId` 记在 `prespawned`；随后仍按原顺序执行，执行到这些调用时把 `prespawnedId` 传给工具层，工具层**不再 spawn**、只等待已有的那个。其它工具保持严格顺序（写必须跟在产出它的读之后）。`AgentHost` 新增 `subagent_op(op="waitMany")` 供批量等待。
+  - **客户端自己截断（用户明确反对）**：`ChatRequest::max_tokens` 默认 4096 并且**无条件发给服务端**，所以每个长回答都被自己的请求截断——"回答被截断（达到输出长度上限）"是客户端造成的。
+    修法：新增 `limit_output_tokens` 开关，**默认 false = 根本不发这个字段**，由服务端用模型自己的默认值。唯一需要上限的是连接测试（`req.limit_output_tokens = true; req.max_tokens = 8`）。Anthropic 的 `max_tokens` 是必填字段，无上限时发 64000（API 允许的最大值），让模型自己停；thinking 预算的钳制也改为只在 `limit_output_tokens` 时生效。
+  - **服务端截断不续跑**：`stop_reason` 是 `length`/`max_tokens` 时只显示一条信息，回答仍然是断的。
+    修法：`run_loop_impl` 在首次调用后检查 `stop_reason_is_truncation()`，命中就**在同一轮内**把已产出的文本作为 assistant 消息压回上下文，追加一条"从断点继续、不要复述"的 user 指令再请求，最多 3 次；文本/思考/tool_calls/usage 累加。中止或外部取消时立即停止。
+  - **子代理侧边栏与主会话不一致**：子代理页自己手搓了一套行（role 标签 + `<pre>` + 平铺的 tool_block），和主会话的渲染是两套代码。
+    修法：把存储的每条 transcript 条目构造成 `comp::ChatMsg` 后交给 `comp::chat_message`，于是气泡、工作日志折叠、思考块、markdown、工具行全部与主会话同一套；子代理用不到的 `fork`/`rollback`/右键菜单传 null。`SubagentDetail::tools_open` 默认改为 **true**（这个页面存在的意义就是审计过程，默认折叠反而看不到工具）。
+  - **hover 停住运行中工具的滚动进度条**：`.tb-body` 的滚动条 thumb 原本是 `transparent`、只在 `:hover` 变可见。指针进入时 8px 的滚动条**突然占位**，`white-space: pre` 的正文重新折行、`scrollTop` 被钳制，自动跟随就停了。
+    修法：`scrollbar-gutter: stable` 始终预留槽位，thumb 常态用 `--border`（暗但可见）、hover 只**换颜色**。布局在两个状态下完全相同，滚动位置不再被改变。
+  - **验证**：549 用例 4802 检查全过。新增 `loop_parallel_subagents_overlap`（断言顺序是 spawn×3 再 wait×3，而不是交替的 spawn/wait）。
+  - **过程中自己引入并修掉的 bug**：`agent_loop.cpp` 用了 `std::map` 但没 `#include <map>`；子代理页改造时残留 `row_h` 引用导致编译失败；`loop_parallel_subagents_overlap` 的断言一开始写成 `order.size()==3`（漏算执行阶段的 wait）。
+  - **未验证**：没有 GUI 手动验证。并行预派只覆盖 `complete_step` / `subagent_spawn(wait:true)`，其它工具仍是严格顺序；`subagent_op(waitMany)` 已实现但当前没有调用方（预派路径用的是逐个等待）。

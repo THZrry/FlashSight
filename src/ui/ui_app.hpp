@@ -519,10 +519,13 @@ struct AppState {
   struct SubagentDetail {
     bool loaded = false;
     SubagentRow row;
-    // Show every tool call's input/result expanded in the transcript. A single
-    // toggle keeps the record readable by default while still making the work
-    // inspectable (the panel previously printed tool NAMES only).
-    bool tools_open = false;
+    // Show every tool call's input/result expanded in the transcript.
+    //
+    // The page EXISTS to let someone audit what the subagent did, so the work
+    // log starts OPEN here - unlike the main chat, where it folds so the answer
+    // stays readable. The transcript now renders through comp::chat_message, so
+    // this flag drives the same work-log fold the conversation uses.
+    bool tools_open = true;
     // Draft of the 引导 box, which lives HERE (the detail page), not on the
     // overview card: a text field inside a card that opens on click was both
     // misplaced and unreachable (the click bubbled into the card's navigation).
