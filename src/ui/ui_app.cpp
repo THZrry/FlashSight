@@ -1898,6 +1898,10 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
   // A turn that stopped on an error was persisted WITH the reason: the reload
   // must say why the answer ended instead of showing a silently clipped reply.
   m.error = jsonutil::get<std::string>(t, "error", "");
+  // A non-error stop ("length", "content_filter", ...) is not a failure, but it
+  // DOES explain a truncated answer. Kept in its own field so the bubble can
+  // show it as an informational line rather than as a red error.
+  m.stop_reason = jsonutil::get<std::string>(t, "stopReason", "");
   m.started_at = jsonutil::get_int(t, "startedAt", 0);
   m.ended_at = jsonutil::get_int(t, "ts", 0);
   m.rev = next_msg_rev_++;
@@ -2024,6 +2028,14 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
       m.thoughts.push_back(b);
     }
   }
+  // `thinking` and `thoughts` are the SAME reasoning in two shapes: `thinking`
+  // is the coalesced blob (what the provider returned) and `thoughts` is the
+  // segmented, position-tagged version. Older turns wrote both, and the render
+  // draws the blob when `thoughts` is empty - so a turn that had both showed
+  // the identical text TWICE ("thought 和 thinking 字段居然会重复同一段思考").
+  //
+  // Keep only one: the segmented form when it exists, the blob otherwise.
+  if (!m.thoughts.empty()) m.thinking.clear();
   return m;
 }
 
@@ -3078,7 +3090,7 @@ void UiApp::attach_live_turn(const std::string& sid) {
                            ? tr("自动继续 · 第 ") + itos(auto_round) + tr(" 轮")
                            : tr("自动继续");
             sys.rev = next_msg_rev_++;
-            sys.uid = s.history_total + static_cast<int64_t>(s.messages.size());
+            sys.uid = next_live_uid_++;
             s.messages.push_back(sys);
           }
           have_user = true;
@@ -3088,7 +3100,7 @@ void UiApp::attach_live_turn(const std::string& sid) {
           u.role = "user";
           u.text = user_text;
           u.rev = next_msg_rev_++;
-          u.uid = s.history_total + static_cast<int64_t>(s.messages.size());
+          u.uid = next_live_uid_++;
           s.messages.push_back(u);
         }
       }
@@ -3101,7 +3113,7 @@ void UiApp::attach_live_turn(const std::string& sid) {
       }
       comp::ChatMsg a;
       a.role = "assistant";
-      a.uid = s.history_total + static_cast<int64_t>(s.messages.size());
+      a.uid = next_live_uid_++;
       apply_live(&a);
       s.messages.push_back(a);
     });
@@ -4763,9 +4775,8 @@ void UiApp::append_stream_delta(const std::string& text) {
     m.streaming = true;
     m.rev = next_msg_rev_++;
     // Newest message in the session: distinct from every loaded turn.
-    m.uid = st_.history_total + static_cast<int64_t>(st_.messages.size());
+    m.uid = next_live_uid_++;
     st_.messages.push_back(m);
-    st_.history_total += 1;
   }
   st_.messages.back().text += text;
   st_.messages.back().streaming = true;
@@ -4791,6 +4802,7 @@ void UiApp::follow_history_if_pinned() {
 void UiApp::close_session_turn(std::vector<comp::ChatMsg>& msgs, int& total,
                                const std::string& reason,
                                bool create_if_missing) {
+  (void)total;  // no longer an id source; kept for the call sites' symmetry
   const int64_t now = now_ms();
   int last_assistant = -1;
   for (size_t i = msgs.size(); i-- > 0;) {
@@ -4860,7 +4872,7 @@ void UiApp::close_session_turn(std::vector<comp::ChatMsg>& msgs, int& total,
     m.ended_at = now;
     m.error = reason;
     m.rev = next_msg_rev_++;
-    m.uid = total + static_cast<int64_t>(msgs.size());
+    m.uid = next_live_uid_++;
     msgs.push_back(m);
     ++total;
   }
@@ -4880,7 +4892,7 @@ void UiApp::close_session_turn(std::vector<comp::ChatMsg>& msgs, int& total,
 //     message and it did not exist ("有时候不显示计时").
 // Creating it here fixes both at the source.
 static comp::ChatMsg& ensure_turn_message(std::vector<comp::ChatMsg>& m,
-                                          int& total, uint64_t* next_rev,
+                                          int64_t* next_uid, uint64_t* next_rev,
                                           int64_t now) {
   if (!m.empty() && m.back().role == "assistant" && m.back().streaming) {
     return m.back();
@@ -4894,9 +4906,8 @@ static comp::ChatMsg& ensure_turn_message(std::vector<comp::ChatMsg>& m,
   a.work_open = true;
   a.rev = (*next_rev)++;
   a.started_at = now;
-  a.uid = total + static_cast<int64_t>(m.size());
+  a.uid = (*next_uid)++;
   m.push_back(a);
-  ++total;
   return m.back();
 }
 
@@ -5021,7 +5032,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           int& total =
               is_active ? st_.history_total : views_.get_or_create(sid).history_total;
           comp::ChatMsg& msg =
-              ensure_turn_message(msgs, total, &next_msg_rev_, now_ms());
+              ensure_turn_message(msgs, &next_live_uid_, &next_msg_rev_, now_ms());
           apply_live(&msg.tools);
           msg.rev = next_msg_rev_++;
         }
@@ -5075,7 +5086,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         std::vector<comp::ChatMsg>& msgs =
             is_active ? st_.messages : views_.get_or_create(sid).messages;
         int& total = is_active ? st_.history_total : views_.get_or_create(sid).history_total;
-        comp::ChatMsg& msg = ensure_turn_message(msgs, total, &next_msg_rev_, now_ms());
+        comp::ChatMsg& msg = ensure_turn_message(msgs, &next_live_uid_, &next_msg_rev_, now_ms());
         if (msg.work_live_id != live_id) {
           msg.work_live.clear();
           msg.work_live_id = live_id;
@@ -5116,7 +5127,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         s.turn_running = true;
         s.suspended = false;
         comp::ChatMsg& msg =
-            ensure_turn_message(s.messages, s.history_total, &next_msg_rev_, now_ms());
+            ensure_turn_message(s.messages, &next_live_uid_, &next_msg_rev_, now_ms());
         msg.notices.push_back("自动继续（第 " + itos(round) + " 轮）" +
                               (reason.empty() ? "" : "：" + reason));
         msg.rev = next_msg_rev_++;
@@ -5129,7 +5140,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       vp->turn_running = true;
       vp->suspended = false;
       comp::ChatMsg& msg =
-          ensure_turn_message(vp->messages, vp->history_total, &next_msg_rev_, now_ms());
+          ensure_turn_message(vp->messages, &next_live_uid_, &next_msg_rev_, now_ms());
       msg.notices.push_back("自动继续（第 " + itos(round) + " 轮）" +
                             (reason.empty() ? "" : "：" + reason));
       msg.rev = next_msg_rev_++;
@@ -5250,7 +5261,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       }
       if (!target) {
         int& total = is_active ? st_.history_total : vp->history_total;
-        target = &ensure_turn_message(msgs, total, &next_msg_rev_, now_ms());
+        target = &ensure_turn_message(msgs, &next_live_uid_, &next_msg_rev_, now_ms());
       }
       if (target) {
         target->guidance.push_back(text);
@@ -5275,7 +5286,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       u.text = pending_guidance_text_;
       u.time = "刚刚";
       u.rev = next_msg_rev_++;
-      u.uid = total + static_cast<int64_t>(msgs.size());
+      u.uid = next_live_uid_++;
       msgs.push_back(u);
       ++total;
       pending_guidance_text_.clear();
@@ -5294,7 +5305,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         // The optimistic assistant bubble is created here, not in the send
         // click: a send that the backend turned into guidance starts no turn,
         // and an eager bubble would remain as a phantom empty answer.
-        ensure_turn_message(s.messages, s.history_total, &next_msg_rev_, now_ms());
+        ensure_turn_message(s.messages, &next_live_uid_, &next_msg_rev_, now_ms());
       });
     } else {
       vp->turn_running = true;
@@ -5302,7 +5313,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       vp->interrupted = false;
       vp->interrupt_reason.clear();
       insert_pending_user(vp->messages, vp->history_total);
-      ensure_turn_message(vp->messages, vp->history_total, &next_msg_rev_, now_ms());
+      ensure_turn_message(vp->messages, &next_live_uid_, &next_msg_rev_, now_ms());
     }
   } else if (event == "loop.resumed") {
     ++turn_epoch_by_sid_[sid.empty() ? st_.active_tab : sid];
@@ -5319,8 +5330,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         // 继续 does not emit turn.started, so the live stopwatch had no message
         // to hang on and only appeared after the first tool finished. Mark the
         // resumed answer streaming now.
-        comp::ChatMsg& msg = ensure_turn_message(
-            s.messages, s.history_total, &next_msg_rev_, now_ms());
+        comp::ChatMsg& msg = ensure_turn_message(s.messages, &next_live_uid_, &next_msg_rev_, now_ms());
         msg.streaming = true;
         msg.now_ms = now_ms();
         if (msg.started_at <= 0) msg.started_at = now_ms();
@@ -5331,8 +5341,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       vp->interrupt_reason.clear();
       vp->turn_running = true;
       vp->suspended = false;
-      comp::ChatMsg& msg = ensure_turn_message(
-          vp->messages, vp->history_total, &next_msg_rev_, now_ms());
+      comp::ChatMsg& msg = ensure_turn_message(vp->messages, &next_live_uid_, &next_msg_rev_, now_ms());
       msg.streaming = true;
       msg.now_ms = now_ms();
       if (msg.started_at <= 0) msg.started_at = now_ms();
@@ -5343,7 +5352,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     std::string text = jsonutil::get<std::string>(payload, "text", "");
     std::vector<comp::ChatMsg>& m = is_active ? st_.messages : vp->messages;
     int& total = is_active ? st_.history_total : vp->history_total;
-    comp::ChatMsg& msg = ensure_turn_message(m, total, &next_msg_rev_, now_ms());
+    comp::ChatMsg& msg = ensure_turn_message(m, &next_live_uid_, &next_msg_rev_, now_ms());
     const size_t after = msg.tools.size();
     if (!msg.thoughts.empty() && msg.thoughts.back().after == after &&
         msg.thoughts.back().streaming) {
@@ -5382,7 +5391,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // answers fused into one bubble. ensure_turn_message owns the creation so
     // every event that can open a turn (delta / tool.start / interim) agrees on
     // the message's defaults, including the work fold being open while it runs.
-    comp::ChatMsg& msg = ensure_turn_message(m, total, &next_msg_rev_, now_ms());
+    comp::ChatMsg& msg = ensure_turn_message(m, &next_live_uid_, &next_msg_rev_, now_ms());
     // The answer started: reasoning has ended, fold its segments.
     for (auto& tb : msg.thoughts) {
       if (!tb.streaming) continue;
@@ -5478,6 +5487,13 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       m.back().ended_at = be > 0 ? be : now_ms();
       if (bs > 0) m.back().started_at = bs;
       if (m.back().started_at <= 0) m.back().started_at = m.back().ended_at;
+      // The provider's own stop reason. A relay that cuts the stream mid-answer
+      // reports "length"/"content_filter" (or nothing while the text is visibly
+      // truncated); showing it explains the break instead of leaving a clipped
+      // answer that looks complete.
+      std::string stop_reason =
+          jsonutil::get<std::string>(payload, "stopReason", "");
+      if (!stop_reason.empty()) m.back().stop_reason = stop_reason;
       m.back().rev = next_msg_rev_++;
     }
     // A "send now" guidance whose turn finished before the abort landed: send
@@ -5549,7 +5565,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     std::vector<comp::ChatMsg>& m = is_active ? st_.messages : vp->messages;
     int& total = is_active ? st_.history_total : vp->history_total;
     if (!text.empty()) {
-      comp::ChatMsg& msg = ensure_turn_message(m, total, &next_msg_rev_, now_ms());
+      comp::ChatMsg& msg = ensure_turn_message(m, &next_live_uid_, &next_msg_rev_, now_ms());
       // The same round text ALREADY reached the answer through stream.delta: the
       // provider streams the narration like any other text, and the loop only
       // learns at the end of the round that it was narration. Leaving it there
@@ -5594,7 +5610,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     std::vector<comp::ChatMsg>& m = is_active ? st_.messages : vp->messages;
     int& total = is_active ? st_.history_total : vp->history_total;
     if (!name.empty()) {
-      comp::ChatMsg& msg = ensure_turn_message(m, total, &next_msg_rev_, now_ms());
+      comp::ChatMsg& msg = ensure_turn_message(m, &next_live_uid_, &next_msg_rev_, now_ms());
       // A tool starts: the reasoning segment that led to it is over.
       for (auto& th : msg.thoughts) {
         if (!th.streaming) continue;
@@ -5645,7 +5661,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // Same rule as tool.start: a tool.update can arrive for a turn whose
       // assistant message was never created (pure tool-call round), and the block
       // must still be recorded.
-      comp::ChatMsg& msg = ensure_turn_message(m, total, &next_msg_rev_, now_ms());
+      comp::ChatMsg& msg = ensure_turn_message(m, &next_live_uid_, &next_msg_rev_, now_ms());
       // Complete the block `tool.start` created for this call. Matching by name
       // is enough: the loop runs one tool at a time, so the newest unfinished
       // block with that name IS this call. Creating a second block here (the old
@@ -6258,7 +6274,7 @@ void UiApp::add_work_notice(const std::string& text) {
     sys.role = "system";
     sys.text = text;
     sys.rev = next_msg_rev_++;
-    sys.uid = s.history_total + static_cast<int64_t>(s.messages.size());
+    sys.uid = next_live_uid_++;
     s.messages.push_back(sys);
   });
 }
@@ -8917,8 +8933,7 @@ VNodePtr UiApp::build_session() {
         s.turn_running = true;
         s.stop_pending = false;
         // Start the stopwatch with the click, not with the first finished tool.
-        comp::ChatMsg& msg = ensure_turn_message(
-            s.messages, s.history_total, &next_msg_rev_, now_ms());
+        comp::ChatMsg& msg = ensure_turn_message(s.messages, &next_live_uid_, &next_msg_rev_, now_ms());
         msg.streaming = true;
         msg.now_ms = now_ms();
         if (msg.started_at <= 0) msg.started_at = now_ms();
@@ -11813,6 +11828,38 @@ void UiApp::turn_action(size_t message_index, const std::string& action) {
     render();
     return;
   }
+  if (action == "retry") {
+    // RE-ASK WITHOUT TOUCHING THE TRANSCRIPT.
+    //
+    // A relay that dropped mid-answer leaves a truncated reply. The user wants
+    // the same question asked again, not a new turn appended on top of a broken
+    // one - so this finds the USER message that produced this answer and sends
+    // its text again. Nothing is written to the session by the UI: the backend
+    // appends the new turn normally, and the old (truncated) one stays in
+    // history as the record of what happened.
+    std::string question;
+    for (size_t i = message_index; i-- > 0;) {
+      if (st_.messages[i].role == "user") {
+        question = st_.messages[i].text;
+        break;
+      }
+    }
+    if (question.empty()) {
+      toast(tr("找不到这条回答对应的问题"));
+      return;
+    }
+    if (st_.turn_running) {
+      toast(tr("本轮还在进行，等它结束再重新请求"));
+      return;
+    }
+    update([&](AppState& s) {
+      s.session_input = question;
+      s.interrupted = false;
+      s.interrupt_reason.clear();
+    });
+    send_message();
+    return;
+  }
 }
 
 void UiApp::fork_from_turn(const std::string& sid, const std::string& turn_id) {
@@ -14467,9 +14514,10 @@ void UiApp::send_message() {
       }
       if (from >= 0) {
         update([&](AppState& s) {
-          int dropped = static_cast<int>(s.messages.size()) - from;
+          // Only the MESSAGES are trimmed. `history_total` counts turns on disk
+          // and is no longer an id source (see next_live_uid_), so adjusting it
+          // here would desync paging from the file.
           s.messages.resize(static_cast<size_t>(from));
-          if (dropped > 0) s.history_total -= dropped;
         });
       }
       dispatch_message(sid, text, shown, attachments);
@@ -14518,7 +14566,7 @@ void UiApp::dispatch_message(const std::string& sid, const std::string& text,
     pending_guidance_sid_.clear();
     pending_guidance_text_.clear();
   }
-  int64_t next_live_uid = st_.history_total + static_cast<int64_t>(st_.messages.size());
+  int64_t next_live_uid = next_live_uid_++;
   update([&](AppState& s) {
     if (!likely_guidance) {
       // A new send after an interrupt is a new turn: the recovery bar is stale.
@@ -14535,7 +14583,6 @@ void UiApp::dispatch_message(const std::string& sid, const std::string& text,
       m.rev = next_msg_rev_++;
       m.uid = next_live_uid;
       s.messages.push_back(m);
-      s.history_total += 1;  // one more turn now exists on disk
     }
     if (resuming) {
       s.suspended = false;
@@ -14572,7 +14619,6 @@ void UiApp::dispatch_message(const std::string& sid, const std::string& text,
         m.rev = next_msg_rev_++;
         m.uid = next_live_uid;
         s.messages.push_back(m);
-        s.history_total += 1;
       }
       comp::ChatMsg a;
       a.role = "assistant";
@@ -14595,7 +14641,7 @@ void UiApp::dispatch_message(const std::string& sid, const std::string& text,
   // that would be another bubble to retract.
   int64_t wait_uid = -1;
   if (!likely_guidance) {
-    wait_uid = st_.history_total + static_cast<int64_t>(st_.messages.size());
+    wait_uid = next_live_uid_++;
     update([&](AppState& s) {
       s.hist_follow = true;
       if (!s.messages.empty() && s.messages.back().role == "assistant" &&
@@ -14702,7 +14748,6 @@ void UiApp::dispatch_message(const std::string& sid, const std::string& text,
                              m.interim.empty() && m.thinking.empty();
             if (user_echo || wait_echo) {
               s.messages.erase(s.messages.begin() + static_cast<long>(i));
-              if (user_echo && s.history_total > 0) s.history_total -= 1;
             } else {
               ++i;
             }
@@ -14737,7 +14782,7 @@ void UiApp::dispatch_message(const std::string& sid, const std::string& text,
 void UiApp::continue_with_guidance(const std::string& sid,
                                    const std::string& text) {
   if (sid.empty() || text.empty()) return;
-  int64_t user_uid = st_.history_total + static_cast<int64_t>(st_.messages.size());
+  int64_t user_uid = next_live_uid_++;
   update([&](AppState& s) {
     comp::ChatMsg u;
     u.role = "user";
@@ -14746,7 +14791,6 @@ void UiApp::continue_with_guidance(const std::string& sid,
     u.rev = next_msg_rev_++;
     u.uid = user_uid;
     s.messages.push_back(u);
-    s.history_total += 1;
     s.hist_follow = true;
     comp::ChatMsg a;
     a.role = "assistant";
@@ -14754,7 +14798,7 @@ void UiApp::continue_with_guidance(const std::string& sid,
     a.work_open = true;
     a.rev = next_msg_rev_++;
     a.started_at = now_ms();
-    a.uid = s.history_total + static_cast<int64_t>(s.messages.size());
+    a.uid = next_live_uid_++;
     s.messages.push_back(a);
   });
   follow_history_if_pinned();

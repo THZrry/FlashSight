@@ -153,6 +153,21 @@ bool text_is_blank(const std::string& s) {
   return true;
 }
 
+// Why a reply ended, in words. Anything unknown is shown verbatim: a relay's own
+// token is more useful than a generic "stopped".
+std::string stop_reason_text(const std::string& raw) {
+  if (raw.empty()) return std::string();
+  if (raw == "length" || raw == "max_tokens") {
+    return tr("回答被截断（达到输出长度上限）");
+  }
+  if (raw == "content_filter" || raw == "refusal") {
+    return tr("回答被内容策略中断");
+  }
+  if (raw == "stop" || raw == "end_turn" || raw == "stop_sequence") {
+    return std::string();  // a normal finish needs no explanation
+  }
+  return tr("结束原因：") + raw;
+}
 // ---------- buttons ----------
 
 H button(const std::string& label, EventFn on_click, const std::string& variant) {
@@ -997,6 +1012,19 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
     err.add(el("i", "fa fa-triangle-exclamation"));
     err.add(el("span", "te-text").text(tr("本轮中断：") + m.error));
     wrap.add(err);
+  }
+  // A NON-ERROR stop reason ("length", "content_filter", ...) is the one thing
+  // that explains a visibly truncated answer. It is informational, not a
+  // failure, so it gets its own quieter row instead of the red error bar.
+  //
+  // `stop_reason_text` returns "" for a NORMAL finish ("stop"/"end_turn"), and
+  // the row is skipped then: a note on every healthy reply is pure noise.
+  const std::string stop_note = stop_reason_text(m.stop_reason);
+  if (!stop_note.empty()) {
+    H stop = el("div", "turn-stop");
+    stop.add(el("i", "fa fa-circle-info"));
+    stop.add(el("span", "ts-text").text(stop_note));
+    wrap.add(stop);
   }
   H meta = el("div", "meta");
   // A USER message carries the time it was sent. An ASSISTANT message does NOT

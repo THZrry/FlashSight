@@ -677,4 +677,45 @@ FS_TEST(write_atomic_survives_concurrent_writers) {
     if (e.path().filename().string().find(".tmp") != std::string::npos) ++leftover;
   }
   EXPECT_EQ(leftover, 0);
+  EXPECT_EQ(leftover, 0);
+}
+
+// TURN SCHEMA VERSIONING.
+//
+// A new session declares `schemaVersion` and every turn written declares `v`,
+// so a future reader can branch on the format instead of sniffing for keys that
+// may or may not exist. A session from an older build has neither, and must
+// still load - that is the whole point of versioning rather than rewriting.
+FS_TEST(session_and_turn_carry_schema_version) {
+  fstest::TempDir td("schema");
+  FsApi api(ghc::filesystem::path(td.path()));
+  ghc::filesystem::path proj_dir = ghc::filesystem::path(td.path()) / "proj";
+  ghc::filesystem::create_directories(proj_dir);
+  FsResult pr = api.project_create(proj_dir.string());
+  ASSERT_TRUE(pr.ok());
+  std::string pid = pr.data["pid"].get<std::string>();
+  FsResult sr = api.session_new(pid, proj_dir.string());
+  ASSERT_TRUE(sr.ok());
+  std::string sid = sr.data["sid"].get<std::string>();
+  // The session declares its format (it lives in `meta`, which session_info
+  // forwards verbatim).
+  FsResult info = api.session_info(sid);
+  ASSERT_TRUE(info.ok());
+  ASSERT_TRUE(info.data.contains("meta"));
+  EXPECT_EQ((int)jsonutil::get_int(info.data["meta"], "schemaVersion", 0), 2);
+
+  // A turn written now declares the format it was written in.
+  Json turn = Json::object();
+  turn["role"] = "user";
+  turn["promptRaw"] = "hi";
+  ASSERT_TRUE(api.session_append_turn(sid, turn).ok());
+  FsResult turns = api.session_turns(sid, -1, 10);
+  ASSERT_TRUE(turns.ok());
+  ASSERT_TRUE(turns.data.contains("turns"));
+  const Json& arr = turns.data["turns"];
+  ASSERT_TRUE(arr.is_array() && arr.size() == 1);
+  EXPECT_EQ((int)jsonutil::get_int(arr[0], "v", 0), 2);
+  // A legacy turn has no `v`; a reader must treat that as v1 rather than
+  // rejecting the file. Assert the default the reader relies on.
+  EXPECT_EQ((int)jsonutil::get_int(Json::object(), "v", 1), 1);
 }

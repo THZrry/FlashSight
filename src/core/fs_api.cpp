@@ -232,6 +232,7 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
     }
     out->text = cresp.text;
     out->thinking = cresp.thinking;
+    out->stop_reason = cresp.stop_reason;
     out->tool_calls = cresp.tool_calls;
     out->in_tokens = cresp.in_tokens;
     out->out_tokens = cresp.out_tokens;
@@ -1733,6 +1734,26 @@ FsResult FsApi::session_turns(const std::string& sid, int before, int limit) {
   // Read only the shards covering [start,end): a page is 16-32 turns, not the
   // entire transcript.
   Json slice = store.load_turns_range(sid, start, end);
+  // EVERY turn must carry a turnId, including ones written before that field
+  // existed. fork / rollback / forget address a turn by id, so a legacy turn
+  // without one made those buttons report "这一轮没有可用的轮次 id" - and the
+  // user was clicking an OLD bubble, which is exactly the case that never had
+  // one.
+  //
+  // The synthesized id is derived from the turn's ABSOLUTE INDEX, so it is
+  // stable across reloads and pages (the same turn always gets the same id)
+  // without rewriting the file. New turns get a real `t_xxxxxx` on append.
+  if (slice.is_array()) {
+    for (size_t i = 0; i < slice.size(); ++i) {
+      if (!slice[i].is_object()) continue;
+      std::string tid = jsonutil::get<std::string>(slice[i], "turnId", "");
+      if (tid.empty()) {
+        slice[i]["turnId"] = "t_legacy_" +
+                             std::to_string(static_cast<long long>(start) +
+                                            static_cast<long long>(i));
+      }
+    }
+  }
   return FsResult::success(Json{{"turns", slice},
                                 {"start", start},
                                 {"total", total},

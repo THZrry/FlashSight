@@ -256,7 +256,7 @@ struct AppState {
   // `kHistoryPage` are loaded initially. Scrolling to the top asks for the
   // previous page; those turns are then FROZEN (one rev each, never re-parsed).
   // `history_total` is how many turns exist on disk, so the UI knows when it has
-  // reached the beginning.
+  // reached the beginning. It is NOT an id source: see `next_live_uid_`.
   int history_total = 0;
   // Absolute index (into the stored turn array) of the OLDEST loaded turn. This
   // is NOT messages.size(): a page can skip turns that are not user/assistant,
@@ -1611,6 +1611,20 @@ class UiApp {
   // Monotonic revision source: every mutation (a streamed delta, a fold toggle,
   // a freshly loaded history) takes a NEW number.
   uint64_t next_msg_rev_ = 1;
+  // Identity source for messages that are NOT on disk yet (the optimistic send,
+  // the streaming answer, a live guidance echo, a work notice).
+  //
+  // WHY A SEPARATE COUNTER. These used to be `history_total + messages.size()`,
+  // which is a DIFFERENT numbering space from a loaded turn's uid (its absolute
+  // index in the stored array). The two spaces overlap: with 3 turns on disk and
+  // 2 messages on screen, the next live message got uid 5 - which is also the
+  // uid of the 5th stored turn. `msg_nodes_` is keyed by (sid, uid), so the new
+  // bubble was handed the CACHED VNODE of an older turn: it rendered someone
+  // else's text, and its 分支 button carried THAT turn's id (or none at all).
+  //
+  // Live ids start far above any plausible stored index, so the two can never
+  // collide, and they are monotonic so an id is never reused within a session.
+  int64_t next_live_uid_ = 1000000000LL;
   // Cheap fingerprint of the fields that affect a message's rendering: sizes and
   // flags only, no string comparisons.
   static uint64_t message_sig(const comp::ChatMsg& m);

@@ -56,6 +56,14 @@ struct ChatResponse {
   std::string error;                  // 空 = 成功
   // Appended at the END so aggregate initializers keep their order.
   std::string thinking;
+  // WHY THE REPLY ENDED, verbatim from the provider: `finish_reason`
+  // ("stop"|"length"|"content_filter"|...) on OpenAI-shaped endpoints,
+  // `stop_reason` on Anthropic. Empty = the endpoint reported nothing.
+  //
+  // This used to be dropped on the floor, so a relay that cut the stream mid
+  // answer was indistinguishable from a model that simply finished: the turn
+  // looked complete and nothing told the user why it stopped.
+  std::string stop_reason;
 };
 
 // 流式 delta 回调（text delta；UI P4 接，本阶段先推测试订阅者）

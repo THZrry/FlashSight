@@ -98,6 +98,13 @@ FsResult SessionManager::new_session(const std::string& pid, const std::string& 
   meta["cwd"] = cwd.empty() ? path : cwd;
   meta["createdAt"] = clock_ ? clock_->now_ms() : WallClock().now_ms();
   meta["title"] = "";
+  // SESSION SCHEMA VERSION. Absent on sessions created by an older build, which
+  // is exactly how a reader tells them apart (v1 = flat turn fields, no
+  // `blocks`, reasoning possibly duplicated into `thinking`).
+  //
+  // Bumping this is what makes a future format change safe: the reader can
+  // branch on it instead of sniffing for keys that may or may not exist.
+  meta["schemaVersion"] = 2;
   Json defaults = Json::object();
   if (proj_->settings()) {
     defaults["model"] = proj_->settings()->get_value(kKeyNewSessionModel, "");
@@ -249,9 +256,15 @@ FsResult SessionManager::append_turn(const std::string& sid, const Json& turn) {
   Json t = turn;
   int64_t now = clock_ ? clock_->now_ms() : WallClock().now_ms();
   if (!t.contains("ts") || !t["ts"].is_number()) t["ts"] = now;
-  // Every turn needs a STABLE id: rollback / fork / forget all address a turn by
-  // it, and a turn without one could never be addressed at all (the previous
-  // version never wrote this field, so all three were dead on arrival).
+  // SCHEMA VERSION. Every turn written from now on declares the format it was
+  // written in, so a future reader can tell "old flat fields" from "a shape I
+  // understand" without guessing from which keys happen to be present.
+  //
+  // v2 = reasoning lives in `thoughts` only (never duplicated into `thinking`),
+  //      `blocks` carries the ordered narrative, and `stopReason` records why the
+  //      reply ended. Reader rule: absent `v` means v1 (legacy), which is read
+  //      exactly as before - nothing old is rewritten.
+  t["v"] = 2;
   if (!t.contains("turnId") || !t["turnId"].is_string() ||
       t["turnId"].get<std::string>().empty()) {
     t["turnId"] = "t_" + (rng_ ? rng_->hex(6) : XorShiftRandom(0).hex(6));

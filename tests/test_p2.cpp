@@ -142,6 +142,45 @@ FS_TEST(provider_client_openai_chat) {
   EXPECT_NE(net.requests[0].headers.count("Authorization"), 0ul);
 }
 
+// The provider's stop reason must survive the parse. It is the ONLY signal that
+// distinguishes "the model finished" from "the relay cut the stream mid-answer",
+// and it was dropped on the floor for every shape (OpenAI finish_reason,
+// Anthropic stop_reason, streaming and not).
+FS_TEST(provider_client_records_stop_reason) {
+  {
+    FakeNet net;
+    HttpResponse ok;
+    ok.status = 200;
+    ok.body = R"({"choices":[{"message":{"role":"assistant","content":"cut"},
+                   "finish_reason":"length"}],"usage":{}})";
+    net.responses.push_back(ok);
+    ProviderConn conn = make_conn("p1", ApiKind::kOpenAIChat, "https://api.test/v1");
+    ProviderClient client(conn, &net);
+    ChatRequest req;
+    req.model = "m";
+    req.messages = Json::array();
+    ChatResponse out;
+    ASSERT_TRUE(client.chat(req, &out, nullptr).ok());
+    EXPECT_EQ(out.stop_reason, std::string("length"));
+  }
+  {
+    // Anthropic puts it at the top level of the message object.
+    FakeNet net;
+    HttpResponse ok;
+    ok.status = 200;
+    ok.body = R"({"content":[{"type":"text","text":"cut"}],
+                   "stop_reason":"max_tokens","usage":{}})";
+    net.responses.push_back(ok);
+    ProviderConn conn = make_conn("p2", ApiKind::kAnthropic, "https://api.test/v1");
+    ProviderClient client(conn, &net);
+    ChatRequest req;
+    req.model = "m";
+    req.messages = Json::array();
+    ChatResponse out;
+    ASSERT_TRUE(client.chat(req, &out, nullptr).ok());
+    EXPECT_EQ(out.stop_reason, std::string("max_tokens"));
+  }
+}
 FS_TEST(provider_client_openai_response) {
   FakeNet net;
   HttpResponse ok;

@@ -3809,3 +3809,13 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **全局配置去锁只监听**：`ProviderStore` / `SettingsStore` 新增 `reload_if_changed()`（500ms stat 节流，对比 mtime+size），`list()`/`get()`/`get_value()` 先调它。两个实例改设置不再互相看不见，也不再需要跨进程锁；写仍是 `write_atomic`（pid+序号临时名 + rename）的 last-writer-wins。
   - **验证**：541 用例 4760 检查全过。新增 `usage_last_prompt_tokens_is_cached`（含“失败行不清水位”）、`provider_store_reloads_other_instance_edits`（A 改名，B 读到）。
   - **未验证**：五实例真实并发未复测；没有 GUI 手动验证。`config.json` 的写仍是 last-writer-wins，两个实例同时改**不同**键会丢一个——要彻底解决需要读-改-写版本号，是独立一轮。
+
+<181>(FIX): 旧气泡分支报“无轮次 id” + thinking/thoughts 重复 + turn 存储版本化 + stop_reason 中断原因。
+  - **旧气泡没有 turnId**：`append_turn` 才给 turn 盖 `turnId`，所以**旧会话里所有历史轮次都没有 id**，点旧气泡的 分支/回滚/忘记 必然报“没有可用的轮次 id”（用户点的正是之前的气泡）。`session_turns` 现在为缺 id 的 turn 合一个 `t_legacy_<绝对下标>`：稳定（同一轮每次都一样）、不重写文件、新轮仍用真 `t_xxxxxx`。
+  - **uid 两套编号空间重叠（vdom 缓存的真因）**：已加载 turn 的 uid = 它在存储数组里的**绝对下标**；而乐观/流式消息用 `history_total + messages.size()`——**另一个编号空间**。磁盘 3 轮 + 屏幕 2 条时，下一条 live 消息拿到 uid 5，正好也是第 5 个存储 turn 的 uid；`msg_nodes_` 以 `(sid, uid)` 为键，于是新气泡直接拿到那一轮的缓存 VNode（渲染出别人的文字，分支按钮带着别人的 id 或没有 id）。新增 `next_live_uid_`（从 1e9 起、单调），与存储下标永不重叠；`history_total` 回归纯计数，不再当 id 基数（`+= 1` / `-= dropped` 全部移除）。
+  - **thinking 与 thoughts 重复**：写入侧同时写 `thinking`（provider 返回的整块）和 `thoughts`（同一段思考按轮切分），读取侧两者都读，渲染在 `thoughts` 为空时回退到 `thinking`，于是同一段思考显示两遍。现在**只写一份**（有分段就写 `thoughts`，否则写 `thinking`），读取侧 `if (!m.thoughts.empty()) m.thinking.clear();` 兼容旧会话。
+  - **turn 存储版本化（向后兼容）**：会话 meta 加 `schemaVersion: 2`；每个新 turn 加 `v: 2`；新增有序 `blocks` 数组（`kind: thinking|interim|tool` + `after`），把“按 after 重建顺序”变成“直接声明顺序”，以后加新块类型不必再加平行数组。旧会话没有这两个字段 → 读作 v1，按原样加载，**不重写任何旧文件**。
+  - **stop_reason 中断原因**：provider 的 `finish_reason` / `stop_reason` 之前**完全没有解析**，中转站中途断流和模型正常结束无法区分。现在 OpenAI 流式/非流式、Anthropic 流式/非流式四处都解析到 `ChatResponse::stop_reason` → `ModelCallResult` → turn 的 `stopReason` → `turn.done` 事件。UI 在气泡下方渲染 `turn-stop` 信息条（“回答被截断（达到输出长度上限）”等），**不是**红色错误条；`stop`/`end_turn` 等正常结束不显示。消息菜单新增 `retry`：找到这条回答对应的用户问题**重新发送**，旧（截断的）轮次留在历史里作为记录，UI 不写任何东西。
+  - **验证**：547 用例 4789 检查全过。新增 `provider_client_records_stop_reason`（OpenAI + Anthropic）、`session_and_turn_carry_schema_version`、`uiapp_live_uid_never_collides_with_stored_index`、`uiapp_reasoning_is_not_rendered_twice`、`uiapp_stop_reason_is_informational_not_an_error`、`uiapp_normal_stop_reason_is_silent`。
+  - **过程中自己引入并修掉的 bug**：`ensure_turn_message` 被误删 `m.push_back(a);` → 返回空 vector 的 `back()`，`uiapp_background_session_events_are_isolated` SEGV；`turn_to_message` 末尾重复 `return m;` 让清理代码变死代码；`provider_client.cpp` 的 Anthropic 非流式分支误删 `Json u = ...` 导致 `u` 未声明。
+  - **未验证**：没有 GUI 手动验证。`blocks` 目前只写不读（保留给后续渲染重构），`schemaVersion`/`v` 也还没有分支读取——它们的价值是让**以后**的格式改动可安全落地。

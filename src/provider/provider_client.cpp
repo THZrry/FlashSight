@@ -359,6 +359,11 @@ FsResult ProviderClient::chat_openai_chat(const ChatRequest& req, ChatResponse* 
           const Json& ch = choices[0];
           // Some endpoints attach usage to the final content chunk instead.
           if (d.contains("usage")) apply_usage(d["usage"], out);
+          // finish_reason arrives on the LAST content chunk (and is null on all
+          // the others). Recording it is what lets the UI say WHY a reply ended
+          // instead of pretending a truncated stream was a finished answer.
+          std::string fr = jsonutil::get<std::string>(ch, "finish_reason", "");
+          if (!fr.empty()) out->stop_reason = fr;
           Json delta = ch.contains("delta") && ch["delta"].is_object()
                            ? ch["delta"] : Json::object();
           std::string reasoning =
@@ -432,6 +437,9 @@ FsResult ProviderClient::chat_openai_chat(const ChatRequest& req, ChatResponse* 
       if (out->thinking.empty()) {
         out->thinking = jsonutil::get<std::string>(msg, "reasoning", "");
       }
+      // Non-streaming replies carry the reason on the choice, not the message.
+      std::string fr = jsonutil::get<std::string>(choices[0], "finish_reason", "");
+      if (!fr.empty()) out->stop_reason = fr;
       // tool_calls（P3 解析执行）
       if (msg.contains("tool_calls") && msg["tool_calls"].is_array()) {
         out->tool_calls = msg["tool_calls"];
@@ -701,10 +709,17 @@ FsResult ProviderClient::chat_anthropic(const ChatRequest& req, ChatResponse* ou
             if (m.contains("usage") && m["usage"].is_object()) {
               out->in_tokens = jsonutil::get_int(m["usage"], "input_tokens", 0);
             }
-          } else if (type == "message_delta" && d.contains("usage") &&
-                     d["usage"].is_object()) {
-            out->out_tokens = jsonutil::get_int(d["usage"], "output_tokens",
-                                                out->out_tokens);
+          } else if (type == "message_delta") {
+            // Anthropic reports the reason here: {delta:{stop_reason:"end_turn"}}
+            // ("max_tokens", "stop_sequence", "tool_use", "refusal").
+            if (d.contains("delta") && d["delta"].is_object()) {
+              std::string sr = jsonutil::get<std::string>(d["delta"], "stop_reason", "");
+              if (!sr.empty()) out->stop_reason = sr;
+            }
+            if (d.contains("usage") && d["usage"].is_object()) {
+              out->out_tokens = jsonutil::get_int(d["usage"], "output_tokens",
+                                                  out->out_tokens);
+            }
           } else if (type == "error" && d.contains("error") &&
                      d["error"].is_object()) {
             out->error = jsonutil::get<std::string>(d["error"], "message",
@@ -748,6 +763,9 @@ FsResult ProviderClient::chat_anthropic(const ChatRequest& req, ChatResponse* ou
       }
     }
     out->text = text;
+    // Non-streaming Anthropic body: the reason sits at the top level.
+    std::string sr = jsonutil::get<std::string>(j, "stop_reason", "");
+    if (!sr.empty()) out->stop_reason = sr;
     Json u = j.contains("usage") && j["usage"].is_object() ? j["usage"] : Json::object();
     out->in_tokens = jsonutil::get_int(u, "input_tokens", 0);
     out->out_tokens = jsonutil::get_int(u, "output_tokens", 0);

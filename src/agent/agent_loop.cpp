@@ -1702,7 +1702,14 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
   Json asst_turn = Json::object();
   asst_turn["role"] = "assistant";
   asst_turn["streamSummary"] = result.text;
-  if (!result.thinking.empty()) asst_turn["thinking"] = result.thinking;
+  // REASONING IS STORED ONCE, in `thoughts` (segmented + position-tagged).
+  //
+  // This used to write BOTH `thinking` (the coalesced provider blob) and
+  // `thoughts` (the same text split per round), so a reloaded turn rendered the
+  // identical reasoning twice - the user's "thought 和 thinking 字段居然会重复
+  // 同一段思考". `thinking` is now only written when there is no segmented form
+  // to carry it (a provider that returns reasoning in one piece with no
+  // per-round deltas), which keeps the fallback renderer working.
   {
     std::lock_guard<std::mutex> lk(live_mu_);
     if (!live_thoughts_.empty()) {
@@ -1713,8 +1720,15 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
         t["streaming"] = false;
       }
       asst_turn["thoughts"] = thoughts;
+    } else if (!result.thinking.empty()) {
+      asst_turn["thinking"] = result.thinking;
     }
   }
+  // WHY THE REPLY ENDED. A relay that cuts the stream mid-answer reports
+  // "length"/"content_filter" (or nothing at all while the text is visibly
+  // truncated); recording it lets the UI explain the break instead of showing a
+  // silently clipped answer as if it were complete.
+  if (!result.stop_reason.empty()) asst_turn["stopReason"] = result.stop_reason;
   asst_turn["toolCalls"] = executed_calls_;
   // The between-tools narration: kept with the turn so the work log can render it
   // after a reload. Without it the model's own commentary on what it was doing
@@ -1726,6 +1740,60 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
       for (size_t i = 0; i < interim_after_.size(); ++i) afters.push_back(interim_after_[i]);
       asst_turn["interimAfter"] = afters;
     }
+  }
+  // ORDERED NARRATIVE (schema v2).
+  //
+  // The flat fields (`thoughts`/`interim`/`toolCalls`/`guidance`) each carry
+  // their own `after` index, which is enough to REBUILD the order but forces
+  // every future feature to re-derive it - and any new block type would need a
+  // new parallel array plus a new merge rule. `blocks` states the order
+  // directly: one array, each entry a tagged block, read top to bottom.
+  //
+  // The flat fields are still written so a v1 reader (an older build opening a
+  // new session, or a downgrade) keeps working; nothing reads `blocks` yet
+  // except the schema test.
+  {
+    Json blocks = Json::array();
+    Json thoughts_snapshot = asst_turn.contains("thoughts") ? asst_turn["thoughts"]
+                                                            : Json::array();
+    Json interim_snapshot = asst_turn.contains("interim") ? asst_turn["interim"]
+                                                          : Json::array();
+    Json calls_snapshot = executed_calls_.is_array() ? executed_calls_ : Json::array();
+    // Merge by `after`: at each position emit the thought, then the interim
+    // narration, then the tool call that followed it. Ties keep the order the
+    // loop produced them in (thought -> narration -> calls), which is what the
+    // live work log showed.
+    size_t ti = 0, ii = 0, ci = 0;
+    for (;;) {
+      int64_t t_after = ti < thoughts_snapshot.size()
+                            ? jsonutil::get_int(thoughts_snapshot[ti], "after", 0)
+                            : INT64_MAX;
+      int64_t i_after = ii < interim_snapshot.size()
+                            ? jsonutil::get_int(interim_snapshot[ii], "after", 0)
+                            : INT64_MAX;
+      int64_t c_pos = static_cast<int64_t>(ci);
+      if (ti >= thoughts_snapshot.size() && ii >= interim_snapshot.size() &&
+          ci >= calls_snapshot.size()) {
+        break;
+      }
+      if (t_after <= i_after && t_after <= c_pos && ti < thoughts_snapshot.size()) {
+        blocks.push_back(Json{{"kind", "thinking"},
+                              {"text", jsonutil::get<std::string>(thoughts_snapshot[ti], "text", "")},
+                              {"after", t_after}});
+        ++ti;
+      } else if (i_after <= c_pos && ii < interim_snapshot.size()) {
+        blocks.push_back(Json{{"kind", "interim"},
+                              {"text", jsonutil::get<std::string>(interim_snapshot[ii], "", "")},
+                              {"after", i_after}});
+        ++ii;
+      } else if (ci < calls_snapshot.size()) {
+        blocks.push_back(Json{{"kind", "tool"}, {"index", c_pos}});
+        ++ci;
+      } else {
+        break;
+      }
+    }
+    if (!blocks.empty()) asst_turn["blocks"] = blocks;
   }
   // Guidance injected mid-turn is part of the conversation; persist it so a
   // replay does not silently lose what the user told the model.
@@ -1762,7 +1830,8 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
   user_turn_persisted_ = false;
   emit("turn.done", Json{{"sid", opts_.sid}, {"summary", result.text},
                          {"startedAt", turn_started_ms_}, {"endedAt", ended_ms},
-                         {"usage", usage}, {"autoRound", this_auto_round}});
+                         {"usage", usage}, {"autoRound", this_auto_round},
+                         {"stopReason", result.stop_reason}});
   state_ = LoopState::kTurnDone;
   saved_valid_ = false;
   {

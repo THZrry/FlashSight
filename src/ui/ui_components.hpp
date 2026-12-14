@@ -156,6 +156,11 @@ void tool_block_cache_clear();
 // can be just "\n" or spaces; such a segment must not become a visible 思考 row.
 bool text_is_blank(const std::string& s);
 
+// Human text for a provider stop reason. "length" is the one users hit most (a
+// relay or a token cap cut the answer short), and "" must stay silent rather
+// than render an empty row.
+std::string stop_reason_text(const std::string& raw);
+
 struct ChatMsg {
   // One reasoning segment. `after` is the number of tool calls already executed
   // when it started, so the work log can interleave thinking and tools in
@@ -237,10 +242,11 @@ struct ChatMsg {
   // Project-relative path to this session's plan document. The work-log header
   // offers a direct "规划" link when set (no need to find the file elsewhere).
   std::string plan_path;
-  // Why a turn stopped early (provider error, tool crash). A failed turn still
-  // has its partial answer and work log; this line says what broke instead of
-  // leaving a permanently "streaming" bubble or a silent truncation.
   std::string error;
+  // The provider's own stop reason ("length", "content_filter", "end_turn",
+  // ...). NOT an error: the turn succeeded, but the reason explains a truncated
+  // answer. Rendered as an informational line under the bubble.
+  std::string stop_reason;
   // Bumped by whoever mutates this message. The chat view memoises one rendered
   // VNode per message and reuses it while this number is unchanged: a session
   // can hold hundreds of turns, and re-parsing every markdown block and

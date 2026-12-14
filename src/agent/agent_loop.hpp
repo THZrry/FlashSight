@@ -76,6 +76,11 @@ struct ModelCallResult {
   bool cache_known = false;  // false = the endpoint reported no cache figure
   // Appended at the END so existing aggregate initializers keep their order.
   std::string thinking;
+  // "stop" | "length" | "content_filter" | "tool_use" | "end_turn" | ...
+  // Verbatim from the provider; empty when it reported nothing. A relay that
+  // cuts the stream mid-answer leaves this set (or empty), and the UI uses it to
+  // say WHY the reply ended instead of pretending it was complete.
+  std::string stop_reason;
 };
 
 class AgentLoop {

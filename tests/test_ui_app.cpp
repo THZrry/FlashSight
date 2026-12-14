@@ -6147,4 +6147,111 @@ FS_TEST(uiapp_model_picker_without_provider_is_not_stuck_loading) {
   EXPECT_TRUE(app.state().model_picker_loaded);
   EXPECT_FALSE(dump_has(dom, "加载中"));
   EXPECT_TRUE(dump_has(dom, "没有可用的供应商"));
+  EXPECT_TRUE(dump_has(dom, "没有可用的供应商"));
+}
+
+// LIVE MESSAGE IDS MUST NOT COLLIDE WITH STORED TURN IDS.
+//
+// This is the regression behind "点之前的气泡说没有可用的轮次 id". A loaded
+// turn's uid is its ABSOLUTE INDEX in the stored array; an optimistic/streaming
+// message used to get `history_total + messages.size()`, a different numbering
+// space that OVERLAPS it. With 3 turns on disk and 2 messages on screen the next
+// live message got uid 5 - also the uid of the 5th stored turn - so msg_nodes_
+// (keyed by sid+uid) handed it that turn's cached VNode and that turn's actions.
+FS_TEST(uiapp_live_uid_never_collides_with_stored_index) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    // Pretend the session already has turns on disk and some are on screen.
+    s.history_total = 3;
+    for (int i = 0; i < 3; ++i) {
+      comp::ChatMsg m;
+      m.role = i % 2 == 0 ? "user" : "assistant";
+      m.text = "stored " + std::to_string(i);
+      m.uid = i;  // what turn_to_message assigns
+      s.messages.push_back(m);
+    }
+  });
+  // A live message must land ABOVE every stored index. The stream path is the
+  // one that creates a message from a backend event (no backend needed here).
+  app.on_backend_event_for_test(
+      "stream.delta", Json{{"sid", "sess_a"}, {"text", "live answer"}});
+  const auto& msgs = app.state().messages;
+  ASSERT_TRUE(!msgs.empty());
+  int64_t live = msgs.back().uid;
+  EXPECT_TRUE(live >= 1000000000LL);
+  // And it must be unique among what is on screen.
+  int same = 0;
+  for (size_t i = 0; i < msgs.size(); ++i) {
+    if (msgs[i].uid == live) ++same;
+  }
+  EXPECT_EQ(same, 1);
+}
+
+// `thinking` and `thoughts` are the same reasoning in two shapes. A stored turn
+// that has BOTH must render it once, not twice - the render falls back to the
+// blob only when there are no segments.
+FS_TEST(uiapp_reasoning_is_not_rendered_twice) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  Json t = Json{{"role", "assistant"},
+                {"streamSummary", "answer"},
+                {"thinking", "DEEP THOUGHT"},
+                {"thoughts", Json::array({Json{{"text", "DEEP THOUGHT"},
+                                            {"after", 0}}})}};
+  comp::ChatMsg m = app.turn_to_message_for_test(t, 0);
+  EXPECT_EQ(m.thoughts.size(), size_t(1));
+  // The blob is dropped when the segmented form exists; otherwise the message
+  // would show the identical text twice.
+  EXPECT_TRUE(m.thinking.empty());
+  EXPECT_TRUE(m.thinking.empty());
+}
+
+// A provider stop reason explains a truncated answer WITHOUT being an error.
+// It is stored with the turn, read back on reload, and rendered as its own
+// informational row - not the red 本轮中断 bar (that one is for real failures).
+FS_TEST(uiapp_stop_reason_is_informational_not_an_error) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  Json t = Json{{"role", "assistant"},
+                {"streamSummary", "half an ans"},
+                {"stopReason", "length"}};
+  comp::ChatMsg m = app.turn_to_message_for_test(t, 0);
+  EXPECT_EQ(m.stop_reason, std::string("length"));
+  // Not a failure: `error` stays empty, so the red bar does not appear.
+  EXPECT_TRUE(m.error.empty());
+  // The row renders with the human explanation, and it is NOT the error bar.
+  app.update([&](AppState& s) {
+    seed_session(s, "sess_a");
+    s.messages.push_back(m);
+  });
+  std::string d = dom.dump();
+  EXPECT_TRUE(d.find("turn-stop") != std::string::npos);
+  EXPECT_TRUE(d.find("回答被截断") != std::string::npos);
+  EXPECT_TRUE(d.find("turn-error") == std::string::npos);
+}
+
+// A normal finish must NOT produce a row: "stop"/"end_turn" is what every
+// healthy reply reports, and a note on all of them is noise.
+FS_TEST(uiapp_normal_stop_reason_is_silent) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  Json t = Json{{"role", "assistant"},
+                {"streamSummary", "done"},
+                {"stopReason", "end_turn"}};
+  comp::ChatMsg m = app.turn_to_message_for_test(t, 0);
+  app.update([&](AppState& s) {
+    seed_session(s, "sess_a");
+    s.messages.push_back(m);
+  });
+  EXPECT_TRUE(dom.dump().find("turn-stop") == std::string::npos);
 }

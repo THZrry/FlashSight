@@ -1734,7 +1734,23 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   font-size: 12px; line-height: 1.5;
 }
 .turn-error .fa { margin-top: 2px; }
+.turn-error .fa { margin-top: 2px; }
 .te-text { word-break: break-word; }
+
+/* A non-error stop reason ("length", "content_filter"): informational, so it
+   must NOT look like the red failure bar above. Muted border, muted text. */
+.turn-stop {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin-top: 8px; padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--text-faint);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text-dim);
+  font-size: 12px; line-height: 1.5;
+}
+.turn-stop .fa { margin-top: 2px; }
+.ts-text { word-break: break-word; }
 
 /* turn summary: unfolded, no border */
 .turn-summary { margin-top: 10px; }
