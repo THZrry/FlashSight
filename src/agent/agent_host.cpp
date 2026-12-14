@@ -458,9 +458,31 @@ ContextInput AgentHost::build_context(const std::string& sid, bool auto_mode,
     if (mem.is_object()) in.memory = mem;
   }
   in.os = platform_name();
+  // GIT SUMMARY: CACHED, and never inside the backend lock.
+  //
+  // This used to run `git rev-parse` + `git status` + `git rev-parse --show-toplevel`
+  // (THREE child processes) on EVERY send, while AgentHost::send held the shared
+  // backend lock. `model.allEnabled`, `session.turns` and every other panel read
+  // therefore queued behind three process spawns per send - which is exactly the
+  // "模型列表要等极为夸张的延迟" and "必须等很久才能碰巧开始一轮" the user reported
+  // with several instances running.
+  //
+  // The value is branch/dirty/ahead/behind: it only has to be fresh enough to be
+  // useful in the prompt, and the model can always run `git status` itself. A
+  // short TTL removes the per-send cost entirely.
   if (deps_.git_summary && !in.cwd.empty()) {
-    Json g = deps_.git_summary(in.cwd);
-    if (g.is_object()) in.git = g;
+    int64_t now = deps_.clock ? deps_.clock->now_ms() : 0;
+    std::map<std::string, GitCtx>::iterator git = git_ctx_.find(in.cwd);
+    const int64_t kGitTtlMs = 3000;
+    if (git == git_ctx_.end() || now <= 0 || now - git->second.at_ms > kGitTtlMs) {
+      Json g = deps_.git_summary(in.cwd);
+      GitCtx gc;
+      gc.summary = g.is_object() ? g : Json::object();
+      gc.at_ms = now;
+      git = git_ctx_.insert(std::make_pair(in.cwd, gc)).first;
+      if (git->second.summary.is_null()) git->second.summary = Json::object();
+    }
+    if (git->second.summary.is_object()) in.git = git->second.summary;
   }
   if (deps_.project_instructions && !in.cwd.empty()) {
     auto cit = project_ctx_.find(in.cwd);
@@ -980,13 +1002,20 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
       }
     }
   }
-  // Setup under the lock (loop lookup, context rebuild), then RELEASE it for
-  // the turn itself. Holding it across loop.send() would block every other
-  // call - suspend, approve, panel loads - for the whole model round trip,
-  // which is the freeze this design exists to prevent. The turn's own
-  // callbacks (persist_turn, invoke_tool) take the same recursive lock.
+  // Setup under the lock (loop lookup, turn claim), then RELEASE it.
+  //
+  // The expensive part of a send is `build_context`: it reads the session file,
+  // the project instructions and the git summary (THREE child processes). It used
+  // to run INSIDE this lock, so every other request - `model.allEnabled`,
+  // `session.turns`, a panel load, another session's send - queued behind it.
+  // That is the "模型列表要等极为夸张的延迟" and "必须等很久才能碰巧开始一轮" the
+  // user reported, and it got worse with more instances because they all append
+  // to the same usage log that the water level used to re-read per send.
+  //
+  // The claim is what must be atomic, not the context build: it is claimed here,
+  // under the lock, so a concurrent send sees a turn in flight and queues as
+  // guidance instead of starting a second turn on the same loop.
   AgentLoop* loop = nullptr;
-  ContextInput ctx;
   bool was_parked = false;
   {
     std::lock_guard<std::recursive_mutex> host_lock(lock());
@@ -1009,19 +1038,33 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
       // against the UI locale so the prompt either says a language or nothing.
       loop->set_thinking_lang("");
     }
-    // Rebuild the context on EVERY send. Model, permission, tool enablement,
-    // project instructions and git state can all change between turns, and the
-    // prefix has to describe the request that is about to go out.
-    //
-    // The model comes from the LOOP (set_model above), not from the previous
-    // context: on a brand-new loop the context is still empty, so reading the
-    // model out of it left `ctx.model` - and every subagent seeded from
-    // `session_ctx_` - with an empty name. An empty name makes provider
-    // routing fall back to "the first enabled connection", which is how a
-    // DeepSeek subagent ended up posted at an Anthropic endpoint (403).
-    ctx = build_context(sid, auto_mode, permission, loop->model(),
-                        loop->context().thinking);
-    ctx.provider = loop->provider();  // provider identity travels to subagents
+    // The claim can FAIL: a turn claimed by another thread (a resume, a
+    // continue) wins. In that case this send must become guidance, not a second
+    // turn - which is exactly the "空转" symptom if it did not.
+    if (!loop->begin_turn()) {
+      FsResult q = steering_push(sid, "round-end", text);
+      q.data["queued"] = true;
+      q.data["mode"] = "guidance";
+      return q;
+    }
+  }
+  // ---- OUTSIDE the lock: the slow part ----
+  // Rebuild the context on EVERY send. Model, permission, tool enablement,
+  // project instructions and git state can all change between turns, and the
+  // prefix has to describe the request that is about to go out.
+  //
+  // The model comes from the LOOP (set above), not from the previous context: on
+  // a brand-new loop the context is still empty, so reading the model out of it
+  // left `ctx.model` - and every subagent seeded from `session_ctx_` - with an
+  // empty name. An empty name makes provider routing fall back to "the first
+  // enabled connection", which is how a DeepSeek subagent ended up posted at an
+  // Anthropic endpoint (403).
+  ContextInput ctx = build_context(sid, auto_mode, permission, loop->model(),
+                                   loop->context().thinking);
+  ctx.provider = loop->provider();  // provider identity travels to subagents
+  int64_t water = deps_.last_prompt_tokens ? deps_.last_prompt_tokens(sid) : 0;
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
     if (!ctx.cwd.empty()) loop->set_cwd(ctx.cwd);
     loop->set_context(ctx);
     session_ctx_[sid] = ctx;  // subagents inherit this session's environment
@@ -1036,26 +1079,9 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
     if (deps_.context_limit) {
       loop->context_limit = deps_.context_limit(ctx.provider, ctx.model);
     }
-    // The water level is the LAST request's prompt tokens, which lives in the
-    // usage log (it survives a restart).
-    if (deps_.last_prompt_tokens) {
-      loop->set_last_prompt_tokens(deps_.last_prompt_tokens(sid));
-    }
+    // The water level is the LAST request's prompt tokens.
+    loop->set_last_prompt_tokens(water);
     loop->set_tools(ctx.tools);
-    // CLAIM THE LOOP before releasing the lock. Everything above is setup; from
-    // here on a turn is in flight, and a concurrent send must see that and queue
-    // as guidance instead of starting a second turn on the same loop.
-    //
-    // The claim can FAIL: the check above ran under the same lock, but a turn
-    // that was claimed by another thread in between (a resume, a continue) wins.
-    // In that case this send must become guidance, not a second turn - which is
-    // exactly the "空转" symptom if it did not.
-    if (!loop->begin_turn()) {
-      FsResult q = steering_push(sid, "round-end", text);
-      q.data["queued"] = true;
-      q.data["mode"] = "guidance";
-      return q;
-    }
   }
   if (was_parked) {
     // Resuming a parked task carries the queued guidance: the user wrote it

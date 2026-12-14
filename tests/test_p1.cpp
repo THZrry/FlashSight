@@ -501,6 +501,44 @@ FS_TEST(usage_store_flow) {
   EXPECT_EQ((int)us.query(f).calls, 1);
 }
 
+// The context water level must be O(1) per send, not a full log rescan.
+//
+// `last_prompt_tokens` used to be `query({sid})`, which re-read and re-parsed the
+// whole calls.jsonl on EVERY send while the backend lock was held. With several
+// instances appending to one log that is what made starting a turn take minutes.
+FS_TEST(usage_last_prompt_tokens_is_cached) {
+  fstest::TempDir td("usage_last");
+  ghc::filesystem::path calls = ghc::filesystem::path(td.path()) / "usage" / "calls.jsonl";
+  ghc::filesystem::create_directories(calls.parent_path());
+  {
+    std::ofstream ofs(calls.string(), std::ios::binary | std::ios::app);
+    ofs << "{\"ts\":1000,\"sid\":\"s1\",\"in\":100}\n";
+    ofs << "{\"ts\":2000,\"sid\":\"s1\",\"in\":250}\n";  // newest wins
+    ofs << "{\"ts\":3000,\"sid\":\"s2\",\"in\":40}\n";
+    // A failed call is written WITHOUT `in`: it must not reset the water level.
+    ofs << "{\"ts\":4000,\"sid\":\"s1\",\"error\":\"http 500\"}\n";
+  }
+  UsageStore us(calls);
+  EXPECT_EQ((int)us.last_prompt_tokens("s1"), 250);
+  EXPECT_EQ((int)us.last_prompt_tokens("s2"), 40);
+  EXPECT_EQ((int)us.last_prompt_tokens("nope"), 0);
+  EXPECT_EQ((int)us.last_prompt_tokens(""), 0);
+  // A row written through record() is picked up WITHOUT another disk scan.
+  UsageRow r;
+  r.ts = 5000;
+  r.sid = "s1";
+  r.in = 900;
+  us.record(r);
+  EXPECT_EQ((int)us.last_prompt_tokens("s1"), 900);
+  // A row that reports no `in` must not clobber the cached value.
+  UsageRow bad;
+  bad.ts = 6000;
+  bad.sid = "s1";
+  bad.error = "http 502";
+  us.record(bad);
+  EXPECT_EQ((int)us.last_prompt_tokens("s1"), 900);
+}
+
 // ---------- Settings：两级 + 来源标注 + ignoreGlobal ----------
 FS_TEST(settings_two_level) {
   fstest::TempDir td("set");

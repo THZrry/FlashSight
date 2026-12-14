@@ -539,11 +539,11 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
   // session is a fact already recorded in the usage log.
   UsageStore* us2 = usage_.get();
   deps.last_prompt_tokens = [us2](const std::string& sid) -> int64_t {
-    if (sid.empty()) return 0;
-    UsageFilter f;
-    f.sid = sid;
-    UsageSummary sum = us2->query(f);
-    return sum.has_last ? sum.last.in : 0;
+    // O(1) after the first call. This used to be a full `query({sid})`, which
+    // re-read and re-parsed the WHOLE calls.jsonl on EVERY send while the
+    // backend lock was held - with several instances appending to one log that
+    // is what made "开始一轮" take minutes.
+    return us2->last_prompt_tokens(sid);
   };
   deps.plan_update = [plans2](const std::string& sid, const Json& plan) -> FsResult {
     // The document is written to disk; `plan` carries

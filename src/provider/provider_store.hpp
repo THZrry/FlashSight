@@ -18,7 +18,13 @@ class ProviderStore {
   explicit ProviderStore(const ghc::filesystem::path& providers_file);
 
   // 载入 providers.json（坏文件宽容：空表起步）
-  void load();
+  void load() const;
+  // Re-read the file if another instance changed it. Called by the READ paths
+  // (list/get) with a short TTL, so several FlashSight instances see each
+  // other's edits without any cross-process lock: "全局配置可以不持锁只监听".
+  // Writes still go through save() -> write_atomic (pid-tagged temp + rename),
+  // which is enough for last-writer-wins on a settings file.
+  void reload_if_changed() const;
   // 原子持久化（含密钥，前期明文；POSIX 下尝试 chmod 600）
   bool save(std::string* err) const;
 
@@ -35,7 +41,16 @@ class ProviderStore {
 
  private:
   std::string file_;
-  Json doc_ = Json::array();  // [ {conn...}, ... ]
+  // `mutable`: reload_if_changed() is const (it is called from list()/get()) and
+  // refreshes this from disk. A read path may refresh a cache; it does not
+  // change the object's logical value.
+  mutable Json doc_ = Json::array();  // [ {conn...}, ... ]
+  // mtime/size of the file when doc_ was read. A change means another instance
+  // wrote it; reload_if_changed() picks that up.
+  mutable int64_t seen_mtime_ = 0;
+  mutable uint64_t seen_size_ = 0;
+  mutable int64_t last_check_ms_ = 0;
+  void note_file_state() const;
 };
 
 }  // namespace fs

@@ -2062,3 +2062,4 @@ The process of project: P0 环境搭建
 - <177> 终端标题栏 hover 回退（悬停变色读起来像按钮）；终端列表改为进会话就加载（不再点开才加载）；筛选条 sticky 不再随卡片滚走；终端序号改为 **tid 本身**（模型工具结果里回显的那个数，前两版分别是行下标和创建排名，都对不上）。
 - <178> 空转 + steering not found 的共同根因：`AgentHost::send` 用 `state()` 判 busy，而 `state_` 在释放锁后才置 kPlanning → 窗口内第二次发送在同一 loop 上开了第二个 turn。新增 `turn_active_`（持锁 CAS 认领 + 所有退出路径释放）。引导占位行 `id = -1` 被直接发给后端 → not found，改为重读。`prune_inactive_views` 不再清掉 `pending_messages`（切会话历史消失）。
 - <179> 子代理上下文丢失（无磁盘历史时从空 prompt 重建，报告轮看不到自己刚做的事）；只读查询走 turn 池导致模型列表/子代理/切页排队（新增 query lane）；`release_heavy` 清零分页游标导致旧历史消失；轮次 id 未落盘时按钮报错；`refresh_steering` 整体替换冲掉乐观占位行；complete_step 输出从 summary 移到 notices。
+- <180> 五实例串行排队的根因是 `build_context` 在全局锁里跑（3 个 git 子进程 + 全量扫 usage 日志）；`last_prompt_tokens` 改 O(1) 缓存；`git_summary` 加 3s TTL；`UiApi::call` 把纯读方法移出全局锁；`ProviderStore`/`SettingsStore` 新增 `reload_if_changed()`（全局配置不持锁只监听）。

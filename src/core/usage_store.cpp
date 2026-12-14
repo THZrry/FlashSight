@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <ctime>
 #include <fstream>
+#include <mutex>
 
 #include "fs_json.hpp"
 #include "fs_jsonl.hpp"
@@ -55,7 +56,44 @@ FsResult UsageStore::record(const Json& row) {
   std::string err;
   JsonlWriter w(calls_file_.string());
   if (!w.append(row, &err)) return FsResult::error(ErrCode::kIo, err);
+  // Keep the water-level cache in sync WITHOUT another disk read: the row we
+  // just wrote is the newest one for its session.
+  {
+    std::lock_guard<std::mutex> lk(cache_mu_);
+    std::string sid = jsonutil::get<std::string>(row, "sid", "");
+    int64_t in = jsonutil::get_int(row, "in", 0);
+    if (!sid.empty() && in > 0) last_in_cache_[sid] = in;
+  }
   return FsResult::success();
+}
+
+// One-time scan of the log, then a map lookup per call.
+//
+// The water level only needs the most recent row WITH `in` for a session, so the
+// scan is a single pass that overwrites as it goes. `cache_loaded_` means "we
+// have seen the file as it was at startup"; rows appended later arrive through
+// record(). A row written by ANOTHER INSTANCE is not picked up until the next
+// process start - acceptable, because the water level is a display/compaction
+// hint and the compaction decision also re-reads the real usage when it matters.
+void UsageStore::ensure_last_cache() const {
+  if (cache_loaded_) return;
+  std::vector<Json> lines;
+  uint64_t bad = 0;
+  read_jsonl(calls_file_.string(), &lines, &bad);
+  for (auto& j : lines) {
+    std::string sid = jsonutil::get<std::string>(j, "sid", "");
+    int64_t in = jsonutil::get_int(j, "in", 0);
+    if (!sid.empty() && in > 0) last_in_cache_[sid] = in;
+  }
+  cache_loaded_ = true;
+}
+
+int64_t UsageStore::last_prompt_tokens(const std::string& sid) const {
+  if (sid.empty()) return 0;
+  std::lock_guard<std::mutex> lk(cache_mu_);
+  ensure_last_cache();
+  std::map<std::string, int64_t>::const_iterator it = last_in_cache_.find(sid);
+  return it == last_in_cache_.end() ? 0 : it->second;
 }
 
 UsageSummary UsageStore::query(const UsageFilter& filter) const {

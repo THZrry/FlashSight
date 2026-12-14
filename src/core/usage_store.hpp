@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -89,6 +90,15 @@ class UsageStore {
   // 聚合
   UsageSummary query(const UsageFilter& filter) const;
 
+  // The LAST request's prompt tokens for one session (the context water level).
+  //
+  // This used to be `query({sid})`, which READS AND PARSES THE WHOLE calls.jsonl
+  // on every single send - and the file only grows. With several instances
+  // appending to the same log it grows fast, so every send paid an O(file) disk
+  // read while holding the backend lock: "必须等很久才能碰巧开始一轮". The log is
+  // now scanned ONCE per process and kept in sync by record().
+  int64_t last_prompt_tokens(const std::string& sid) const;
+
   // 导出 CSV 到指定文件
   FsResult export_csv(const UsageFilter& filter, const ghc::filesystem::path& out_path) const;
 
@@ -97,6 +107,12 @@ class UsageStore {
 
  private:
   ghc::filesystem::path calls_file_;
+  // sid -> prompt tokens of that session's most recent row that reported `in`.
+  // Filled once by last_prompt_tokens(), then updated by record().
+  void ensure_last_cache() const;
+  mutable std::mutex cache_mu_;
+  mutable std::map<std::string, int64_t> last_in_cache_;
+  mutable bool cache_loaded_ = false;
 };
 
 // 将 UsageRow 转成宽松 JSON 行（有值才写）

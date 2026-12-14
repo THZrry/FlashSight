@@ -3799,3 +3799,13 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **complete_step 输出位置**：步骤输出原本追加到 `ChatMsg::summary`，而 summary 渲染在回答正下方，读起来像主代理说的话。改为 `notices`（工作日志）。
   - **验证**：539 用例 4750 检查全过。新增 `native_backend_read_queries_have_their_own_lane`；`uiapp_stored_tool_rows_are_kept_and_windowed` 改为断言步骤输出**不在** summary 而在 notices。
   - **未验证**：没有 GUI 手动验证。多实例仍未充分验证。
+
+<180>(FIX): 五实例串行排队 + 模型列表夸张延迟 + 全局配置去锁。
+  - **根因一：`build_context` 在全局锁里跑**。`AgentHost::send` 持锁期间调 `build_context`，而它做两件极慢的事：(a) `git_summary` 起 **3 个子进程**（`rev-parse` + `status` + `rev-parse --show-toplevel`），(b) `last_prompt_tokens` 全量读并解析 `calls.jsonl`。每次发送都跑一遍，而 `model.allEnabled` / `session.turns` / 所有面板读都要排同一把锁。五实例同时往一个 usage 日志追加，日志越大每次发送越慢——这就是“必须等很久才能碰巧开始一轮”和“模型列表夸张延迟”。
+  - **修法**：`send` 只在锁内做认领（`begin_turn`），`build_context` 和 `last_prompt_tokens` 移到锁外，回来再持锁写回 loop。
+  - **根因二：`last_prompt_tokens` 是 O(file)**。改为 `UsageStore::last_prompt_tokens(sid)`：进程内首次扫一遍建 `sid -> in` 映射，之后 `record()` 就地更新，每次发送 O(1)。失败行（无 `in`）不清水位。
+  - **根因三：`git_summary` 每次发送起 3 个子进程**。加 3 秒 TTL 缓存（`git_ctx_`）。分支/dirty/ahead/behind 不需要秒级新鲜，模型自己也能跑 `git status`。
+  - **根因四：`UiApi::call` 给只读方法加锁**。`model.allEnabled` / `provider.listProviders` / `settings.dump` / `usage.session` / `subagent.list` / `steering.list` / `session.loopState` 等纯读请求原本要排在一个整轮后面。这些只读自己 store 的状态（各自无锁只读安全），已移出全局锁。用户的原话：“API 请求是阻塞的，而界面功能是异步的”——读不该等写。
+  - **全局配置去锁只监听**：`ProviderStore` / `SettingsStore` 新增 `reload_if_changed()`（500ms stat 节流，对比 mtime+size），`list()`/`get()`/`get_value()` 先调它。两个实例改设置不再互相看不见，也不再需要跨进程锁；写仍是 `write_atomic`（pid+序号临时名 + rename）的 last-writer-wins。
+  - **验证**：541 用例 4760 检查全过。新增 `usage_last_prompt_tokens_is_cached`（含“失败行不清水位”）、`provider_store_reloads_other_instance_edits`（A 改名，B 读到）。
+  - **未验证**：五实例真实并发未复测；没有 GUI 手动验证。`config.json` 的写仍是 last-writer-wins，两个实例同时改**不同**键会丢一个——要彻底解决需要读-改-写版本号，是独立一轮。

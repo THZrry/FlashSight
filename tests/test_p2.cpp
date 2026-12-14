@@ -1,7 +1,8 @@
 // test_p2.cpp - P2 Provider unit tests (FakeNet stub, no real network)
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
-
 #include "test_framework.hpp"
 
 #include "provider/model_table.hpp"
@@ -78,6 +79,37 @@ FS_TEST(provider_store_crud) {
   EXPECT_TRUE(store2.remove(id));
   EXPECT_EQ((int)store2.list().size(), 0);
   EXPECT_FALSE(store2.remove(id));
+}
+
+// Several instances share ~/.flashsight/providers.json. Each keeps an in-memory
+// copy, and the user's requirement is "全局配置可以不持锁只监听": reads must pick
+// up another instance's edit WITHOUT a cross-process lock.
+FS_TEST(provider_store_reloads_other_instance_edits) {
+  fstest::TempDir td("pstore2");
+  ghc::filesystem::path file = ghc::filesystem::path(td.path()) / "providers.json";
+  // Instance A creates and saves a connection.
+  ProviderStore a(file);
+  ProviderConn c = make_conn("", ApiKind::kOpenAIChat, "https://a.example/v1");
+  c.name = "A";
+  std::string id = a.upsert(c);
+  std::string err;
+  EXPECT_TRUE(a.save(&err));
+
+  // Instance B loaded the same file at startup.
+  ProviderStore b(file);
+  EXPECT_EQ((int)b.list().size(), 1);
+
+  // A edits the name and saves again.
+  ProviderConn edited = a.get(id);
+  edited.name = "renamed by A";
+  a.upsert(edited);
+  EXPECT_TRUE(a.save(&err));
+
+  // B must SEE the edit on its next read. The stat throttle is 500 ms, so wait
+  // past it before asserting.
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  ProviderConn seen = b.get(id);
+  EXPECT_EQ(seen.name, std::string("renamed by A"));
 }
 
 FS_TEST(provider_client_openai_chat) {

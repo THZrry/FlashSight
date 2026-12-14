@@ -359,6 +359,13 @@ class AgentHost {
     std::string source;
   };
   std::map<std::string, ProjectCtx> project_ctx_;
+  // Git summary cache (cwd -> summary + timestamp). See build_context: the
+  // summary costs three child processes, so it must not run per send.
+  struct GitCtx {
+    Json summary = Json::object();
+    int64_t at_ms = 0;
+  };
+  std::map<std::string, GitCtx> git_ctx_;
 };
 
 }  // namespace fs

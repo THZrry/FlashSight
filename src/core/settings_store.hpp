@@ -153,7 +153,14 @@ class SettingsStore {
   bool ignore_global() const { return ignore_global_; }
 
   // 持久化（加载与保存；保存 = 原子写）
-  void load();
+  void load() const;
+  // Re-read config.json / project.json if another instance changed them.
+  //
+  // The user's requirement: "全局配置可以不持锁只监听". Reads go through get() /
+  // get_value(), which call this first; writes stay last-writer-wins through
+  // write_atomic (pid-tagged temp + rename). No cross-process lock is taken, so
+  // five instances never serialise on a settings read.
+  void reload_if_changed() const;
   FsResult save_global();
   FsResult save_project();  // 项目级为空也可写
 
@@ -164,27 +171,37 @@ class SettingsStore {
  private:
   struct Doc {
     ghc::filesystem::path path;
-    nlohmann::json doc = nlohmann::json::object();
+    // `mutable`: load()/reload_if_changed() are const (called from get()), and
+    // they refresh this from disk. A read path may refresh a cache.
+    mutable nlohmann::json doc = nlohmann::json::object();
   };
 
   ghc::filesystem::path global_dir_;
   ghc::filesystem::path project_dir_;
   bool allow_global_read_ = true;
-  bool ignore_global_ = false;
+  mutable bool ignore_global_ = false;
   Doc* global_ = nullptr;
   Doc* project_ = nullptr;
 
-  Doc global_doc_;
-  Doc project_doc_;
-
+  mutable Doc global_doc_;
+  mutable Doc project_doc_;
+  // File state when each doc was read (0 = never). reload_if_changed() compares
+  // them so an edit made by ANOTHER instance is picked up without a lock.
+  mutable int64_t global_seen_ms_ = 0;
+  mutable uint64_t global_seen_size_ = 0;
+  mutable int64_t project_seen_ms_ = 0;
+  mutable uint64_t project_seen_size_ = 0;
+  mutable int64_t last_reload_check_ms_ = 0;
+  void note_doc_state(Doc& d, int64_t* ms, uint64_t* size) const;
+  bool doc_changed(const Doc& d, int64_t ms, uint64_t size) const;
   ghc::filesystem::path global_file() const;
   ghc::filesystem::path project_file() const;
 
   // 把 ui.language 推给 i18n 层（load 之后与 set_global 时各调一次）
-  void sync_language();
+  void sync_language() const;
 
   FsResult persist(Doc& d);
-  void load_doc(Doc& d);
+  void load_doc(Doc& d) const;
 };
 
 // 取得差值键列表（调试用）

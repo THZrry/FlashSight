@@ -583,7 +583,27 @@ FsResult UiApi::call(const std::string& method, const Json& args) {
       method == "plan.reset" ||
       method == "terminal.grid" ||
       method == "terminal.poll" || method == "terminal.kill" ||
-      method == "terminal.tick") {
+      method == "terminal.tick" ||
+      // READ-ONLY panel loads. These only read state that their own store
+      // guards (SettingsStore/ProviderStore/UsageStore are read-only here and
+      // never mutated by a turn), so serialising them behind a whole turn is
+      // what made the model list take minutes to appear while another session
+      // was working - the user's "模型列表要等极为夸张的延迟". A read cannot
+      // corrupt a write; it only has to see a consistent snapshot, which each
+      // store already provides.
+      method == "model.allEnabled" || method == "model.list" ||
+      method == "provider.listProviders" || method == "provider.templates" ||
+      method == "settings.dump" || method == "settings.get" ||
+      method == "usage.session" || method == "usage.query" ||
+      method == "skill.list" || method == "mcp.list" ||
+      method == "subagent.list" || method == "subagent.detail" ||
+      method == "subagent.presets" || method == "workflow.list" ||
+      method == "workflow.get" || method == "workflow.runs" ||
+      method == "session.loopState" || method == "session.liveTurn" ||
+      method == "session.todos" || method == "session.pendingWakes" ||
+      method == "steering.list" || method == "plan.list" ||
+      method == "plan.get" || method == "environment.detectCliTools" ||
+      method == "command.list" || method == "complete.path") {
     return it->second(args);
   }
   std::lock_guard<std::recursive_mutex> lk(api_->mutex());

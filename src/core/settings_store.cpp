@@ -1,10 +1,9 @@
 // settings_store.cpp - two-level settings store
 #include "settings_store.hpp"
 
-#include "fs_json.hpp"
-#include "fs_path.hpp"
-
+#include "fs_clock.hpp"
 #include "fs_i18n.hpp"
+#include "fs_json.hpp"
 #include "fs_log.hpp"
 #include "fs_path.hpp"
 #include "settings_store.hpp"
@@ -32,7 +31,7 @@ SettingsStore::SettingsStore(const ghc::filesystem::path& global_dir,
 ghc::filesystem::path SettingsStore::global_file() const { return global_dir_ / "config.json"; }
 ghc::filesystem::path SettingsStore::project_file() const { return project_dir_ / "project.json"; }
 
-void SettingsStore::load_doc(Doc& d) {
+void SettingsStore::load_doc(Doc& d) const {
   std::ifstream ifs(d.path.string(), std::ios::binary);
   if (!ifs) return;
   std::stringstream ss;
@@ -48,14 +47,47 @@ void SettingsStore::load_doc(Doc& d) {
   }
 }
 
-void SettingsStore::load() {
+void SettingsStore::load() const {
   load_doc(global_doc_);
   load_doc(project_doc_);
+  note_doc_state(global_doc_, &global_seen_ms_, &global_seen_size_);
+  note_doc_state(project_doc_, &project_seen_ms_, &project_seen_size_);
+  last_reload_check_ms_ = WallClock().now_ms();
   sync_language();
 }
 
+void SettingsStore::note_doc_state(Doc& d, int64_t* ms, uint64_t* size) const {
+  std::error_code ec;
+  auto t = ghc::filesystem::last_write_time(d.path, ec);
+  *ms = ec ? 0 : static_cast<int64_t>(t.time_since_epoch().count());
+  auto sz = ghc::filesystem::file_size(d.path, ec);
+  *size = ec ? 0 : static_cast<uint64_t>(sz);
+}
+
+bool SettingsStore::doc_changed(const Doc& d, int64_t ms, uint64_t size) const {
+  std::error_code ec;
+  auto t = ghc::filesystem::last_write_time(d.path, ec);
+  int64_t now_ms = ec ? 0 : static_cast<int64_t>(t.time_since_epoch().count());
+  auto sz = ghc::filesystem::file_size(d.path, ec);
+  uint64_t now_size = ec ? 0 : static_cast<uint64_t>(sz);
+  return now_ms != ms || now_size != size;
+}
+
+// Pick up another instance's edit. Reads call this; it stats at most every
+// 500 ms, so five instances reading settings do not hammer the filesystem.
+void SettingsStore::reload_if_changed() const {
+  int64_t now = WallClock().now_ms();
+  if (now - last_reload_check_ms_ < 500) return;
+  last_reload_check_ms_ = now;
+  bool dirty = false;
+  if (doc_changed(global_doc_, global_seen_ms_, global_seen_size_)) dirty = true;
+  if (doc_changed(project_doc_, project_seen_ms_, project_seen_size_)) dirty = true;
+  if (!dirty) return;
+  load();
+}
+
 // ui.language 落盘后立即生效（重启也要生效，所以在 load 之后也调一次）
-void SettingsStore::sync_language() {
+void SettingsStore::sync_language() const {
   if (!allow_global_read_) return;  // 单测里不碰全局 i18n 状态
   std::string lang = "auto";
   auto it = global_->doc.find(kKeyUiLang);
@@ -72,6 +104,7 @@ FsResult SettingsStore::persist(Doc& d) {
 }
 
 SettingValue SettingsStore::get(const std::string& key) const {
+  reload_if_changed();
   SettingValue sv;
   // project first (unless ignoreGlobal or project empty)
   auto pit = project_->doc.find(key);
