@@ -1380,9 +1380,56 @@ FS_TEST(loop_turn_active_is_claimed_before_dispatch) {
   loop.end_turn();
 }
 
+// A STALE `state_` MUST NOT SWALLOW THE MESSAGE.
+//
+// This is the "发消息直接没反应" regression. `AgentLoop::send` used to treat ANY
+// non-terminal `state_` as "a turn is running" and push the text into
+// `steering_queue_`, returning success. But state_ could be stuck non-terminal
+// with NO thread running (a leaked claim, an abandoned gate, a turn that threw),
+// so the message went into a queue nothing drains and the caller was told it
+// succeeded - the user saw a spinner and no answer.
+//
+// `turn_active_` is the authority on "is a thread actually running". With no
+// claim held, a non-terminal state is stale and the send must proceed.
+FS_TEST(loop_stale_state_does_not_swallow_the_message) {
+  AgentLoop::Options opts;
+  opts.sid = "s_stale";
+  AgentLoop loop(opts);
+  int calls = 0;
+  loop.load_history = [](Json* out) -> FsResult {
+    Json full = Json::object();
+    full["meta"] = Json{{"sid", "s_stale"}, {"pid", "p1"}, {"cwd", ""}};
+    full["sessionSettings"] = Json{{"model", "m"}};
+    full["turns"] = Json::array();
+    *out = full;
+    return FsResult::success();
+  };
+  loop.call_model = [&calls](const ModelCallRequest&, ModelCallResult* out,
+                             const std::function<void(const std::string&)>&)
+      -> FsResult {
+    ++calls;
+    out->text = "answered";
+    return FsResult::success();
+  };
+  // Nothing claims the loop, and no turn is running.
+  EXPECT_TRUE(!loop.turn_active());
+  FsResult r = loop.send("hello");
+  EXPECT_TRUE(r.ok());
+  // The send must have become a REAL turn, not a queued guidance item.
+  EXPECT_TRUE(!jsonutil::get<bool>(r.data, "queued", false));
+  EXPECT_EQ(calls, 1);
+}
+
 // The flag must be released even when the turn fails, or the loop would look
 // busy forever and swallow every later message into a queue nothing drains.
 FS_TEST(loop_turn_active_cleared_after_failed_turn) {
+  // The CLAIM belongs to the caller that took it (AgentHost::send / continue /
+  // resume), so AgentLoop must NOT release a claim it did not take - doing that
+  // freed someone else's turn and let two turns run on one loop.
+  //
+  // Here a caller claims the loop, the turn fails, and the caller releases it.
+  // The property being pinned is: a failed turn leaves the loop REUSABLE, i.e.
+  // the claim can be taken again afterwards (nothing is stuck busy).
   AgentLoop::Options opts;
   opts.sid = "s_turn_fail";
   AgentLoop loop(opts);
@@ -1398,6 +1445,11 @@ FS_TEST(loop_turn_active_cleared_after_failed_turn) {
   ASSERT_TRUE(loop.begin_turn());
   FsResult r = loop.send("hello");
   EXPECT_TRUE(!r.ok());
-  // run_turn's guard released it on the failure path.
-  EXPECT_TRUE(!loop.turn_active());
+  // A failed turn is terminal: it must not leave state_ looking like "running".
+  EXPECT_TRUE(loop.state() == LoopState::kTurnDone ||
+              loop.state() == LoopState::kIdle);
+  loop.end_turn();  // the caller's release
+  // Reusable: the claim can be taken again (not stuck busy).
+  EXPECT_TRUE(loop.begin_turn());
+  loop.end_turn();
 }

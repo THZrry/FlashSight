@@ -25,6 +25,37 @@ namespace {
 // must not run here: a nested spawn would try to join an ancestor (or itself).
 thread_local bool g_in_subagent_thread = false;
 
+// Releases an AgentLoop turn claim on scope exit.
+//
+// THE CLAIM IS OWNED HERE. AgentHost::send / continue_task / resume are the
+// only functions that call begin_turn(), so they are the only ones that release
+// it - one owner, one place to be correct.
+//
+// It used to be claimed here and released inside THREE AgentLoop functions, each
+// with its own guard. AgentLoop::send has a "a turn is already running" branch
+// that returned success without releasing, so a single state mismatch left the
+// loop busy FOREVER: every later send took that branch, its text went into a
+// queue no thread drains, and the UI sat on "running" - "发消息直接没反应".
+class TurnClaim {
+ public:
+  TurnClaim() {}
+  ~TurnClaim() {
+    if (loop_) loop_->end_turn();
+  }
+  TurnClaim(const TurnClaim&) = delete;
+  TurnClaim& operator=(const TurnClaim&) = delete;
+  // Take the claim. false = another thread (a resume, a continue) owns it.
+  // Must be called under the host lock so the check and the claim are atomic.
+  bool try_claim(AgentLoop* loop) {
+    if (!loop || !loop->begin_turn()) return false;
+    loop_ = loop;
+    return true;
+  }
+
+ private:
+  AgentLoop* loop_ = nullptr;
+};
+
 std::string platform_name() {
 #if defined(_WIN32)
   return "windows";
@@ -1017,6 +1048,9 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
   // guidance instead of starting a second turn on the same loop.
   AgentLoop* loop = nullptr;
   bool was_parked = false;
+  // Declared OUTSIDE the lock block: the claim is released when THIS function
+  // returns, not when the lock scope ends. See TurnClaim at the top of the file.
+  TurnClaim claim;
   {
     std::lock_guard<std::recursive_mutex> host_lock(lock());
     loop = &loop_for(sid, auto_mode, permission);
@@ -1041,7 +1075,7 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
     // The claim can FAIL: a turn claimed by another thread (a resume, a
     // continue) wins. In that case this send must become guidance, not a second
     // turn - which is exactly the "空转" symptom if it did not.
-    if (!loop->begin_turn()) {
+    if (!claim.try_claim(loop)) {
       FsResult q = steering_push(sid, "round-end", text);
       q.data["queued"] = true;
       q.data["mode"] = "guidance";
@@ -1114,6 +1148,7 @@ FsResult AgentHost::continue_task(const std::string& sid, const std::string& gui
   // other call (todos_for, is_running, session.list enrichment) for its entire
   // duration - the UI then looked frozen and its checklist read stale.
   AgentLoop* loop = nullptr;
+  TurnClaim claim;  // releases the claim when THIS function returns
   {
     std::lock_guard<std::recursive_mutex> host_lock(lock());
     auto it = loops_.find(sid);
@@ -1124,7 +1159,7 @@ FsResult AgentHost::continue_task(const std::string& sid, const std::string& gui
     // Claim the loop BEFORE releasing the lock, exactly like send(). Without
     // this a continue issued while the previous turn was still winding down
     // started a second turn on the same loop.
-    if (!loop->begin_turn()) {
+    if (!claim.try_claim(loop)) {
       return FsResult::error(ErrCode::kBusy,
                              "a turn is already running; stop it first");
     }
@@ -1207,6 +1242,7 @@ FsResult AgentHost::resume(const std::string& sid) {
   // deadlock this design exists to prevent (see send()).
   AgentLoop* loop = nullptr;
   bool parked = false;
+  TurnClaim claim;  // releases the claim when THIS function returns
   {
     std::lock_guard<std::recursive_mutex> host_lock(lock());
     auto it = loops_.find(sid);
@@ -1219,7 +1255,7 @@ FsResult AgentHost::resume(const std::string& sid) {
       return FsResult::success();
     }
     // A parked resume is a whole turn: claim the loop under the lock first.
-    if (!loop->begin_turn()) {
+    if (!claim.try_claim(loop)) {
       return FsResult::error(ErrCode::kBusy,
                              "a turn is already running; stop it first");
     }
@@ -1694,10 +1730,14 @@ bool AgentHost::is_running(const std::string& sid) const {
   std::lock_guard<std::recursive_mutex> host_lock(lock());
   auto it = loops_.find(sid);
   if (it == loops_.end() || !it->second) return false;
-  // kIdle/kTurnDone mean the loop is parked between turns; anything else is a
-  // turn in flight (planning, calling a tool, or waiting on the user).
-  LoopState s = it->second->state();
-  return s != LoopState::kIdle && s != LoopState::kTurnDone;
+  // `turn_active_` is the AUTHORITY on "is a turn in flight", not `state_`.
+  //
+  // state_ is set by the turn thread AFTER the claim, and a failed/abandoned
+  // turn can leave it non-terminal. Reading it here made the UI show a spinner
+  // for a loop with no thread running, and hid a real turn that had not reached
+  // kPlanning yet. The claim is taken under the host lock, so it is both atomic
+  // and the earliest possible moment - one source of truth for the whole stack.
+  return it->second->turn_active();
 }
 
 std::string AgentHost::loop_state(const std::string& sid) const {
@@ -1713,6 +1753,12 @@ std::string AgentHost::loop_state(const std::string& sid) const {
   // its state is idle - without this the button flipped back to 挂起 the moment
   // the loop actually parked, and the paused task looked like it had finished.
   if (it->second->suspend_requested() || it->second->parked()) return "suspended";
+  // NOT RUNNING is reported as idle regardless of what state_ says: state_ can be
+  // left non-terminal by a failed/abandoned turn, and reporting "planning" for a
+  // loop with no thread running is what kept the UI's spinner alive ("一直显示
+  // 请求中，实际根本没动"). turn_active_ is the authority - one source of truth
+  // shared with is_running() and with AgentHost::send's claim.
+  if (!it->second->turn_active()) return "idle";
   return loop_state_str(it->second->state());
 }
 

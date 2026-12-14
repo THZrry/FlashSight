@@ -12,19 +12,24 @@
 namespace fs {
 namespace {
 
-// Clears turn_active_ on EVERY exit path (normal, early return, exception).
+// WHY THE CLAIM IS RELEASED BY THE CALLER, NOT HERE.
 //
-// turn_active_ is claimed by AgentHost under the host lock BEFORE a turn is
-// dispatched, so a concurrent send sees it and queues as guidance instead of
-// starting a second turn on the same loop. A leaked flag would make the loop
-// look busy forever and swallow every later message into a queue nothing
-// drains - the "空转" symptom.
-struct TurnActiveGuard {
-  std::atomic<bool>* flag;
-  explicit TurnActiveGuard(std::atomic<bool>* f) : flag(f) {}
-  ~TurnActiveGuard() { flag->store(false); }
-};
-
+// `turn_active_` answers one question: "is a turn already running on this loop?"
+// It used to be CLAIMED by AgentHost::send (under the host lock, before the turn
+// was dispatched) and RELEASED by three different AgentLoop functions, each with
+// its own RAII guard. That split ownership leaked the flag:
+//
+//   * AgentLoop::send's "a turn is already running" branch pushed the text into
+//     steering_queue_ and returned success WITHOUT ever releasing the claim it
+//     was handed;
+//   * so once state_ and turn_active_ disagreed, the loop stayed busy FOREVER -
+//     every later send took that branch, the text went into a queue no thread
+//     drains, and the UI (which had already switched to "running") waited
+//     forever. That is "发消息直接没反应".
+//
+// The claim is now owned by the ONE function that takes it: AgentHost::send /
+// continue_task / resume each release it in their own scope, so there is exactly
+// one place to be correct and no early return can skip it.
 }  // namespace
 const char* loop_state_str(LoopState s) {
   switch (s) {
@@ -111,9 +116,9 @@ void AgentLoop::resume() {
 // as-is - no extra user message, because the user asked to continue the SAME
 // task, not to say something new.
 FsResult AgentLoop::resume_task() {
-  // AgentHost::resume claimed the loop with begin_turn(); release it on every
-  // path (the early returns below never reach run_loop).
-  TurnActiveGuard turn_guard(&turn_active_);
+  // The CLAIM is owned by AgentHost::resume (it took it under the host lock),
+  // so this function must NOT touch turn_active_ - see the note at the top of
+  // this file for the leak that split ownership caused.
   if (!parked_) return FsResult::success();
   if (!saved_valid_) {
     parked_ = false;
@@ -181,17 +186,28 @@ FsResult AgentLoop::send(const std::string& text) {
   }
   // kTurnDone is a parked state, not a running one.
   if (state_ != LoopState::kIdle && state_ != LoopState::kTurnDone) {
-    // A live turn is running: the text becomes guidance for the NEXT model
-    // call. It goes into the loop's own queue, which `apply_steering` drains
-    // before every call - but the HOST's queue is what the UI lists, so the
-    // host must own it (see AgentHost::send, which decides this case before
-    // ever reaching here). This branch is the last-resort path for a direct
-    // AgentLoop user (unit tests, embedded); it still reports the queue so the
-    // caller can show it.
-    steering_queue_.push_back(text);
-    emit("steering.queued", Json{{"len", static_cast<int>(steering_queue_.size())},
-                                 {"sid", opts_.sid}});
-    return FsResult::success();
+    // A turn really IS in flight (the host claimed it): the text becomes
+    // guidance for the next model call. The host owns the visible queue, so
+    // AgentHost::send decides this case before ever reaching here; this is the
+    // last-resort path for a direct AgentLoop user.
+    //
+    // BUT `state_` alone is NOT proof that a thread is running. A turn that
+    // threw, an abandoned gate, a leaked flag - any of them can leave state_
+    // non-terminal with nothing running. Queuing then puts the text into a queue
+    // no thread drains, and the caller is told "success" while the message is
+    // gone ("发消息直接没反应"). `turn_active_` is the authority on "is a thread
+    // actually running": a stale state is reset and the send proceeds normally.
+    if (!turn_active_.load()) {
+      state_ = LoopState::kTurnDone;
+    } else {
+      steering_queue_.push_back(text);
+      emit("steering.queued", Json{{"len", static_cast<int>(steering_queue_.size())},
+                                   {"sid", opts_.sid}});
+      FsResult q = FsResult::success();
+      q.data["queued"] = true;
+      q.data["mode"] = "guidance";
+      return q;
+    }
   }
   // A SUSPENDED turn is continued with the new text as guidance. Starting a
   // fresh turn here would rebuild the history from disk, which does not contain
@@ -1054,9 +1070,9 @@ FsResult AgentLoop::run_turn(const std::string& user_text) {
   // loop still said "planning". is_running() then reported the session as
   // running forever, which is the "错误了的会话切换后还显示运行中" report.
   //
-  // turn_active_ was claimed by AgentHost::send under the host lock; this guard
-  // releases it on every path.
-  TurnActiveGuard turn_guard(&turn_active_);
+  // The CLAIM is owned by AgentHost::send (taken under the host lock before this
+  // call), so it is released there - not here. See the note at the top of this
+  // file for the leak the old split ownership caused.
   try {
     return run_turn_impl(user_text);
   } catch (const std::exception& e) {
@@ -2159,10 +2175,10 @@ void AgentLoop::maybe_persist_live() {
 // addon2 任务健壮性：打断后续接
 FsResult AgentLoop::continue_task(const std::string& guidance,
                                   bool suppress_queue_once) {
-  // The caller (AgentHost::continue_task) already claimed the loop with
-  // begin_turn(); this guard makes sure EVERY exit path releases it, including
-  // the early returns below that never reach run_loop.
-  TurnActiveGuard turn_guard(&turn_active_);
+  // The CLAIM is owned by AgentHost::continue_task (taken under the host lock),
+  // so this function must NOT release it. `continue_task` may delegate to
+  // send(), which is the call that actually leaks the claim if anyone here
+  // touches it. See the note at the top of this file.
   suppress_steering_once_ = suppress_queue_once;
   if (!saved_valid_) {
     if (guidance.empty()) {
