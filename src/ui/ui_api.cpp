@@ -593,6 +593,11 @@ FsResult UiApi::call(const std::string& method, const Json& args) {
       // store already provides.
       method == "model.allEnabled" || method == "model.list" ||
       method == "provider.listProviders" || method == "provider.templates" ||
+      // Network round trips: they take the backend lock themselves around the
+      // short store reads and release it for the request. Holding it across the
+      // request (15 s timeout) is what made every panel wait for an unreachable
+      // endpoint - "模型列表要等极为夸张的延迟".
+      method == "provider.listModels" || method == "provider.testConnection" ||
       method == "settings.dump" || method == "settings.get" ||
       method == "usage.session" || method == "usage.query" ||
       method == "skill.list" || method == "mcp.list" ||

@@ -29,16 +29,29 @@ std::vector<ModelEntry>* find_in_mut(
 
 }  // namespace
 
-void ModelTable::set_preset(const std::vector<ModelEntry>& preset) { preset_ = preset; }
+// Every accessor locks. The table used to be touched only under FsApi's global
+// mutex, but the read-only routes (model.allEnabled, model.list) are deliberately
+// OUTSIDE that lock so a turn cannot stall the model picker, and the network
+// routes now run fetch_models concurrently on the net lane. That made
+// `set_api_models` (a vector push_back) race with `list_models` (a read of the
+// same vector) - a real data race on a std::vector, i.e. heap corruption.
+// The lock is per-table and held only for the in-memory work: fetch_models does
+// its HTTP request with no lock at all.
+void ModelTable::set_preset(const std::vector<ModelEntry>& preset) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  preset_ = preset;
+}
 
 void ModelTable::set_api_models(const std::string& provider_id,
                                 const std::vector<ModelEntry>& models) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   auto* v = find_in_mut(api_, provider_id);
   if (v) *v = models;
   else api_.push_back({provider_id, models});
 }
 
 void ModelTable::set_user_model(const std::string& provider_id, const ModelEntry& m) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   auto* v = find_in_mut(user_, provider_id);
   if (!v) {
     user_.push_back({provider_id, {}});
@@ -52,6 +65,7 @@ void ModelTable::set_user_model(const std::string& provider_id, const ModelEntry
 
 bool ModelTable::remove_user_model(const std::string& provider_id,
                                    const std::string& model_id) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   auto* v = find_in_mut(user_, provider_id);
   if (!v) return false;
   for (size_t i = 0; i < v->size(); ++i) {
@@ -64,11 +78,13 @@ bool ModelTable::remove_user_model(const std::string& provider_id,
 }
 
 std::vector<ModelEntry> ModelTable::user_models(const std::string& provider_id) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (auto* v = find_in(user_, provider_id)) return *v;
   return std::vector<ModelEntry>();
 }
 
 Json ModelTable::user_models_json() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   Json out = Json::object();
   for (auto& kv : user_) {
     if (kv.second.empty()) continue;
@@ -80,6 +96,7 @@ Json ModelTable::user_models_json() const {
 }
 
 void ModelTable::load_user_models(const Json& j) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   user_.clear();
   if (!j.is_object()) return;
   for (auto it = j.begin(); it != j.end(); ++it) {
@@ -97,6 +114,7 @@ void ModelTable::load_user_models(const Json& j) {
 }
 
 Json ModelTable::api_models_json() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   Json out = Json::object();
   for (auto& kv : api_) {
     if (kv.second.empty()) continue;
@@ -108,6 +126,7 @@ Json ModelTable::api_models_json() const {
 }
 
 void ModelTable::load_api_models(const Json& j) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   api_.clear();
   if (!j.is_object()) return;
   for (auto it = j.begin(); it != j.end(); ++it) {
@@ -126,6 +145,7 @@ void ModelTable::load_api_models(const Json& j) {
 }
 
 std::vector<ModelEntry> ModelTable::list_models(const std::string& provider_id) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::vector<ModelEntry> out;
   // 用户自定义优先，并记住哪些 id 已经占位
   if (auto* u = find_in(user_, provider_id)) {
@@ -150,6 +170,7 @@ std::vector<ModelEntry> ModelTable::list_models(const std::string& provider_id) 
 
 ModelEntry ModelTable::resolve(const std::string& provider_id,
                                const std::string& model_id) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   // A user entry records what the USER changed (enable/disable, a level list).
   // It must not erase facts that only the API knows - the context window above
   // all: the side panel's water level is computed from it, and a user row that

@@ -101,7 +101,6 @@ void join_stop_worker() {
 // and without deadlocking the request that asked for it.
 void attach_server(const std::shared_ptr<fs::ui::UiServer>& server, fs::FsApi& api,
                    bool local_allowed) {
-                   bool local_allowed) {
   server->bind_api(&api);
   api.attach_ui_server(
       [server](int p, const std::string& host, const std::string& pw) {

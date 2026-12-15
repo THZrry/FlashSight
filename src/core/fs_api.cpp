@@ -3856,7 +3856,19 @@ FsResult FsApi::provider_remove_provider(const std::string& providerId) {
 }
 
 FsResult FsApi::provider_list_models(const std::string& providerId) {
-  ProviderConn conn = providers_->get(providerId);
+  // The NETWORK part runs WITHOUT the backend lock.
+  //
+  // This route used to be called with the global recursive mutex held, and
+  // fetch_models() is a real HTTP request with a 15 s timeout. Every other call
+  // in the process - session.info, session.turns, the model picker - queued
+  // behind an unreachable endpoint, which is exactly the "模型列表要等极为夸张的
+  // 延迟" report. The store reads and the model-table writes below are short, so
+  // they take the lock themselves and the round trip does not.
+  ProviderConn conn;
+  {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    conn = providers_->get(providerId);
+  }
   if (conn.id.empty()) {
     return FsResult::error(ErrCode::kNotFound, "provider not found: " + providerId);
   }
@@ -3868,6 +3880,7 @@ FsResult FsApi::provider_list_models(const std::string& providerId) {
   if (res.ok) {
     models = res.models;
     level = "api";
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     // Store what the endpoint actually returned. Without this the fetched list
     // lived only in this reply: model.list (which the model panel reads) fell
     // back to the built-in preset every time, so "获取模型列表" looked like it
@@ -3880,6 +3893,7 @@ FsResult FsApi::provider_list_models(const std::string& providerId) {
   } else {
     level = "local";
     message = res.message;
+    std::lock_guard<std::recursive_mutex> lk(mu_);
     // 获取失败时返回本地已知的模型（用户自定义 + 上次成功获取的），而不是
     // 塞一整张预置表进去：那些条目既没有真的从这台供应商拿到，也调不通。
     models = model_table_->list_models(providerId);
@@ -3891,23 +3905,31 @@ FsResult FsApi::provider_list_models(const std::string& providerId) {
 }
 
 FsResult FsApi::provider_test_connection(const std::string& providerId) {
-  ProviderConn conn = providers_->get(providerId);
-  if (conn.id.empty()) {
-    return FsResult::error(ErrCode::kNotFound, "provider not found: " + providerId);
-  }
-  // Probe with a model this provider actually knows. The old hard-coded
-  // gpt-4o-mini made "测试连接" fail on every non-OpenAI official endpoint
-  // (DeepSeek answered "Model Not Exist") even though the connection was fine.
+  // Same split as provider_list_models: the store read and the model-table read
+  // take the lock, the probe itself does not. It is a full round trip to the
+  // vendor (the request timeout applies), and holding the global lock across it
+  // stalled every panel load in the process.
+  ProviderConn conn;
   std::string probe_model;
-  if (model_table_) {
-    std::vector<ModelEntry> models = model_table_->list_models(conn.id);
-    for (size_t i = 0; i < models.size(); ++i) {
-      if (models[i].enabled) {
-        probe_model = models[i].id;
-        break;
-      }
+  {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    conn = providers_->get(providerId);
+    if (conn.id.empty()) {
+      return FsResult::error(ErrCode::kNotFound, "provider not found: " + providerId);
     }
-    if (probe_model.empty() && !models.empty()) probe_model = models[0].id;
+    // Probe with a model this provider actually knows. The old hard-coded
+    // gpt-4o-mini made "测试连接" fail on every non-OpenAI official endpoint
+    // (DeepSeek answered "Model Not Exist") even though the connection was fine.
+    if (model_table_) {
+      std::vector<ModelEntry> models = model_table_->list_models(conn.id);
+      for (size_t i = 0; i < models.size(); ++i) {
+        if (models[i].enabled) {
+          probe_model = models[i].id;
+          break;
+        }
+      }
+      if (probe_model.empty() && !models.empty()) probe_model = models[0].id;
+    }
   }
   if (probe_model.empty()) {
     if (conn.kind == ApiKind::kAnthropic) {

@@ -746,16 +746,17 @@ void register_file_tools(ToolRegistry* registry) {
     ToolDef def;
     def.name = "edit_file";
     def.description =
-        "按行号区间替换（只校验文件 hash；不做文本匹配）. Replace a LINE RANGE. "
         "Args EXACTLY: path, hash (required; from read_file), "
         "edits:[{start,end,newText}] (start/end both required, 1-based inclusive). "
         "The range is replaced unconditionally as long as `hash` matches - there "
         "is NO expected-text comparison. Multiple edits use the original line "
         "numbers and are applied bottom-up. A single edit may also be sent flat "
         "as {path, hash, start, end, newText}; startLine/endLine/text are accepted "
-        "aliases (key order never matters). AFTER ANY EDIT the line numbers below "
-        "the change shift: re-read the file before another edit. Unknown fields "
-        "are rejected (do not send count/ranges/expect).";
+        "aliases. FIELD ORDER CARRIES NO MEANING: the schema is serialised "
+        "alphabetically, so the keys arrive as end, newText, start - that is a "
+        "storage detail, not an argument order. AFTER ANY EDIT the line numbers "
+        "below the change shift: re-read the file before another edit. Unknown "
+        "fields are rejected (do not send count/ranges/expect).";
     Json params = Json::object();
     params["type"] = "object";
     Json props = Json::object();

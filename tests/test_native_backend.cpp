@@ -214,6 +214,25 @@ FS_TEST(native_backend_read_queries_have_their_own_lane) {
   EXPECT_FALSE(NativeBackend::is_query_method("tool.invoke"));
 }
 
+// Calls that talk to a vendor get a THIRD lane. provider.balances probes every
+// configured endpoint (up to 5 s each) and provider.listModels waits for a model
+// listing; on the query lane with pure-memory reads they occupied every query
+// worker and the model picker sat on 加载中… behind them ("模型列表要等极为夸张的
+// 延迟"). A memory read must never queue behind a network probe.
+FS_TEST(native_backend_network_probes_have_their_own_lane) {
+  EXPECT_TRUE(NativeBackend::is_net_method("provider.balances"));
+  EXPECT_TRUE(NativeBackend::is_net_method("provider.listModels"));
+  EXPECT_TRUE(NativeBackend::is_net_method("provider.testConnection"));
+  // The three lanes are disjoint: a probe must not hold a query worker, and it
+  // must never delay 中止.
+  EXPECT_FALSE(NativeBackend::is_query_method("provider.balances"));
+  EXPECT_FALSE(NativeBackend::is_query_method("provider.listModels"));
+  EXPECT_FALSE(NativeBackend::is_control_method("provider.balances"));
+  EXPECT_FALSE(NativeBackend::is_net_method("provider.listProviders"));
+  EXPECT_FALSE(NativeBackend::is_net_method("session.turns"));
+  EXPECT_FALSE(NativeBackend::is_net_method("session.interrupt"));
+}
+
 // A control call completes even while the worker pool is saturated by calls that
 // never return: the lane is separate, not merely "a bigger pool".
 FS_TEST(native_backend_control_call_runs_while_pool_is_saturated) {

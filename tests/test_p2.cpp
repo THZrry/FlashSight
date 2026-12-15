@@ -1,4 +1,5 @@
 // test_p2.cpp - P2 Provider unit tests (FakeNet stub, no real network)
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -918,4 +919,50 @@ FS_TEST(provider_balance_by_endpoint) {
     EXPECT_EQ(p.status, std::string("failed"));
     EXPECT_TRUE(net.requests.empty());
   }
+}
+
+// The model table is touched from two lanes at once: the read-only routes
+// (model.allEnabled / model.list) run OUTSIDE FsApi's global mutex so a turn
+// cannot stall the model picker, while the network routes now run
+// fetch_models + set_api_models concurrently on the net lane. Without an
+// internal lock `set_api_models` (a vector push_back) races `list_models` (a
+// read of the same vector) - a std::vector data race, i.e. heap corruption.
+// This test would crash or trip the sanitizer without the lock.
+FS_TEST(model_table_survives_concurrent_reads_and_writes) {
+  ModelTable table;
+  std::atomic<bool> stop{false};
+  std::atomic<int> reads{0};
+
+  std::thread writer([&]() {
+    for (int i = 0; i < 400; ++i) {
+      std::vector<ModelEntry> models;
+      ModelEntry m;
+      m.id = "m" + std::to_string(i % 7);
+      m.display = m.id;
+      m.from_api = true;
+      models.push_back(m);
+      table.set_api_models("p" + std::to_string(i % 3), models);
+    }
+    stop.store(true);
+  });
+  std::thread reader([&]() {
+    while (!stop.load()) {
+      for (int p = 0; p < 3; ++p) {
+        std::vector<ModelEntry> v = table.list_models("p" + std::to_string(p));
+        (void)v;
+        ModelEntry r = table.resolve("p" + std::to_string(p), "m1");
+        (void)r;
+        ++reads;
+      }
+    }
+  });
+  writer.join();
+  reader.join();
+  // p0 is written for every i where i%3==0; the last one is 399, and 399%7==0,
+  // so the surviving entry is m0. The read must see a well-formed list rather
+  // than a half-updated vector.
+  std::vector<ModelEntry> final_list = table.list_models("p0");
+  EXPECT_EQ((int)final_list.size(), 1);
+  EXPECT_EQ(final_list[0].id, std::string("m0"));
+  EXPECT_EQ(final_list[0].id, std::string("m0"));
 }

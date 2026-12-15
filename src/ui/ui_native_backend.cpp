@@ -32,6 +32,10 @@ constexpr int kMaxControlWorkers = 4;
 // network (up to 5 s per call). With 4 workers a balance probe occupied a query
 // worker and the next panel load waited for it - "进会话卡在额度查询".
 constexpr int kMaxQueryWorkers = 8;
+// Network probes: they are slow (up to 5 s each) but rare, and running many at
+// once only multiplies the load on the vendor. Two covers "balances + model
+// list" which the UI fires together when a session opens.
+constexpr int kMaxNetWorkers = 2;
 // The UI queue is bounded. The UI thread drains it every 50 ms, but a long
 // tool-heavy turn can emit hundreds of events per second, and if the UI thread
 // is stuck for a while (a big patch, a slow machine, a compositor stall) the
@@ -99,7 +103,7 @@ bool NativeBackend::is_control_method(const std::string& m) {
 // process, provider.balances probes endpoints) must never delay 中止.
 bool NativeBackend::is_query_method(const std::string& m) {
   return m == "model.allEnabled" || m == "model.list" ||
-         m == "provider.listProviders" || m == "provider.listModels" ||
+         m == "provider.listProviders" ||
          m == "provider.getProvider" || m == "provider.templates" ||
          m == "subagent.list" || m == "subagent.detail" ||
          m == "subagent.presets" ||
@@ -113,12 +117,20 @@ bool NativeBackend::is_query_method(const std::string& m) {
          m == "workflow.runs" || m == "git.status" ||
          m == "git.log" || m == "git.diff" || m == "git.branches" ||
          m == "skill.list" || m == "mcp.list" || m == "settings.dump" ||
-         // provider.balances probes every vendor endpoint over the network.
-         // It used to run on the TURN pool, so entering a session while a turn
-         // was running queued the balance probe behind the whole turn (and the
-         // probe itself could hold a turn worker for 5 s).
-         m == "provider.balances" || m == "plan.list" ||
          m == "session.todos";
+}
+
+// NETWORK lane: read-only, but every call is a real round trip to a vendor.
+//
+// provider.balances probes each configured endpoint (up to 5 s each) and
+// provider.listModels / provider.testConnection wait for a model listing. They
+// used to sit on the query lane with pure-memory reads; with several providers
+// the probes occupied every query worker and the model picker sat on "加载中…"
+// behind them ("模型列表要等极为夸张的延迟"). A memory read must never queue
+// behind a network probe, so the two are separate queues.
+bool NativeBackend::is_net_method(const std::string& m) {
+  return m == "provider.balances" || m == "provider.listModels" ||
+         m == "provider.testConnection";
 }
 
 NativeBackend::NativeBackend(FsApi* api)
@@ -158,6 +170,15 @@ NativeBackend::~NativeBackend() {
     if (ctrl_workers_[i].joinable()) ctrl_workers_[i].join();
   }
   ctrl_workers_.clear();
+  {
+    std::lock_guard<std::mutex> lk(net_mu_);
+    net_quit_ = true;
+  }
+  net_cv_.notify_all();
+  for (size_t i = 0; i < net_workers_.size(); ++i) {
+    if (net_workers_[i].joinable()) net_workers_[i].join();
+  }
+  net_workers_.clear();
   {
     std::lock_guard<std::mutex> lk(query_mu_);
     query_quit_ = true;
@@ -231,6 +252,10 @@ void NativeBackend::call_async(const std::string& method, const Json& args,
     enqueue_control(std::move(j));
     return;
   }
+  if (is_net_method(method)) {
+    enqueue_net(std::move(j));
+    return;
+  }
   if (is_query_method(method)) {
     enqueue_query(std::move(j));
     return;
@@ -278,6 +303,19 @@ void NativeBackend::enqueue_query(Job job) {
   query_cv_.notify_all();
 }
 
+void NativeBackend::enqueue_net(Job job) {
+  std::lock_guard<std::mutex> lk(net_mu_);
+  net_jobs_.push_back(std::move(job));
+  ++active_net_;
+  // Small cap: a balance probe is one call per provider and the UI fires it
+  // once per session open. More threads would only multiply the probes.
+  if (static_cast<int>(net_workers_.size()) < kMaxNetWorkers &&
+      static_cast<int>(net_workers_.size()) < static_cast<int>(net_jobs_.size())) {
+    net_workers_.push_back(std::thread([this]() { net_main(); }));
+  }
+  net_cv_.notify_all();
+}
+
 void NativeBackend::query_main() {
   for (;;) {
     Job job;
@@ -299,6 +337,30 @@ void NativeBackend::query_main() {
     item.done = job.done;
     push(std::move(item));
     --active_query_;
+  }
+}
+
+void NativeBackend::net_main() {
+  for (;;) {
+    Job job;
+    {
+      std::unique_lock<std::mutex> lk(net_mu_);
+      net_cv_.wait(lk, [this]() { return net_quit_ || !net_jobs_.empty(); });
+      if (net_quit_ && net_jobs_.empty()) return;
+      job = std::move(net_jobs_.front());
+      net_jobs_.pop_front();
+    }
+    BackendResult r = call(job.method, job.args);
+    Item item;
+    item.is_event = false;
+    item.name = job.method;
+    item.payload = r.data;
+    item.ok = r.ok;
+    item.code = r.code;
+    item.message = r.message;
+    item.done = job.done;
+    push(std::move(item));
+    --active_net_;
   }
 }
 

@@ -1,6 +1,7 @@
 // model_table.hpp - 模型表四级回退 + 能力标签（provider.md §3/§4）
 #pragma once
 
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,15 @@ class ModelTable {
   static ModelEntry conservative_default(const std::string& model_id);
 
  private:
+  // The table is read by routes that run OUTSIDE FsApi's global mutex
+  // (model.allEnabled / model.list must not queue behind a turn) and written by
+  // the network routes, which now run concurrently on the net lane. Without this
+  // lock `set_api_models` (a vector push_back) races `list_models` (a read of
+  // the same vector) - heap corruption, not just a stale list.
+  //
+  // Recursive because the accessors call each other's helpers.
+  mutable std::recursive_mutex mu_;
+
   std::vector<ModelEntry> preset_;
   // provider_id -> api models
   std::vector<std::pair<std::string, std::vector<ModelEntry>>> api_;

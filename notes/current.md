@@ -3855,3 +3855,12 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **提示词**：中英各加一条「要并行就用 emit_steps」，说明 deps 写法、与 complete_step 的分工、发射期间不要改 todo、等待被打断后调 subagent_waitall。
   - **验证**：559 用例 4862 检查全过。新增 `addon2_emit_steps_rejects_a_cycle`、`addon2_emit_steps_launches_in_waves`（1、2 独立同波，3 等两者）、`addon2_emit_steps_and_waitall_are_registered`。
   - **未验证**：没有 GUI 手动验证；emit_steps 的波次发射只用求解器单测覆盖，没有跑真实模型。
+
+<185>(FIX): 模型列表要等“极为夸张的延迟”的真根因——网络请求握着全局锁。
+  - **根因**：`provider.listModels` / `provider.testConnection` 不在 `UiApi::call` 的免锁名单里，于是整个 `fetch_models()`（真实 HTTP，**15s 超时**）都在 FsApi 的全局 `recursive_mutex` 里跑。一个连不上的供应商会让**进程内所有调用**（session.info / session.turns / 模型选择器）排在它后面。上一轮加的 query lane 只解决了“worker 被 turn 占住”，没解决这把锁。
+  - **修法**：两个方法自己只在**短的 store 读写**上取锁（`providers_->get` / `model_table_->set_api_models` / `settings_->set_global`），网络往返完全在锁外；同时把它们加入 `UiApi::call` 的免锁名单。
+  - **第三条 lane（NETWORK）**：`provider.balances`（逐个供应商探测，每个最长 5s）和 `provider.listModels`/`testConnection` 从 query lane 拆出，走新的 `is_net_method` + `enqueue_net`/`net_main`（`kMaxNetWorkers = 2`）。原来它们和纯内存读共用一个池，供应商一多就把 query worker 占满，模型选择器只能排在探测后面。三条 lane 现在互不重叠，有测试守着。
+  - **`ModelTable` 内部锁**：这是上面改动**新引入**的竞态，必须一起修。`model.allEnabled`/`model.list` 本来就在全局锁外跑（否则 turn 会卡住选择器），而 net lane 现在真的并发跑 `fetch_models` + `set_api_models`。`set_api_models` 是 `vector::push_back`，`list_models` 读同一个 vector —— 这是 std::vector 上的数据竞争，即堆破坏，不只是列表过期。给 `ModelTable` 加 `std::recursive_mutex`（每个访问器取锁；`fetch_models` 的 HTTP 部分不取锁）。递归是因为访问器互相调用 helper。
+  - **顺带修掉的编译错误**：`src/main.cpp` 有一行重复的 `bool local_allowed) {`（`fs_tests` 不编译它，所以之前一直没暴露）；`src/tools/file_tools.cpp` 的 `edit_file` 描述丢了 `def.description =`，留下悬空字符串字面量。
+  - **验证**：564 用例 4894 检查全过（注意：真正的产物在 `build/mingw/x86_64/release/fs_tests.exe`，`build/windows/...` 是 11 月的旧 exe，跑它只会得到过期的 520 用例）。新增 `native_backend_network_probes_have_their_own_lane`（三条 lane 互不重叠）、`model_table_survives_concurrent_reads_and_writes`（写线程 + 读线程并发，无锁会崩）。
+  - **未验证**：没有 GUI 手动验证；没有在真实“连不上的供应商”下测过延迟改善。

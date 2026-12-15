@@ -65,10 +65,12 @@ class NativeBackend : public IUiBackend {
   // the property is "stopping is not queued behind what it stops", which is
   // otherwise only observable by timing out a real turn).
   static bool is_control_method(const std::string& method);
-  // True for the read-only panel queries that must not wait for a turn either
-  // (the model picker, a tab switch, the subagent list). Separate from the
-  // control lane so a slow read can never delay 中止.
   static bool is_query_method(const std::string& method);
+  // True for the read-only calls that talk to a VENDOR over the network
+  // (provider.balances probes every endpoint, listModels/testConnection do a
+  // real round trip). Separate from the query lane: a memory read must never
+  // queue behind a 5 s probe.
+  static bool is_net_method(const std::string& method);
 
   std::function<void()> subscribe(BackendEvent fn) override;
 
@@ -149,6 +151,23 @@ class NativeBackend : public IUiBackend {
   std::vector<std::thread> query_workers_;
   bool query_quit_ = false;
   std::atomic<int> active_query_{0};
+
+  // NETWORK lane: read-only calls that talk to a vendor (provider.balances
+  // probes every configured endpoint, up to 5 s each; provider.listModels and
+  // provider.testConnection do a real round trip).
+  //
+  // They used to share the query lane with pure-memory reads, and with enough
+  // providers the probes occupied every query worker - the model picker then sat
+  // on "加载中…" behind them ("模型列表要等极为夸张的延迟"). A memory read must
+  // never queue behind a network probe.
+  void net_main();
+  void enqueue_net(Job job);
+  std::deque<Job> net_jobs_;
+  std::mutex net_mu_;
+  std::condition_variable net_cv_;
+  std::vector<std::thread> net_workers_;
+  bool net_quit_ = false;
+  std::atomic<int> active_net_{0};
 };
 
 }  // namespace ui
