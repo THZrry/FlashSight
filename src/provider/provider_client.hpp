@@ -24,15 +24,26 @@ struct ChatRequest {
   // Empty = do not send the field at all (a model without levels rejects it).
   std::string thinking;
   double temperature = 0.7;
-  // NO `max_tokens` IS SENT BY DEFAULT. The client cannot know the model's real
-  // output budget, and guessing produced "回答被截断（达到输出长度上限）" on long
-  // answers: the request asked for 4096 and the endpoint obliged. With the field
-  // absent the provider applies the model's own default.
+  // A GENEROUS OUTPUT BUDGET IS ALWAYS SENT.
   //
-  // A caller that really needs a bound (the one-token connection test) sets
-  // `limit_output_tokens`; that is the ONLY path that emits the field.
+  // Two wrong answers preceded this one:
+  //   * `max_tokens = 4096` hard-coded -> every long answer was truncated by
+  //     OUR OWN request ("回答被截断（达到输出长度上限）").
+  //   * omitting the field entirely -> the provider applies its OWN default,
+  //     which on most relays is 4096 as well, and REASONING TOKENS COUNT
+  //     TOWARD IT. A model that thinks 3000 tokens and then answers hits the
+  //     ceiling mid-thought with nothing visible in the text - exactly the
+  //     "思考长度才 3000 多就被截断" report.
+  //
+  // The client cannot know the model's real ceiling, but asking for a large
+  // number is safe: the endpoint clamps it to what the model supports.
+  // `limit_output_tokens` remains for callers that need a REAL bound (the
+  // one-token connection test).
   bool limit_output_tokens = false;
-  int64_t max_tokens = 4096;   // honoured only when limit_output_tokens
+  int64_t max_tokens = 8;      // honoured only when limit_output_tokens
+  // Requested when the caller is NOT bounding it: large enough that reasoning
+  // plus answer fit, and the endpoint clamps it to the model's ceiling.
+  int64_t output_budget = 32000;
   bool stream = true;
   // 会话亲和 id（kPlan 套餐自动带 x-opencode-session；opencode 实证：亲和/路由 id，非 token）
   std::string session_id;

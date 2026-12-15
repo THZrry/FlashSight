@@ -4850,7 +4850,7 @@ void UiApp::close_session_turn(std::vector<comp::ChatMsg>& msgs, int& total,
       reason.empty()) {
     comp::ChatMsg& m = msgs[static_cast<size_t>(last_assistant)];
     if (m.text.empty() && m.tools.empty() && m.interim.empty() &&
-        m.thinking.empty() && m.thoughts.empty() && m.work_live.empty()) {
+        m.thinking.empty() && m.thoughts.empty()) {
       // A park before the first token leaves no bubble behind.
       msgs.pop_back();
       return;
@@ -5088,22 +5088,11 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           }
         }
       }
-      if (inline_step && !piece.empty()) {
-        const std::string live_id = sub_id.empty() ? std::string("subagent") : sub_id;
-        std::vector<comp::ChatMsg>& msgs =
-            is_active ? st_.messages : views_.get_or_create(sid).messages;
-        int& total = is_active ? st_.history_total : views_.get_or_create(sid).history_total;
-        comp::ChatMsg& msg = ensure_turn_message(msgs, &next_live_uid_, &next_msg_rev_, now_ms());
-        if (msg.work_live_id != live_id) {
-          msg.work_live.clear();
-          msg.work_live_id = live_id;
-        }
-        msg.work_live += piece;
-        if (msg.work_live.size() > 1200) {
-          msg.work_live.erase(0, msg.work_live.size() - 1200);
-        }
-        msg.rev = next_msg_rev_++;
-      }
+      // The subagent's prose stays in ITS record. Mirroring it into the main
+      // message as "子代理过程" was the leftover the user spotted: the main
+      // transcript showed the subagent's narration under a label of its own.
+      // Its tool rows are still mirrored above (complete_step runs inline);
+      // the text is not.
       // No render per delta: the pump paints the live preview at a human pace.
       subagent_stream_dirty_ = true;
     }
@@ -5747,11 +5736,6 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     const std::string row_prefix = "sub:" + id + ":";
     for (size_t i = 0; i < msgs.size(); ++i) {
       bool touched = false;
-      if (msgs[i].work_live_id == id) {
-        msgs[i].work_live.clear();
-        msgs[i].work_live_id.clear();
-        touched = true;
-      }
       // Move the complete-step's real tool rows out of the main log: they now
       // live in the subagent panel's transcript.
       std::vector<comp::ToolBlock>& tools = msgs[i].tools;

@@ -4313,6 +4313,9 @@ FsResult FsApi::model_test(const std::string& providerId, const std::string& mod
   msg["role"] = "user";
   msg["content"] = "ping";
   req.messages.push_back(msg);
+  // A connection test wants the CHEAPEST possible round trip, so it is the one
+  // caller that really bounds the output.
+  req.limit_output_tokens = true;
   req.max_tokens = 1;
   req.stream = false;
   ChatResponse out;

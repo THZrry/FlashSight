@@ -287,7 +287,10 @@ FsResult ProviderClient::chat_openai_chat(const ChatRequest& req, ChatResponse* 
   std::string effort = wire_thinking(req.thinking);
   if (!effort.empty()) body["reasoning_effort"] = effort;
   body["temperature"] = req.temperature;
-  if (req.limit_output_tokens) body["max_tokens"] = req.max_tokens;
+  // ALWAYS sent (see ChatRequest::output_budget): omitting it lets the relay
+  // apply its own 4096 default, which reasoning tokens also consume.
+  body["max_tokens"] =
+      req.limit_output_tokens ? req.max_tokens : req.output_budget;
   body["stream"] = req.stream;
   if (req.stream) {
     // Without this a streamed reply carries no usage block, so every streamed
@@ -505,7 +508,8 @@ FsResult ProviderClient::chat_openai_response(const ChatRequest& req, ChatRespon
   // OpenAI-Responses provider did nothing.
   std::string effort = wire_thinking(req.thinking);
   if (!effort.empty()) body["reasoning"] = Json{{"effort", effort}};
-  if (req.limit_output_tokens) body["max_output_tokens"] = req.max_tokens;
+  body["max_output_tokens"] =
+      req.limit_output_tokens ? req.max_tokens : req.output_budget;
   body["stream"] = req.stream;
 
   HttpRequest http;
@@ -655,10 +659,11 @@ FsResult ProviderClient::chat_anthropic(const ChatRequest& req, ChatResponse* ou
       }
     }
   }
-  // Anthropic REQUIRES max_tokens. Sending our guessed 4096 truncated long
-  // answers for the same reason as above, so an unbounded call asks for the
-  // largest value the API accepts and lets the model stop on its own.
-  body["max_tokens"] = req.limit_output_tokens ? req.max_tokens : 64000;
+  // Anthropic REQUIRES max_tokens, and its `thinking.budget_tokens` counts
+  // toward it. Use the same generous budget as the OpenAI shapes so reasoning
+  // plus answer fit; the API clamps it to the model's ceiling.
+  body["max_tokens"] =
+      req.limit_output_tokens ? req.max_tokens : req.output_budget;
   if (!req.tools.is_null() && !req.tools.empty()) body["tools"] = req.tools;
   body["stream"] = req.stream;
 

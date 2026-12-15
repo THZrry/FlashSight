@@ -755,8 +755,7 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
     if (!text_is_blank(m.thoughts[i].text)) { has_thought = true; break; }
   }
   bool has_work = !text_is_blank(m.thinking) || has_thought || !m.tools.empty() ||
-                  !m.interim.empty() || !m.work_live.empty() ||
-                  !m.notices.empty();
+                  !m.interim.empty() || !m.notices.empty();
   if (has_work) {
     int nfail = 0;
     for (size_t i = 0; i < m.tools.size(); ++i) if (!m.tools[i].ok) ++nfail;
@@ -943,13 +942,12 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
           inner.add(el("div", "work-note").text(m.interim[interim_at]));
         }
       }
-      // A complete-step subagent's live work: process text, deliberately in the
-      // non-emphasis work colour. It used to be appended to the ANSWER, which
-      // made the subagent's thinking look like the main model's output.
-      if (!m.work_live.empty()) {
-        inner.add(el("div", "work-label").text(tr("子代理过程")));
-        inner.add(el("div", "work-note work-subagent").text(m.work_live));
-      }
+      // A complete-step subagent's stream text used to be mirrored into the
+      // main message as "子代理过程". It is GONE: a subagent's narration belongs
+      // to that subagent's record (the 子代理 panel), and showing it inside the
+      // main answer made the subagent's thinking read as the main model's work.
+      // Its tool ROWS stay inline (that is what "complete_step runs inline"
+      // means); the prose does not.
       // Human-facing events about the turn (auto-continue reason, interrupt
       // cause, model switch). A note, not the answer, not a toast.
       for (size_t n = 0; n < m.notices.size(); ++n) {

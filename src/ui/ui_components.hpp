@@ -209,12 +209,9 @@ struct ChatMsg {
   // == tool index" rule put a later thought above earlier tools. Empty (old
   // stored turns) falls back to the index.
   std::vector<size_t> interim_after;
-  // Live text from a complete-step SUBAGENT while it works. It is process, not
-  // the answer: rendered as a non-emphasis note inside the work log and never
-  // appended to `text` (which is the main model's answer). Cleared when the
-  // subagent reports; the full record stays in the subagent panel.
-  std::string work_live;
-  std::string work_live_id;
+  // A subagent's narration does NOT belong here. It used to be mirrored into
+  // `work_live` and rendered as "子代理过程" inside the main work log; that label
+  // is gone (a subagent's process lives in its own record).
   // 工作过程: reasoning + narration + tool calls, ONE continuous stream above the
   // answer - no separate "工具调用" section (splitting them made the same turn read
   // as two unrelated things), and OPEN while the turn runs so you can watch the
