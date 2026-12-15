@@ -127,7 +127,12 @@ FsResult SubagentManager::complete_with_summary(const std::string& id,
   if (it == records_.end()) {
     return FsResult::error(ErrCode::kNotFound, "subagent not found: " + id);
   }
-  it->second.status = SubagentStatus::kDone;
+  // A CANCELLED record keeps its status: the run stopped on purpose, and the
+  // panel must say 已取消 rather than 完成. The transcript and summary are still
+  // stored, so the record stays readable and `follow_up` can continue it.
+  if (it->second.status != SubagentStatus::kCancelled) {
+    it->second.status = SubagentStatus::kDone;
+  }
   it->second.failed = failed;
   it->second.ended_at = clock_->now_ms();
   it->second.summary = summary;

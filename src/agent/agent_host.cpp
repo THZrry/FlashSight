@@ -1729,7 +1729,15 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     Json record_json = Json::object();
     {
       std::lock_guard<std::recursive_mutex> host_lock(lock());
-      subagents_.complete_with_summary(sub_id, summary, full, failed);
+      // A CANCELLED run is not a failure: it stopped because the user (or the
+      // parent turn) asked it to, and its transcript is kept so the record can
+      // be read and followed up. Marking it `failed` painted a red row for a
+      // deliberate stop.
+      const SubagentRecord* before = subagents_.find(sub_id);
+      const bool cancelled =
+          before && before->status == SubagentStatus::kCancelled;
+      subagents_.complete_with_summary(sub_id, summary, full,
+                                       failed && !cancelled);
       // Snapshot the finished record while holding the lock, then persist it
       // OUTSIDE the lock: this is file IO, and holding the host lock across it
       // would block every other agent call (the same rule that fixed the
@@ -1845,7 +1853,20 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   // The main chat uses this to show the work in progress (it is the user's
   // window into what the agent is doing) WITHOUT the transcript entering the
   // main conversation's history - that separation is the point of delegating.
-  opts.external_cancel = [this]() { return shutting_down_.load(); };
+  // Cancelled when the PROCESS is shutting down OR when this specific subagent
+  // was cancelled.
+  //
+  // `subagent_cancel` used to only flip the record's status: the loop kept
+  // running (a whole model round trip, then every tool), so "cancel" looked
+  // like it did nothing and the thread stayed alive. The record's status is now
+  // part of the predicate, which makes the loop stop at its next checkpoint.
+  std::string cancel_id = id;
+  opts.external_cancel = [this, cancel_id]() {
+    if (shutting_down_.load()) return true;
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    const SubagentRecord* rec = subagents_.find(cancel_id);
+    return rec && rec->status == SubagentStatus::kCancelled;
+  };
   opts.event = [this, id, seed, kind]() {
     std::string parent = seed.sid;
     return [this, id, parent, kind](const std::string& e, const Json& p) {
@@ -1907,7 +1928,24 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   };
   // The task is the whole conversation; no history, no persistence.
   FsResult r = loop.send(task);
-  if (!r.ok()) return r;
+  if (!r.ok()) {
+    // A CANCELLED subagent still has to leave a record.
+    //
+    // Returning the error here threw away `loop.last_messages()`, so the panel
+    // showed a cancelled agent with no transcript and `subagent_follow_up`
+    // had nothing to continue from - "中断了进不了记录，也没法继续".
+    // Whatever the loop produced before it stopped is the record.
+    Json partial = Json::object();
+    partial["transcript"] = loop.last_messages();
+    std::string partial_text = loop.last_text();
+    if (out) {
+      (*out)["full"] = partial;
+      (*out)["depth"] = depth;
+      (*out)["cancelled"] = true;
+      if (!partial_text.empty()) (*out)["summary"] = partial_text;
+    }
+    return r;
+  }
   // The loop's final text is the summary. A subagent that ends on a tool call
   // has nothing to report; handing the parent "finished without a summary" made
   // the parent assume the work was not done and redo it. Force ONE final,

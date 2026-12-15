@@ -698,6 +698,33 @@ FS_TEST(subagent_limits) {
   EXPECT_TRUE(mgr.find(idt)->status == SubagentStatus::kTimeout);
 }
 
+// A CANCELLED subagent keeps its record AND can be continued.
+//
+// `subagent_cancel` used to only flip the status: the loop kept running, and
+// when it finally stopped `complete_with_summary` overwrote the status with
+// kDone (so the panel said 完成 for a deliberate stop) and the failure path
+// returned before saving `last_messages()` (so the record had no transcript and
+// `follow_up` had nothing to continue from).
+FS_TEST(subagent_cancel_keeps_record_and_can_continue) {
+  FakeClock3 clock(1000);
+  SubagentManager mgr(&clock);
+  std::string id;
+  ASSERT_TRUE(mgr.spawn("s_c", "research", "task", "", "", 1, 0, &id).ok());
+  ASSERT_TRUE(mgr.cancel(id).ok());
+  ASSERT_TRUE(mgr.find(id) != nullptr);
+  EXPECT_TRUE(mgr.find(id)->status == SubagentStatus::kCancelled);
+  // Completion must NOT turn a cancelled run into a finished one.
+  ASSERT_TRUE(mgr.complete_with_summary(id, "stopped by user",
+                                        Json{{"transcript", Json::array()}},
+                                        false)
+                  .ok());
+  EXPECT_TRUE(mgr.find(id)->status == SubagentStatus::kCancelled);
+  // ...and the record is still readable, so it can be followed up.
+  EXPECT_EQ(mgr.find(id)->summary, std::string("stopped by user"));
+  EXPECT_TRUE(mgr.reopen_for_follow_up(id).ok());
+  EXPECT_TRUE(mgr.find(id)->status == SubagentStatus::kRunning);
+}
+
 // ---------- 预置代理 7 个（含 addon1.md 5 个）----------
 FS_TEST(preset_agents_cover_addon1) {
   auto v = builtin_preset_agents();
