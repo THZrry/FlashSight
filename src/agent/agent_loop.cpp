@@ -193,30 +193,32 @@ FsResult AgentLoop::send(const std::string& text) {
   if (state_ == LoopState::kWaiting && saved_valid_) {
     return continue_task(text);
   }
-  // kTurnDone is a parked state, not a running one.
+  // NO QUEUING HERE. The caller owns the claim.
+  //
+  // This used to be:
+  //
+  //   if (state_ != kIdle && state_ != kTurnDone) {
+  //     if (!turn_active_) state_ = kTurnDone;      // stale -> proceed
+  //     else { steering_queue_.push_back(text); return "queued"; }
+  //   }
+  //
+  // That branch was both redundant and the cause of "网络断掉后点继续卡死".
+  //
+  // Redundant: `AgentHost::send` CLAIMS the loop first and turns a failed
+  // claim into guidance itself, so by the time this function runs the claim is
+  // already ours - turn_active_ is ALWAYS true here on the host path.
+  //
+  // Harmful: `AgentLoop::continue_task` delegates to this function when it has
+  // no saved transcript, and it is itself called by `AgentHost::continue_task`
+  // AFTER taking the claim. So the text was queued as "someone else is
+  // running" when the only runner was the caller: it went into a queue no
+  // thread drains, success was returned, and the UI (which had already switched
+  // to 运行中) waited forever for a turn.done that could never come.
+  //
+  // A non-terminal `state_` with the claim in our hand is a STALE state (a
+  // failed turn, an abandoned gate). Reset it and run.
   if (state_ != LoopState::kIdle && state_ != LoopState::kTurnDone) {
-    // A turn really IS in flight (the host claimed it): the text becomes
-    // guidance for the next model call. The host owns the visible queue, so
-    // AgentHost::send decides this case before ever reaching here; this is the
-    // last-resort path for a direct AgentLoop user.
-    //
-    // BUT `state_` alone is NOT proof that a thread is running. A turn that
-    // threw, an abandoned gate, a leaked flag - any of them can leave state_
-    // non-terminal with nothing running. Queuing then puts the text into a queue
-    // no thread drains, and the caller is told "success" while the message is
-    // gone ("发消息直接没反应"). `turn_active_` is the authority on "is a thread
-    // actually running": a stale state is reset and the send proceeds normally.
-    if (!turn_active_.load()) {
-      state_ = LoopState::kTurnDone;
-    } else {
-      steering_queue_.push_back(text);
-      emit("steering.queued", Json{{"len", static_cast<int>(steering_queue_.size())},
-                                   {"sid", opts_.sid}});
-      FsResult q = FsResult::success();
-      q.data["queued"] = true;
-      q.data["mode"] = "guidance";
-      return q;
-    }
+    state_ = LoopState::kTurnDone;
   }
   // A SUSPENDED turn is continued with the new text as guidance. Starting a
   // fresh turn here would rebuild the history from disk, which does not contain

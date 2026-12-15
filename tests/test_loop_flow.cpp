@@ -1454,6 +1454,61 @@ FS_TEST(loop_turn_active_cleared_after_failed_turn) {
   loop.end_turn();
 }
 
+// CONTINUE AFTER A NETWORK FAILURE MUST ACTUALLY RUN.
+//
+// `AgentLoop::continue_task` delegates to `send()` when the loop has no saved
+// transcript (a turn that failed before it could park). `AgentHost::continue_task`
+// had ALREADY claimed the loop, so `send()` saw `turn_active_ == true` and took
+// its "a turn is already running" branch: the text went into `steering_queue_`
+// (which nothing drains, because the only runner WAS the caller) and success was
+// returned. The UI had already switched to 运行中 and waited forever for a
+// turn.done that could never come - "网络原因断掉的会话点继续结果卡死".
+//
+// The property: with the claim in hand, a non-terminal `state_` is STALE and the
+// continue must issue a real model call.
+FS_TEST(loop_continue_after_failure_runs_instead_of_queueing) {
+  AgentLoop::Options opts;
+  opts.sid = "s_continue_stall";
+  AgentLoop loop(opts);
+  int calls = 0;
+  bool fail_first = true;
+  loop.load_history = [](Json* out) -> FsResult {
+    Json full = Json::object();
+    full["meta"] = Json{{"sid", "s_continue_stall"}, {"pid", "p1"}, {"cwd", ""}};
+    full["sessionSettings"] = Json{{"model", "m"}};
+    full["turns"] = Json::array();
+    *out = full;
+    return FsResult::success();
+  };
+  loop.call_model = [&calls, &fail_first](const ModelCallRequest&, ModelCallResult* out,
+                                          const std::function<void(const std::string&)>&)
+      -> FsResult {
+    ++calls;
+    if (fail_first) {
+      fail_first = false;
+      out->error = "network unreachable";
+      return FsResult::error(ErrCode::kIo, "network unreachable");
+    }
+    out->text = "resumed";
+    return FsResult::success();
+  };
+  // First turn: the network dies. The host claimed the loop for it.
+  ASSERT_TRUE(loop.begin_turn());
+  FsResult first = loop.send("hello");
+  EXPECT_TRUE(!first.ok());
+  loop.end_turn();
+  EXPECT_EQ(calls, 1);
+  // Now the user presses 继续. The host claims again and calls continue_task.
+  ASSERT_TRUE(loop.begin_turn());
+  FsResult cont = loop.continue_task("", false);
+  loop.end_turn();
+  // It must NOT have been queued as guidance: that path returns ok with
+  // queued=true and no model call, which is exactly the hang.
+  EXPECT_TRUE(!jsonutil::get<bool>(cont.data, "queued", false));
+  EXPECT_EQ(calls, 2);
+  EXPECT_TRUE(cont.ok());
+}
+
 // SEVERAL INDEPENDENT DELEGATIONS IN ONE REPLY MUST OVERLAP.
 //
 // `run_tool_group` executes a group strictly in order, and `complete_step`
