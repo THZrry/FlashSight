@@ -798,6 +798,16 @@ void FsApi::emit_event(const std::string& event, const Json& payload) {
 }
 
 FsApi::~FsApi() {
+  // ABORT BEFORE DESTROYING.
+  //
+  // `~AgentHost` joins every subagent thread, and a subagent can be blocked in a
+  // model round trip (up to the 120 s HTTP read timeout) or inside a tool. The
+  // join then waits for it, and the PROCESS DOES NOT EXIT - the "点关闭后后台还在"
+  // report (it also holds the exe open, so the next build fails to link).
+  //
+  // abort_all_agents() sets shutting_down_, which every loop's cancel predicate
+  // reads, so the blocked calls return promptly and the joins complete.
+  abort_all_agents();
   stop_terminal_poller();
 }
 

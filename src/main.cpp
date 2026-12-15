@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <mutex>
 #include <thread>
 
 #if defined(_WIN32)
@@ -83,12 +84,23 @@ bool loopback_host(const std::string& h) {
   return h == "127.0.0.1" || h == "localhost" || h == "::1";
 }
 
+// The stop worker is a FILE-scope thread, not a detached one: it must be
+// joinable so the process can wait for it before exiting.
+std::mutex g_stop_mu;
+std::thread g_stop_thread;
+
+void join_stop_worker() {
+  std::lock_guard<std::mutex> lk(g_stop_mu);
+  if (g_stop_thread.joinable()) g_stop_thread.join();
+}
+
 // One attach path for all three variants. `local_allowed` is true only for the
 // Web build: a native window never starts a loopback server, but 0.0.0.0 (LAN)
 // is valid everywhere. The server is shared so a stop requested from a REMOTE
 // settings request can tear it down on a separate thread without a use-after-free
 // and without deadlocking the request that asked for it.
 void attach_server(const std::shared_ptr<fs::ui::UiServer>& server, fs::FsApi& api,
+                   bool local_allowed) {
                    bool local_allowed) {
   server->bind_api(&api);
   api.attach_ui_server(
@@ -112,7 +124,20 @@ void attach_server(const std::shared_ptr<fs::ui::UiServer>& server, fs::FsApi& a
                         {"url", server->url()}};
       },
       [server]() {
-        std::thread([server]() { server->stop(); }).detach();
+        // Stop the server OFF the caller's thread, but do NOT detach.
+        //
+        // `stop()` joins the listen thread, and a connected page keeps a pool
+        // thread parked in its SSE handler until the stop flag is seen. Doing
+        // that inline would deadlock the settings request that asked for it.
+        //
+        // A DETACHED thread, though, outlives the process: it holds a
+        // shared_ptr to the server and can still be inside `stop()` when main
+        // returns, which is what kept the exe alive after the window closed
+        // ("点关闭后后台还在", and the next build could not link because the
+        // file was still open). Keep the thread joinable and join it at exit.
+        std::lock_guard<std::mutex> lk(g_stop_mu);
+        if (g_stop_thread.joinable()) g_stop_thread.join();
+        g_stop_thread = std::thread([server]() { server->stop(); });
       },
       local_allowed);
 }
@@ -207,10 +232,14 @@ int main(int argc, char** argv) {
     }
   }
 #if defined(FS_UI_WHALEUI)
-  return fs::ui::run_whale_ui(&api);
+  int ui_rc = fs::ui::run_whale_ui(&api);
 #else
-  return fs::ui::run_webview_ui(&api);
+  int ui_rc = fs::ui::run_webview_ui(&api);
 #endif
+  // The window is gone. A remote settings request may have kicked off a stop
+  // worker; wait for it so the process can actually exit.
+  join_stop_worker();
+  return ui_rc;
 #else
   ServerCfg cfg = read_server_cfg(api);
   if (port <= 0) {
