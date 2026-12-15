@@ -207,7 +207,8 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "互不依赖的可以一次并行派出。");
       out.push_back(
           "- **要并行就用 `emit_steps`**：把本轮 todo 的依赖关系按 "
-          "`{todoId: [依赖 id...]}` 传给它（和 todo 的 `deps` 同一种写法），"
+          "`{todoId: [依赖 id...]}` 传给它（这是 **emit_steps 自己的参数**，"
+          "todo 本身是平铺列表、不存依赖），"
           "宿主会求解这张图、按依赖分波并行派**普通子代理**，然后自动等待全部结束。"
           "它和 `complete_step` 都是完成一轮的手段：`complete_step` 是"
           "\"把一步打包\"（表现像主代理、内联显示），`emit_steps` 是\"并行发射\""
@@ -218,8 +219,8 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "- **并行写文件会互相踩**：多个子代理同时运行时，写文件/删文件/"
           "正则替换在进程内有一把全局锁（一次只有一个写操作在跑），但"
           "**读-改-写不在锁内跨调用**：A 读完文件、B 改了它、A 再写会覆盖 B。所以"
-          "并行的步骤必须碰**不同的文件**；会改同一个文件的步骤必须串行（用 todo "
-          "的 `deps` 表达依赖，不要同时派出）。工具报 hash 不匹配就是在告诉你文件"
+          "并行的步骤必须碰**不同的文件**；会改同一个文件的步骤必须串行（用 "
+          "`emit_steps` 的依赖映射表达顺序，不要同时派出）。工具报 hash 不匹配就是在告诉你文件"
           "被别人改了——重新读一遍再改，不要绕过校验。");
     }
   } else {
@@ -305,14 +306,15 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "share one process-wide lock (one mutation at a time), but a "
           "READ-MODIFY-WRITE is not atomic across tool calls: A reads, B edits, "
           "A writes and overwrites B. Parallel steps must touch DIFFERENT files; "
-          "steps that edit the same file must be serialized (express the order "
-          "with todo `deps` instead of launching them together). A hash mismatch "
+          "with the `emit_steps` dependency map instead of launching them "
+          "together). A hash mismatch "
           "means someone else changed the file - re-read and edit again, never "
           "bypass the check.");
       out.push_back(
           "- USE `emit_steps` WHEN YOU WANT PARALLELISM. Pass the round's todo "
-          "dependencies as `{todoId: [dependency ids...]}` (the same shape as the "
-          "todo `deps` field). The host solves that graph, launches a NORMAL "
+          "dependencies as `{todoId: [dependency ids...]}` - that map is "
+          "emit_steps' OWN argument; a todo is a flat list and stores no "
+          "dependencies. The host solves that graph, launches a NORMAL "
           "subagent per todo in dependency waves (in parallel where the graph "
           "allows), then waits for all of them. It and `complete_step` are both "
           "ways to finish a round: `complete_step` PACKAGES one step (it behaves "

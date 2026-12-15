@@ -40,15 +40,11 @@ void register_todo_tools(ToolRegistry* registry) {
         {"type", "array"},
         {"items", Json{{"type", "string"}}},
         {"description", "一次添加多条任务（与 task 二选一或同时给）"}};
-    // Dependencies: ids this item waits for. Empty = it can start right away.
-    // The solver (todo_graph) hangs dependency-free items off one START node and
-    // a dependent item off ALL of its dependencies, so several independent
-    // steps can be delegated to parallel subagents.
-    props["deps"] = Json{
-        {"type", "array"},
-        {"items", Json{{"type", "integer"}}},
-        {"description", "依赖的 todo id 列表（无依赖留空=可立即开始）；"
-                        "多子代理并行时据此排序"}};
+    // NO `deps` HERE. A checklist is a flat list of what this turn has to do;
+    // ordering it is the caller's job, not the model's. Dependency edges only
+    // matter when the steps are handed to `emit_steps`, which takes its own
+    // `{todoId: [depId...]}` map. Exposing `deps` on todo_add made the model
+    // invent an order for a list that has none.
     params["properties"] = props;
     def.parameters = params;
     registry->register_tool("todo_add", def,
