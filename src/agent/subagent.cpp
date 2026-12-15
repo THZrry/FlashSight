@@ -65,12 +65,43 @@ SubagentManager::SubagentManager(const Clock* clock)
 FsResult SubagentManager::spawn(const std::string& parent_sid, const std::string& kind,
                                 const std::string& task, const std::string& model,
                                 const std::string& cwd, int depth, int64_t timeout_ms,
-                                std::string* out_id) {
+                                std::string* out_id,
+                                const std::function<bool()>& cancel) {
   if (depth > opts_.max_depth) {
     return FsResult::error(ErrCode::kSubagentDepth, "subagent depth exceeded");
   }
+  // AT THE CEILING: WAIT, DO NOT FAIL.
+  //
+  // This used to return kBusy, which made a wide graph fail outright: a 20-step
+  // `emit_steps` on a 16-slot ceiling lost four steps to "parallel limit
+  // reached". Waiting is what the caller actually wants - the work is already
+  // planned, it just has to queue for a slot.
+  //
+  // The deadline uses STEADY_CLOCK, not the injectable Clock: a test (or a
+  // simulated run) can hand us a clock that never advances, and a deadline on
+  // that clock is unreachable - the wait then spins forever. The budget is wall
+  // time by definition, so it is measured with wall time.
   if (running_count(parent_sid) >= opts_.max_parallel) {
-    return FsResult::error(ErrCode::kBusy, "subagent parallel limit reached");
+    const auto started = std::chrono::steady_clock::now();
+    const int64_t budget = opts_.spawn_wait_ms;
+    for (;;) {
+      if (cancel && cancel()) {
+        return FsResult::error(ErrCode::kCancelled,
+                               "cancelled while waiting for a subagent slot");
+      }
+      if (running_count(parent_sid) < opts_.max_parallel) break;
+      if (budget > 0) {
+        const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - started)
+                                .count();
+        if (waited >= budget) {
+          return FsResult::error(ErrCode::kBusy,
+                                 "subagent parallel limit reached (waited " +
+                                     std::to_string(budget) + " ms)");
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
   }
   std::string id = "sub_" + std::to_string(next_id_++);
   SubagentRecord r;

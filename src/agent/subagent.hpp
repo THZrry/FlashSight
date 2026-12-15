@@ -2,9 +2,11 @@
 // 预置：local-research / complete-step / return / round-plan / check-files
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "fs_clock.hpp"
@@ -55,22 +57,30 @@ using SubagentDoneFn = std::function<void(const SubagentRecord&)>;
 class SubagentManager {
  public:
   struct Options {
-    int max_parallel = 4;      // 单会话并行上限（默认 4，设置可调）
+    int max_parallel = 16;     // 单会话并行上限（设置可调）
     int max_depth = 3;         // 递归深度上限（默认 3，设置可改 - addon1.md）
     int64_t default_timeout_ms = 0;  // 0=不限
+    // How long spawn() waits for a free slot at max_parallel. 0 = wait forever.
+    // 120 s is long enough for a wave of real subagents to finish and short
+    // enough that a wedged pool reports an error instead of hanging the turn.
+    int64_t spawn_wait_ms = 120000;
   };
 
   explicit SubagentManager(const Clock* clock = nullptr);
 
+  // spawn{task, model|inherit, cwd, permission<=父, timeout, depth+1}
+  // permission 由调用方保证 <= 父（P3 v1 在 FsApi 层检查）
+  //
+  // `cancel` is polled while waiting for a free slot at the parallel ceiling.
+  // Null = never cancelled.
   void set_options(Options opts) { opts_ = opts; }
   const Options& options() const { return opts_; }
 
-  // spawn{task, model|inherit, cwd, permission<=父, timeout, depth+1}
-  // permission 由调用方保证 <= 父（P3 v1 在 FsApi 层检查）
   FsResult spawn(const std::string& parent_sid, const std::string& kind,
                  const std::string& task, const std::string& model,
                  const std::string& cwd, int depth, int64_t timeout_ms,
-                 std::string* out_id);
+                 std::string* out_id,
+                 const std::function<bool()>& cancel = nullptr);
 
   // /return：子代理输出结束后自动执行（只给主代理返回摘要）
   FsResult complete_with_summary(const std::string& id, const std::string& summary,

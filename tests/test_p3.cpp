@@ -660,10 +660,17 @@ FS_TEST(subagent_limits) {
   std::string id1, id2;
   EXPECT_TRUE(mgr.spawn("s_1", "research", "t1", "", "", 1, 0, &id1).ok());
   EXPECT_TRUE(mgr.spawn("s_1", "research", "t2", "", "", 1, 0, &id2).ok());
-  // 并行上限
+  // 并行上限：达到上限时 WAIT 而不是失败（一个宽图不应该丢掉步骤）。
+  // spawn_wait_ms 设小一点，让测试不真的等 120 s。
+  SubagentManager::Options opts2 = opts;
+  opts2.spawn_wait_ms = 60;
+  mgr.set_options(opts2);
   std::string id3;
-  EXPECT_TRUE(mgr.spawn("s_1", "research", "t3", "", "", 1, 0, &id3).code == ErrCode::kBusy);
-  // 深度上限
+  EXPECT_TRUE(mgr.spawn("s_1", "research", "t3", "", "", 1, 0, &id3).code ==
+              ErrCode::kBusy);
+  // 一个空出来的槽位让等待成功。
+  mgr.complete_with_summary(id2, "s2", Json::object());
+  EXPECT_TRUE(mgr.spawn("s_1", "research", "t3b", "", "", 1, 0, &id3).ok());
   std::string idd;
   EXPECT_TRUE(mgr.spawn("s_1", "research", "deep", "", "", 3, 0, &idd).code ==
               ErrCode::kSubagentDepth);
@@ -678,9 +685,9 @@ FS_TEST(subagent_limits) {
   EXPECT_EQ(rec->summary, std::string("summary1"));
   // 并行数降回
   EXPECT_EQ(mgr.running_count("s_1"), 1);
-  // 取消
-  EXPECT_TRUE(mgr.cancel(id2).ok());
-  EXPECT_TRUE(mgr.find(id2)->status == SubagentStatus::kCancelled);
+  // 取消（id3 是当前唯一在跑的那个；id2 已在上面被完成）
+  EXPECT_TRUE(mgr.cancel(id3).ok());
+  EXPECT_TRUE(mgr.find(id3)->status == SubagentStatus::kCancelled);
   EXPECT_FALSE(mgr.cancel("nope").ok());
   // 超时（时钟注入）
   std::string idt;

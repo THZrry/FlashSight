@@ -1,6 +1,7 @@
 // agent_host.cpp - AgentHost implementation (part 1: setup + send/suspend)
 #include "agent_host.hpp"
 
+#include <chrono>
 #include <set>
 
 #include "ask_tool.hpp"
@@ -1621,6 +1622,36 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   // Reap first: finished threads hold their stacks until joined, and the vector
   // below is appended to on every spawn.
   reap_subagent_threads();
+  // WAIT FOR A SLOT OUTSIDE THE HOST LOCK.
+  //
+  // `spawn()` now waits when the parallel ceiling is reached. Doing that under
+  // the host lock would block every other call (steering, loopState, panel
+  // loads) for the whole wait - the exact freeze this design exists to prevent.
+  // So the wait happens here, unlocked, and the locked section only does the
+  // Wall time, not the injectable Clock: a test can hand us a clock that never
+  // advances, which would make the deadline unreachable and spin forever.
+  const int64_t wait_ms = subagents_.options().spawn_wait_ms;
+  const auto started = std::chrono::steady_clock::now();
+  for (;;) {
+    {
+      std::lock_guard<std::recursive_mutex> host_lock(lock());
+      if (subagents_.running_count(sid) < subagents_.options().max_parallel) break;
+    }
+    if (wait_ms > 0) {
+      const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - started)
+                              .count();
+      if (waited >= wait_ms) {
+        return FsResult::error(ErrCode::kBusy,
+                               "subagent parallel limit reached (waited " +
+                                   std::to_string(wait_ms) + " ms)");
+      }
+    }
+    if (shutting_down_.load()) {
+      return FsResult::error(ErrCode::kCancelled, "shutting down");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
   std::lock_guard<std::recursive_mutex> host_lock(lock());
   std::string id;
   FsResult r = subagents_.spawn(sid, kind, task, model, "", depth, timeout_ms, &id);
