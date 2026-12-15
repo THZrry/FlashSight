@@ -134,7 +134,11 @@ class AgentHost {
   // sessionSettings left a turn that was already in flight auto-continuing.
   void set_session_auto_mode(const std::string& sid, bool on);
   // 子代理引导（addon2：子代理无轮概念，只需当前引导）
-  FsResult subagent_steer(const std::string& id, const std::string& text);
+  // `from`: "" = user, "main" = the main agent, "system", or "sub:<id>" = a
+  // sibling subagent. The text is prefixed with the matching speaker label so
+  // the receiver can tell a steer from its own reasoning.
+  FsResult subagent_steer(const std::string& id, const std::string& text,
+                          const std::string& from = std::string());
   // 批准/拒绝（approve 档权限门）
   FsResult approve(const std::string& sid, bool yes);
 

@@ -2,6 +2,7 @@
 #include "subagent.hpp"
 
 #include <algorithm>
+#include <set>
 
 #include "fs_serialize.hpp"
 
@@ -30,6 +31,7 @@ Json SubagentRecord::to_json() const {
   j["model"] = model;
   j["cwd"] = cwd;
   j["depth"] = depth;
+  j["parentId"] = parent_sid;
   j["status"] = subagent_status_str(status);
   if (failed) j["failed"] = true;
   j["startedAt"] = started_at;
@@ -184,10 +186,27 @@ std::vector<std::string> SubagentManager::steering_for(const std::string& id) co
   return it == steering_.end() ? std::vector<std::string>() : it->second;
 }
 
+// A session's subagent list is a TREE, not a flat list.
+//
+// A subagent may spawn its own subagents; their `parent_sid` is the PARENT
+// SUBAGENT's id, so a plain `parent_sid == sid` filter dropped every nested
+// agent - it existed, ran, and never appeared in the panel. Walk the parent
+// chain instead and return descendants (each record already carries `depth`,
+// which the panel uses to indent the row like a nested list).
 std::vector<SubagentRecord> SubagentManager::list_for_sid(const std::string& sid) const {
   std::vector<SubagentRecord> out;
-  for (auto& kv : records_) {
-    if (kv.second.parent_sid == sid) out.push_back(kv.second);
+  std::set<std::string> seen;
+  std::vector<std::string> frontier;
+  frontier.push_back(sid);
+  while (!frontier.empty()) {
+    std::string cur = frontier.back();
+    frontier.pop_back();
+    for (auto& kv : records_) {
+      if (kv.second.parent_sid != cur) continue;
+      if (!seen.insert(kv.second.id).second) continue;
+      out.push_back(kv.second);
+      frontier.push_back(kv.second.id);
+    }
   }
   return out;
 }

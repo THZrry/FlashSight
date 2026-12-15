@@ -221,6 +221,70 @@ void register_orchestration_tools(ToolRegistry* registry) {
       });
   }
   {
+    // PARALLEL delegation: hand over the whole checklist as a dependency graph
+    // and let the host fan it out.
+    //
+    // `deps` uses the SAME shape as the todo `deps` field ({todoId: [depId...]})
+    // so the model does not have to learn a second notation. Only the ids
+    // PRESENT in the map are emitted: a todo added while the graph runs is not a
+    // key, so it stays out - which is what keeps a running graph stable.
+    //
+    // This is a NORMAL subagent call (subagent_spawn semantics): only
+    // `complete_step` is the special one that behaves like the main agent.
+    ToolDef def;
+    def.name = "emit_steps";
+    def.description =
+        "\u5e76\u884c\u53d1\u5c04\u672c\u8f6e todo \u7684\u5b50\u4ee3\u7406\uff08\u6709\u5411\u56fe\u6c42\u89e3\u540e\u6309\u4f9d\u8d56\u5206\u6279\u5e76\u884c\uff09. Hand the whole checklist to the host "
+        "as a dependency graph and it runs every step in a normal subagent, in "
+        "PARALLEL where the graph allows it. `deps` maps a todo id to the ids it "
+        "waits for: {\"3\":[1,2]} means 3 starts only after 1 and 2 finish; an "
+        "empty list means it can start immediately. Only the ids listed here are "
+        "emitted - do not edit the todo list while it runs. The host waits for "
+        "every subagent and returns their summaries; if the user steers you "
+        "mid-wait the wait is interrupted - handle the steer, then call "
+        "`subagent_waitall` to keep waiting.";
+    Json params = Json::object();
+    params["type"] = "object";
+    Json props = Json::object();
+    props["deps"] = obj({
+        {"type", "object"},
+        {"description",
+         "{\"todoId\": [\u4f9d\u8d56\u7684 todo id...]}\uff1b\u7a7a\u6570\u7ec4=\u53ef\u7acb\u5373\u5f00\u59cb"},
+        {"additionalProperties",
+         obj({{"type", "array"}, {"items", obj({{"type", "integer"}})}})}});
+    props["model"] = obj({{"type", "string"}, {"description", "\u7a7a=\u7ee7\u627f\u7236"}});
+    props["timeoutMs"] = obj({{"type", "integer"}, {"description", "0=\u4e0d\u9650"}});
+    params["properties"] = props;
+    params["required"] = Json::array({"deps"});
+    def.parameters = params;
+    registry->register_tool("emit_steps", def,
+      [](const ToolContext& ctx, const Json& args) -> FsResult {
+        Json req = args;
+        req["op"] = "emitSteps";
+        return need(ctx, ctx.subagent_op, req);
+      });
+  }
+  {
+    ToolDef def;
+    def.name = "subagent_waitall";
+    def.description =
+        "\u7b49\u5f85\u6240\u6709\u5df2\u53d1\u5c04\u7684\u5b50\u4ee3\u7406\u7ed3\u675f\u5e76\u8fd4\u56de\u6458\u8981. Wait for every subagent still running for "
+        "this session and return their summaries. `emit_steps` does this for you; "
+        "call it yourself only after a steer interrupted that wait (handle the "
+        "steer first, then keep waiting here).";
+    Json params = Json::object();
+    params["type"] = "object";
+    params["properties"] = obj({
+        {"timeoutMs", obj({{"type", "integer"}, {"description", "0=\u4e0d\u9650"}})}});
+    def.parameters = params;
+    registry->register_tool("subagent_waitall", def,
+      [](const ToolContext& ctx, const Json& args) -> FsResult {
+        Json req = args;
+        req["op"] = "waitAll";
+        return need(ctx, ctx.subagent_op, req);
+      });
+  }
+  {
     ToolDef def;
     def.name = "subagent_list";
     def.description = "列出本会话的子代理及状态. List this session's subagents.";

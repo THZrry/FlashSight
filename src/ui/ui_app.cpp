@@ -3954,6 +3954,8 @@ void UiApp::load_subagents(const std::string& sid) {
       row.summary = jsonutil::get<std::string>(a, "summary", "");
       row.started_at = jsonutil::get_int(a, "startedAt", 0);
       row.ended_at = jsonutil::get_int(a, "endedAt", 0);
+      row.depth = static_cast<int>(jsonutil::get_int(a, "depth", 1));
+      row.parent_id = jsonutil::get<std::string>(a, "parentId", "");
       row.transcript = a.contains("full") ? a["full"] : Json::array();
       // Preserve the user's own row state across the poll-driven refresh: the
       // open fold and the live text (which comes from events, not from this
@@ -5817,6 +5819,10 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         // the conversation and is packaged into this panel only when done.
         row.pending = jsonutil::get<std::string>(payload, "kind", "") == "complete-step";
         row.started_at = now_ms();
+        // Nesting: a subagent spawned BY a subagent records that parent, so the
+        // panel can indent it under its owner.
+        row.parent_id = jsonutil::get<std::string>(payload, "parentId", "");
+        row.depth = static_cast<int>(jsonutil::get_int(payload, "depth", 1));
         subs.push_back(row);
       }
     }
@@ -10261,6 +10267,13 @@ VNodePtr UiApp::build_side_panel() {
       H card = el("div", a_running ? "subagent-card running"
                                    : (a_failed ? "subagent-card failed"
                                                : "subagent-card"));
+      // NESTING: a subagent spawned by another subagent is drawn INDENTED under
+      // its parent, like a nested markdown list - the panel used to flatten the
+      // whole tree, so a nested agent looked like an unrelated sibling.
+      if (a.depth > 1) card.style("margin-left", itos((a.depth - 1) * 14) + "px");
+      if (!a.parent_id.empty() && a.parent_id != st_.active_tab) {
+        card.attr("title", tr("父代理：") + a.parent_id);
+      }
       H head = el("div", "sa-head");
       head.add(el("span", a_running ? "sa-status running"
                                     : (a_failed ? "sa-status failed" : "sa-status done"))

@@ -511,6 +511,11 @@ struct AppState {
     // is only "packaged" into the subagent panel when it finishes. The row still
     // exists (the composer bar and routing need its id) but the panel hides it.
     bool pending = false;
+    // The agent that spawned this one ("" = the session itself) and how deep it
+    // sits. A subagent may spawn subagents; the panel draws that as a nested
+    // list - children are indented under their parent like a markdown list.
+    std::string parent_id;
+    int depth = 1;
   };
   std::vector<SubagentRow> subagents;
   // Loaded transcripts for subagent TABS, keyed by subagent id. Kept separate

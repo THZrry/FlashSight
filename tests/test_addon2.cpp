@@ -980,3 +980,73 @@ FS_TEST(todo_store_drops_self_and_duplicate_deps) {
   // assigned inside), so check the duplicate collapse only.
   (void)id2;
 }
+
+// ---------- emit_steps / subagent_waitall ----------
+//
+// emit_steps takes a todo dependency map ({todoId: [depId...]}), solves it and
+// launches a NORMAL subagent per todo, in waves. It is NOT a parallel
+// complete_step: only complete_step behaves like the main agent.
+FS_TEST(addon2_emit_steps_rejects_a_cycle) {
+  AgentHostDeps deps;
+  FakeClockA2 clock;
+  deps.clock = &clock;
+  AgentHost host(std::move(deps));
+  host.register_builtin_tools(nullptr);
+  ToolContext ctx;
+  ctx.sid = "s_emit";
+  ctx.subagent_op = [&host](const Json& a, Json* out) -> FsResult {
+    // Same wiring the loop uses: forward the op to the host tool layer.
+    return FsResult::error(ErrCode::kNotSupported, "not wired");
+  };
+  // 1 waits for 2 and 2 waits for 1 -> a cycle the solver must report, not hang.
+  FsResult r = host.todo_op("s_emit", Json{{"op", "add"}, {"task", "one"}});
+  ASSERT_TRUE(r.ok());
+  int id1 = (int)r.data["id"].get<int64_t>();
+  FsResult r2 = host.todo_op("s_emit", Json{{"op", "add"}, {"task", "two"}});
+  ASSERT_TRUE(r2.ok());
+  int id2 = (int)r2.data["id"].get<int64_t>();
+  // The solver itself: a 2-cycle is invalid.
+  std::vector<TodoItem> items;
+  TodoItem a; a.id = id1; a.deps.push_back(id2); items.push_back(a);
+  TodoItem b; b.id = id2; b.deps.push_back(id1); items.push_back(b);
+  TodoGraph g = solve_todo_graph(items);
+  EXPECT_FALSE(g.ok());
+  EXPECT_EQ((int)g.cycle.size(), 2);
+  EXPECT_EQ((int)g.order.size(), 0);
+}
+
+FS_TEST(addon2_emit_steps_launches_in_waves) {
+  // A 1 -> 3, 2 -> 3 graph: 1 and 2 are independent (same wave), 3 waits for
+  // both. The solver must give a valid launch order and mark 1/2 ready.
+  std::vector<TodoItem> items;
+  TodoItem a; a.id = 1; items.push_back(a);
+  TodoItem b; b.id = 2; items.push_back(b);
+  TodoItem c; c.id = 3; c.deps.push_back(1); c.deps.push_back(2); items.push_back(c);
+  TodoGraph g = solve_todo_graph(items);
+  ASSERT_TRUE(g.ok());
+  EXPECT_EQ((int)g.ready.size(), 2);
+  EXPECT_EQ((int)g.order.size(), 3);
+  // 3 comes after BOTH 1 and 2.
+  int pos3 = -1, pos1 = -1, pos2 = -1;
+  for (size_t i = 0; i < g.order.size(); ++i) {
+    if (g.order[i] == 3) pos3 = (int)i;
+    if (g.order[i] == 1) pos1 = (int)i;
+    if (g.order[i] == 2) pos2 = (int)i;
+  }
+  EXPECT_TRUE(pos3 > pos1 && pos3 > pos2);
+}
+
+// The tool is registered so the model can actually see it.
+FS_TEST(addon2_emit_steps_and_waitall_are_registered) {
+  AgentHostDeps deps;
+  AgentHost host(std::move(deps));
+  host.register_builtin_tools(nullptr);
+  bool has_emit = false, has_waitall = false;
+  for (auto& d : host.tools().neutral_defs()) {
+    std::string n = jsonutil::get<std::string>(d, "name", "");
+    if (n == "emit_steps") has_emit = true;
+    if (n == "subagent_waitall") has_waitall = true;
+  }
+  EXPECT_TRUE(has_emit);
+  EXPECT_TRUE(has_waitall);
+}

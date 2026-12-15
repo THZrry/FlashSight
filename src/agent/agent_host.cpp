@@ -15,6 +15,7 @@
 #include "summarize_tool.hpp"
 #include "term_tools.hpp"
 #include "todo_tools.hpp"
+#include "todo_graph.hpp"
 #include "vision_tools.hpp"
 #include "common/fs_i18n.hpp"
 
@@ -853,6 +854,215 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       if (out) *out = res;
       return FsResult::success(res);
     }
+    if (op == "emitSteps") {
+      // PARALLEL DELEGATION.
+      //
+      // The model hands over the whole checklist as a dependency graph
+      // ({todoId: [depId...]}, the SAME shape as the todo `deps` field). We
+      // solve it, launch a normal subagent per todo (in waves, so a step whose
+      // dependencies are not done yet waits), then wait for all of them.
+      //
+      // Only the ids present in the map are emitted: a todo added while this
+      // runs is not a key, so a running graph is stable.
+      //
+      // emit_steps is NOT a parallel complete_step: complete_step is the special
+      // one (it behaves like the main agent and shows inline). These are plain
+      // subagents, so their work stays in the side panel.
+      Json deps = args.contains("deps") && args["deps"].is_object()
+                      ? args["deps"] : Json::object();
+      if (deps.empty()) {
+        return FsResult::error(ErrCode::kInvalidArg,
+                               "deps must map todoId -> [dependency ids]");
+      }
+      // Build the TodoItem list the solver consumes, using the todo texts when
+      // we have them so a subagent's task is the real task description.
+      std::vector<TodoItem> items;
+      {
+        std::lock_guard<std::recursive_mutex> host_lock(lock());
+        hydrate_todos(sid);
+        std::vector<TodoItem> all = todos_.list(sid);
+        for (Json::const_iterator it = deps.begin(); it != deps.end(); ++it) {
+          TodoItem t;
+          t.id = std::atoi(it.key().c_str());
+          if (t.id <= 0) continue;
+          for (size_t k = 0; k < all.size(); ++k) {
+            if (all[k].id == t.id) { t.task = all[k].task; break; }
+          }
+          if (it.value().is_array()) {
+            for (size_t k = 0; k < it.value().size(); ++k) {
+              if (it.value()[k].is_number()) {
+                t.deps.push_back(static_cast<int>(it.value()[k].get<int64_t>()));
+              }
+            }
+          }
+          items.push_back(t);
+        }
+      }
+      if (items.empty()) {
+        return FsResult::error(ErrCode::kInvalidArg, "no valid todo ids in deps");
+      }
+      TodoGraph g = solve_todo_graph(items);
+      if (!g.ok()) {
+        Json err = Json{{"ok", false}, {"error", "todo dependency graph is invalid"}};
+        if (!g.cycle.empty()) err["cycle"] = g.cycle;
+        if (!g.unknown_deps.empty()) err["unknownDeps"] = g.unknown_deps;
+        err["hint"] = "fix the deps map (a cycle or a non-existent id) and retry";
+        return FsResult::error(ErrCode::kInvalidArg, err.dump());
+      }
+      const std::string model = jsonutil::get<std::string>(args, "model", "");
+      const int64_t timeout = jsonutil::get_int(args, "timeoutMs", 0);
+      std::map<int, std::string> task_of;
+      for (size_t i = 0; i < items.size(); ++i) task_of[items[i].id] = items[i].task;
+      // ---- WAVE LAUNCH ------------------------------------------------------
+      // A node may start once every dependency has FINISHED (not merely been
+      // launched). We launch a wave, wait for it, then launch the next: with the
+      // DAG from the solver that is exactly the maximum available parallelism.
+      std::map<int, std::string> sub_of;   // todo id -> subagent id
+      std::set<int> launched;
+      std::vector<Json> results;
+      bool interrupted = false;
+      for (;;) {
+        std::vector<int> wave;
+        for (size_t i = 0; i < items.size(); ++i) {
+          int id = items[i].id;
+          if (launched.count(id)) continue;
+          bool ready = true;
+          for (size_t k = 0; k < items[i].deps.size(); ++k) {
+            // Ready when the dependency has a subagent that is no longer running.
+            std::map<int, std::string>::const_iterator sit =
+                sub_of.find(items[i].deps[k]);
+            if (sit == sub_of.end()) { ready = false; break; }
+            std::lock_guard<std::recursive_mutex> host_lock(lock());
+            const SubagentRecord* rec = subagents_.find(sit->second);
+            if (!rec || rec->status == SubagentStatus::kRunning) { ready = false; break; }
+          }
+          if (ready) wave.push_back(id);
+        }
+        if (wave.empty()) break;
+        for (size_t i = 0; i < wave.size(); ++i) {
+          const int todo_id = wave[i];
+          const std::string task = task_of[todo_id].empty()
+              ? ("Complete todo #" + std::to_string(todo_id))
+              : task_of[todo_id];
+          std::string sub_id;
+          // "research" is a NORMAL subagent with the full tool set: emit_steps is
+          // implementation work, and a read-only preset could not edit a file.
+          // (Only `complete_step` is special - it behaves like the main agent.)
+          FsResult sr = subagent_spawn(sid, "research", task, model, 1, timeout,
+                                       &sub_id);
+          if (!sr.ok()) {
+            results.push_back(Json{{"todoId", todo_id},
+                                   {"status", "failed"},
+                                   {"error", sr.message}});
+            launched.insert(todo_id);
+            continue;
+          }
+          {
+            std::lock_guard<std::recursive_mutex> host_lock(lock());
+            subagent_steps_[sub_id] = Json{{"step", task}, {"todoId", todo_id}};
+          }
+          sub_of[todo_id] = sub_id;
+          launched.insert(todo_id);
+        }
+        // ---- WAIT FOR THIS WAVE ---------------------------------------------
+        for (;;) {
+          bool all_done = true;
+          {
+            std::lock_guard<std::recursive_mutex> host_lock(lock());
+            for (std::map<int, std::string>::const_iterator it = sub_of.begin();
+                 it != sub_of.end(); ++it) {
+              const SubagentRecord* rec = subagents_.find(it->second);
+              if (rec && rec->status == SubagentStatus::kRunning) { all_done = false; break; }
+            }
+          }
+          if (all_done) break;
+          if (cancel_flag && cancel_flag()) { interrupted = true; break; }
+          // A USER STEER INTERRUPTS THE WAIT. The steer sits in the main loop's
+          // queue; returning now lets the model handle it, and it can then call
+          // subagent_waitall to keep waiting instead of doing the work itself.
+          {
+            std::lock_guard<std::recursive_mutex> host_lock(lock());
+            std::map<std::string, SteeringQueue>::iterator sit = steering_.find(sid);
+            if (sit != steering_.end() && !sit->second.empty()) {
+              interrupted = true;
+            }
+          }
+          if (interrupted) break;
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        if (interrupted) break;
+      }
+      // Collect what the launched subagents reported.
+      {
+        std::lock_guard<std::recursive_mutex> host_lock(lock());
+        for (std::map<int, std::string>::const_iterator it = sub_of.begin();
+             it != sub_of.end(); ++it) {
+          const SubagentRecord* rec = subagents_.find(it->second);
+          Json r = Json{{"todoId", it->first}, {"id", it->second}};
+          if (rec) {
+            r["status"] = rec->failed ? "failed"
+                         : (rec->status == SubagentStatus::kRunning ? "running" : "done");
+            if (rec->failed) r["failed"] = true;
+            if (!rec->summary.empty()) r["summary"] = rec->summary;
+          } else {
+            r["status"] = "unknown";
+          }
+          results.push_back(r);
+        }
+      }
+      Json res = Json{{"emitted", static_cast<int64_t>(launched.size())},
+                      {"results", results}};
+      if (interrupted) {
+        res["interrupted"] = true;
+        res["note"] = "a steer arrived; handle it, then call subagent_waitall to keep waiting";
+      }
+      if (out) *out = res;
+      return FsResult::success(res);
+    }
+    if (op == "waitAll") {
+      // Wait for EVERY subagent still running for this session. This is what the
+      // model calls after a steer interrupted emit_steps's wait.
+      const int64_t timeout = jsonutil::get_int(args, "timeoutMs", 0);
+      int64_t waited = 0;
+      bool interrupted = false;
+      for (;;) {
+        std::vector<std::string> running;
+        {
+          std::lock_guard<std::recursive_mutex> host_lock(lock());
+          for (auto& r : subagents_.list_for_sid(sid)) {
+            if (r.status == SubagentStatus::kRunning) running.push_back(r.id);
+          }
+          std::map<std::string, SteeringQueue>::iterator sit = steering_.find(sid);
+          if (sit != steering_.end() && !sit->second.empty()) interrupted = true;
+        }
+        if (running.empty() || interrupted) break;
+        if (cancel_flag && cancel_flag()) break;
+        if (timeout > 0 && waited >= timeout) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        waited += 50;
+      }
+      std::lock_guard<std::recursive_mutex> host_lock(lock());
+      Json res = Json{{"results", Json::array()}};
+      for (auto& r : subagents_.list_for_sid(sid)) {
+        Json row = Json{{"id", r.id}, {"todoId", 0},
+                        {"status", r.failed ? "failed"
+                                            : (r.status == SubagentStatus::kRunning
+                                                   ? "running" : "done")}};
+        if (r.failed) row["failed"] = true;
+        if (!r.summary.empty()) row["summary"] = r.summary;
+        std::map<std::string, Json>::const_iterator sit = subagent_steps_.find(r.id);
+        if (sit != subagent_steps_.end()) {
+          row["todoId"] = jsonutil::get_int(sit->second, "todoId", 0);
+        }
+        res["results"].push_back(row);
+      }
+      if (interrupted) {
+        res["interrupted"] = true;
+        res["note"] = "a steer arrived; handle it, then call subagent_waitall again";
+      }
+      if (out) *out = res;
+      return FsResult::success(res);
+    }
     if (op == "list") {
       FsResult r = subagent_list(sid);
       if (out) *out = r.data;
@@ -861,7 +1071,10 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
     std::string id = jsonutil::get<std::string>(args, "id", "");
     if (op == "cancel") return subagent_cancel(id);
     if (op == "steer") {
-      return subagent_steer(id, jsonutil::get<std::string>(args, "text", ""));
+      // Who is speaking? `g_in_subagent_thread` is true when the caller is a
+      // subagent (it can steer a sibling); otherwise the main agent is steering.
+      std::string from = g_in_subagent_thread ? ("sub:" + sid) : std::string("main");
+      return subagent_steer(id, jsonutil::get<std::string>(args, "text", ""), from);
     }
     if (op == "followUp") {
       // A finished subagent can be continued in its own context. `steer` refuses
@@ -1255,10 +1468,28 @@ void AgentHost::set_session_auto_mode(const std::string& sid, bool on) {
 }
 
 // addon2：子代理引导（子代理没有轮的概念，只需当前引导）
-FsResult AgentHost::subagent_steer(const std::string& id, const std::string& text) {
+//
+// `from` names the sender: the guide says a steer must be readable as coming
+// from the main agent, another subagent, the user or the system, so the
+// receiving agent can tell instructions apart from its own reasoning. Empty =
+// the user (that is who the UI panel speaks for).
+FsResult AgentHost::subagent_steer(const std::string& id, const std::string& text,
+                                   const std::string& from) {
   std::lock_guard<std::recursive_mutex> host_lock(lock());
-  FsResult r = subagents_.steer(id, text);
-  if (r.ok()) emit("subagent.steered", Json{{"id", id}});
+  std::string prefix;
+  if (from == "main") prefix = "Main Agent: ";
+  else if (from == "system") prefix = "SYSTEM: ";
+  else if (from.rfind("sub:", 0) == 0) {
+    // A subagent speaking to a sibling. Its number is the session-scoped id, so
+    // the receiver sees the same number the panel shows.
+    std::string sid_of_from = from.substr(4);
+    // The number is the id's number ("sub_3" -> "3"): there is no cross-session
+    // design, so the session-scoped id IS the number the panel shows.
+    if (sid_of_from.rfind("sub_", 0) == 0) sid_of_from = sid_of_from.substr(4);
+    prefix = "Subagent #" + sid_of_from + ": ";
+  } else prefix = "User: ";
+  FsResult r = subagents_.steer(id, prefix + text);
+  if (r.ok()) emit("subagent.steered", Json{{"id", id}, {"from", from}});
   return r;
 }
 
@@ -1395,8 +1626,20 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   FsResult r = subagents_.spawn(sid, kind, task, model, "", depth, timeout_ms, &id);
   if (!r.ok()) return r;
   if (out_id) *out_id = id;
+  // `parentId` + `depth` travel with the event so the panel can draw the
+  // nesting: a subagent spawned by a subagent has that agent as its parent.
+  // `sid` is the SESSION the events are routed by; the parent AGENT is the
+  // record's parent_sid (the session id for a top-level agent, an agent id for
+  // a nested one), which is what the tree needs.
+  std::string parent_agent;
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    const SubagentRecord* self = subagents_.find(id);
+    if (self) parent_agent = self->parent_sid;
+  }
   emit("subagent.started", Json{{"sid", sid}, {"id", id}, {"kind", kind},
-                                {"task", task}});
+                                {"task", task}, {"parentId", parent_agent},
+                                {"depth", depth}});
   std::string parent = sid;
   std::string sub_id = id;
   std::string sub_kind = kind;
@@ -1588,6 +1831,18 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
     };
   }();
   AgentLoop loop(std::move(opts));
+  // SUBAGENT STEERING WAS NEVER DRAINED.
+  //
+  // `subagent_steer` pushes into SubagentManager's per-id queue, and the only
+  // reader is `drain_steering(id)` - which nothing called. So a steer sent to a
+  // running subagent (from the UI, from the main agent, or from another
+  // subagent) sat in the queue forever and the subagent never saw it. Wire the
+  // same hook the main loop uses.
+  std::string steer_id = id;
+  loop.drain_steering = [this, steer_id]() -> std::string {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    return subagents_.drain_steering(steer_id);
+  };
   loop.call_model = [this](const ModelCallRequest& r, ModelCallResult* o,
                            const std::function<void(const std::string&)>& d) {
     if (!deps_.call_model) return FsResult::error(ErrCode::kNotSupported, "model not wired");
@@ -1763,7 +2018,27 @@ FsResult AgentHost::on_terminal_exit(const std::string& sid, const std::string& 
   // process registry); this only turns a wakeOnExit terminal's exit into an
   // actual continuation. The old code emitted terminal.exit here TOO and was
   // never called from anywhere - wakeOnExit was a feature that did nothing.
+  //
+  // THE WAKE GOES TO THE AGENT THAT OWNS THE TERMINAL. A subagent runs a
+  // background command with wakeOnExit (a build, a test run) and the terminal is
+  // registered under the SUBAGENT's id, so scheduling the continuation on the
+  // main session told the main agent to poll a terminal it never started - the
+  // subagent itself never learned its command finished. `sid` is the owner as
+  // recorded by the terminal registry, so it is already the right target; what
+  // was missing is that a wake for a subagent id must steer THAT subagent.
   std::lock_guard<std::recursive_mutex> host_lock(lock());
+  const SubagentRecord* rec = subagents_.find(sid);
+  if (rec) {
+    // A subagent has no loop of its own in `loops_`; it is steered between tool
+    // calls through the manager's queue, which its loop drains.
+    if (rec->status == SubagentStatus::kRunning) {
+      subagents_.steer(sid, "SYSTEM: 后台终端 " + tid +
+                                " 已退出。先用 terminal_poll 读取它的输出，再按规划继续。");
+      emit("subagent.steered", Json{{"id", sid}, {"from", "system"}});
+      return FsResult::success();
+    }
+    return FsResult::success();
+  }
   wakes_.schedule(sid, WakeSource::kTerminalExit, 0, tid);
   wakes_.due(0);
   return FsResult::success();

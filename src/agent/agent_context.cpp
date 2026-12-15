@@ -206,6 +206,15 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "- 依赖关系：后一步依赖前一步结果时，等它返回摘要再派下一步；"
           "互不依赖的可以一次并行派出。");
       out.push_back(
+          "- **要并行就用 `emit_steps`**：把本轮 todo 的依赖关系按 "
+          "`{todoId: [依赖 id...]}` 传给它（和 todo 的 `deps` 同一种写法），"
+          "宿主会求解这张图、按依赖分波并行派**普通子代理**，然后自动等待全部结束。"
+          "它和 `complete_step` 都是完成一轮的手段：`complete_step` 是"
+          "\"把一步打包\"（表现像主代理、内联显示），`emit_steps` 是\"并行发射\""
+          "（子代理的结果只在侧栏）。发射期间不要改 todo：中途加入的项不在图里，"
+          "不会被发射。等待期间如果你收到引导，等待会被打断——先处理引导，"
+          "再调 `subagent_waitall` 继续等，不要自己动手做那些步骤。");
+      out.push_back(
           "- **并行写文件会互相踩**：多个子代理同时运行时，写文件/删文件/"
           "正则替换在进程内有一把全局锁（一次只有一个写操作在跑），但"
           "**读-改-写不在锁内跨调用**：A 读完文件、B 改了它、A 再写会覆盖 B。所以"
@@ -300,6 +309,19 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "with todo `deps` instead of launching them together). A hash mismatch "
           "means someone else changed the file - re-read and edit again, never "
           "bypass the check.");
+      out.push_back(
+          "- USE `emit_steps` WHEN YOU WANT PARALLELISM. Pass the round's todo "
+          "dependencies as `{todoId: [dependency ids...]}` (the same shape as the "
+          "todo `deps` field). The host solves that graph, launches a NORMAL "
+          "subagent per todo in dependency waves (in parallel where the graph "
+          "allows), then waits for all of them. It and `complete_step` are both "
+          "ways to finish a round: `complete_step` PACKAGES one step (it behaves "
+          "like the main agent and shows inline), `emit_steps` FIRES them in "
+          "parallel (their work stays in the side panel). Do not edit the todo "
+          "list while it runs: an id added mid-run is not in the graph and will "
+          "not be emitted. If a steer arrives during the wait, the wait is "
+          "interrupted - handle the steer, then call `subagent_waitall` to keep "
+          "waiting instead of doing those steps yourself.");
       out.push_back(
           "- USE `complete_step` PROACTIVELY. Any implementation step that reads "
           "or edits several files, runs commands, or needs more than a couple of "

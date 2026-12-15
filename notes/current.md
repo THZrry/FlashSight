@@ -3844,3 +3844,14 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **进会话卡在额度查询**：`provider.balances`（逐个供应商网络探测，最长 5s）原来不在 query lane，进会话/切面板时会排在 turn 池后面。已加入 `is_query_method`，并把 query 池从 4 提到 8 个 worker（进会话会同时发 info+turns+terminals+todos+balances）。
   - **验证**：556 用例 4837 检查全过。新增 6 个求解器/store 测试（无依赖挂 START、有依赖挂所有依赖、环、未知依赖、deps JSON 往返、自/重复依赖丢弃）和 2 个 UI 测试（子代理折叠默认收起且逐条独立）。
   - **未验证**：没有 GUI 手动验证。
+
+<184>(FEAT): emit_steps 并行发射 + subagent_waitall + 子代理引导真的送达 + 嵌套关系。
+  - **`emit_steps` 工具**：入参是 `{todoId: [依赖 id...]}`（和 todo 的 `deps` 同一写法）。宿主用 `solve_todo_graph` 求解，然后**按波次**发射：一波里所有依赖已完成的 todo 同时 `subagent_spawn`（kind=`research`，普通子代理，全工具集），等这一波全部结束再发下一波——这就是 DAG 允许的最大并行度。只发射 `deps` 里出现过的 id，所以运行中新增的 todo 不会被发射（图是稳定的）。`complete_step` 仍是特殊的那个（表现像主代理、内联显示），`emit_steps` 是普通子代理。
+  - **`subagent_waitall`**：等本会话所有仍在跑的子代理。`emit_steps` 内部自动等待；用户引导到达时等待**被打断**（返回 `interrupted:true` + 提示），模型处理完引导后调 `subagent_waitall` 继续等，而不是自己动手做那些步骤。
+  - **子代理引导从来没被消费（真 bug）**：`subagent_steer` 往 `SubagentManager` 的 per-id 队列里 push，唯一读者是 `drain_steering(id)`，而**没有任何地方调用它**——`run_subagent` 建 loop 时没接 `drain_steering`。所以发给运行中子代理的引导（UI、主代理、兄弟代理）永远躺在队列里。现在子代理 loop 接上了同一个 hook。
+  - **引导带说话人前缀**：`Main Agent:` / `Subagent #N:` / `User:` / `SYSTEM:`。`subagent_steer` 新增 `from` 参数（`""`=用户、`main`、`system`、`sub:<id>`=兄弟代理），编号取自 `sub_<n>` 的 n（会话内唯一，没有跨会话设计）。
+  - **terminal_spawn 的结束提示发给对应代理**：`on_terminal_exit` 原来无条件 `wakes_.schedule(sid, ...)`，而 `sid` 是终端注册表的 owner——子代理跑的后台命令 owner 是**子代理 id**。现在先查 `subagents_.find(sid)`：命中且仍在跑 → 直接 `steer` 那个子代理（"SYSTEM: 后台终端 X 已退出…"），否则才走主会话的 wake。
+  - **嵌套关系**：`list_for_sid` 原来是 `parent_sid == sid` 平铺过滤，**嵌套子代理（parent 是另一个子代理）全部丢失**。改成沿 parent 链遍历返回所有后代；`to_json` 增加 `parentId`，`subagent.started` 带 `parentId`/`depth`；侧栏卡片按 `depth` 缩进（`margin-left: (depth-1)*14px`），像嵌套列表。
+  - **提示词**：中英各加一条「要并行就用 emit_steps」，说明 deps 写法、与 complete_step 的分工、发射期间不要改 todo、等待被打断后调 subagent_waitall。
+  - **验证**：559 用例 4862 检查全过。新增 `addon2_emit_steps_rejects_a_cycle`、`addon2_emit_steps_launches_in_waves`（1、2 独立同波，3 等两者）、`addon2_emit_steps_and_waitall_are_registered`。
+  - **未验证**：没有 GUI 手动验证；emit_steps 的波次发射只用求解器单测覆盖，没有跑真实模型。
