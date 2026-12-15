@@ -205,6 +205,13 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
       out.push_back(
           "- 依赖关系：后一步依赖前一步结果时，等它返回摘要再派下一步；"
           "互不依赖的可以一次并行派出。");
+      out.push_back(
+          "- **并行写文件会互相踩**：多个子代理同时运行时，写文件/删文件/"
+          "正则替换在进程内有一把全局锁（一次只有一个写操作在跑），但"
+          "**读-改-写不在锁内跨调用**：A 读完文件、B 改了它、A 再写会覆盖 B。所以"
+          "并行的步骤必须碰**不同的文件**；会改同一个文件的步骤必须串行（用 todo "
+          "的 `deps` 表达依赖，不要同时派出）。工具报 hash 不匹配就是在告诉你文件"
+          "被别人改了——重新读一遍再改，不要绕过校验。");
     }
   } else {
     out.push_back("## [RULES] task list · plan · workflow");
@@ -284,6 +291,15 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "- Ordering: when a step needs the previous step's result, wait for its "
           "summary before spawning the next; independent steps can go out in "
           "parallel in one go.");
+      out.push_back(
+          "- **Parallel writers collide**: file writes/deletes/regex replaces "
+          "share one process-wide lock (one mutation at a time), but a "
+          "READ-MODIFY-WRITE is not atomic across tool calls: A reads, B edits, "
+          "A writes and overwrites B. Parallel steps must touch DIFFERENT files; "
+          "steps that edit the same file must be serialized (express the order "
+          "with todo `deps` instead of launching them together). A hash mismatch "
+          "means someone else changed the file - re-read and edit again, never "
+          "bypass the check.");
       out.push_back(
           "- USE `complete_step` PROACTIVELY. Any implementation step that reads "
           "or edits several files, runs commands, or needs more than a couple of "

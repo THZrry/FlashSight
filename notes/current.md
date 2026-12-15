@@ -3833,3 +3833,14 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **验证**：549 用例 4802 检查全过。新增 `loop_parallel_subagents_overlap`（断言顺序是 spawn×3 再 wait×3，而不是交替的 spawn/wait）。
   - **过程中自己引入并修掉的 bug**：`agent_loop.cpp` 用了 `std::map` 但没 `#include <map>`；子代理页改造时残留 `row_h` 引用导致编译失败；`loop_parallel_subagents_overlap` 的断言一开始写成 `order.size()==3`（漏算执行阶段的 wait）。
   - **未验证**：没有 GUI 手动验证。并行预派只覆盖 `complete_step` / `subagent_spawn(wait:true)`，其它工具仍是严格顺序；`subagent_op(waitMany)` 已实现但当前没有调用方（预派路径用的是逐个等待）。
+
+<183>(FIX): 并行写文件的全局锁 + todo 依赖图求解器 + 子代理页逐条展开 + 进会话的额度查询挪到 query lane。
+  - **全局文件锁**：新增 `src/tools/file_lock.hpp/.cpp`（一个 `std::recursive_mutex`）。`write_file` / `edit_file` / `remove_file` / `file_regex` 四个写工具在入口处取锁，把「读-校验-写」变成原子操作；读工具不取锁。并行的子代理同时改同一个文件时不再丢编辑。
+  - **提示词**：`agent_context.cpp` 中英各加一条「并行写文件会互相踩」：锁只保证一次一个写操作，跨调用的读-改-写仍不是原子的，所以并行步骤必须碰不同文件、改同一文件的步骤用 todo `deps` 串行；hash 不匹配=别人改过，重读再改。
+  - **todo 依赖**：`TodoItem` 增加 `std::vector<int> deps`，`TodoStore::add(owner, task, deps)`，`to_json`/`restore` 往返保留；`todo_add` 工具接受 `deps` 数组。自依赖与重复依赖在 `add` 时丢掉。
+  - **图求解器**：新增 `src/agent/todo_graph.hpp/.cpp` 的 `solve_todo_graph(items)`。虚拟 START 节点（id 0）：无依赖项挂 START，有依赖项挂它的**所有**依赖。输出 `nodes`/`order`（拓扑序）/`ready`（可立即开始）/`cycle`/`unknown_deps`。Kahn 算法，环和未知依赖都如实报告而不是死循环。
+    - **过程中修掉的自己的 bug**：Kahn 入度把 START 的边也算了，导致所有无依赖项入度=1、队列为空、整图被误报成环。已改成只统计 i>=1 的节点出边。
+  - **子代理页逐条展开**：`SubagentDetail` 的单个 `tools_open` 布尔换成 `std::map<size_t,bool> work_open`（每条 transcript 消息各自的折叠）+ `std::map<std::string,bool> tool_open`（每个工具行各自展开，key "msg:tool"）。默认折叠；展开一条不再影响别的。live 过程用哨兵 key `kLiveWorkKey`。
+  - **进会话卡在额度查询**：`provider.balances`（逐个供应商网络探测，最长 5s）原来不在 query lane，进会话/切面板时会排在 turn 池后面。已加入 `is_query_method`，并把 query 池从 4 提到 8 个 worker（进会话会同时发 info+turns+terminals+todos+balances）。
+  - **验证**：556 用例 4837 检查全过。新增 6 个求解器/store 测试（无依赖挂 START、有依赖挂所有依赖、环、未知依赖、deps JSON 往返、自/重复依赖丢弃）和 2 个 UI 测试（子代理折叠默认收起且逐条独立）。
+  - **未验证**：没有 GUI 手动验证。

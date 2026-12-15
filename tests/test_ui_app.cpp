@@ -5687,11 +5687,58 @@ FS_TEST(uiapp_subagent_transcript_shows_tools_with_text) {
   });
   std::string d = dom.dump();
   EXPECT_TRUE(d.find("先看看目录结构") != std::string::npos);
-  EXPECT_TRUE(d.find("list_dir") != std::string::npos);
   // Markdown is rendered, not dumped into <pre>.
   EXPECT_TRUE(d.find("md-h") != std::string::npos);
-  // The call is a real tool row now (summary/input/detail), not a name string.
+  // The work log is COLLAPSED by default (the answer stays readable), so the
+  // tool rows only appear once that message's fold is opened.
+  EXPECT_TRUE(d.find("tool-block") == std::string::npos);
+  app.update([](AppState& s) { s.subagent_details["sub_1"].work_open[0] = true; });
+  d = dom.dump();
+  EXPECT_TRUE(d.find("list_dir") != std::string::npos);
   EXPECT_TRUE(d.find("tool-block") != std::string::npos);
+}
+
+// Each transcript message owns its own fold. One shared boolean opened EVERY
+// tool row at once and collapsing one collapsed all of them - "默认全部展开，
+// 收起一个就全部收起来了".
+FS_TEST(uiapp_subagent_work_fold_is_per_message) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    AppState::SubagentDetail det;
+    det.loaded = true;
+    det.row.id = "sub_1";
+    det.row.kind = "explore";
+    det.row.status = "done";
+    det.row.transcript = Json::array(
+        {Json{{"role", "assistant"},
+              {"content", "first answer"},
+              {"toolCalls", Json::array({Json{{"name", "list_dir"}}})}},
+         Json{{"role", "assistant"},
+              {"content", "second answer"},
+              {"toolCalls", Json::array({Json{{"name", "read_file"}}})}}});
+    // Only the FIRST message's fold is open.
+    det.work_open[0] = true;
+    s.subagent_details["sub_1"] = det;
+    SideTab t;
+    t.id = "sb1";
+    t.kind = "subagent";
+    t.subagent_id = "sub_1";
+    t.title = "explore";
+    s.side_tabs.push_back(t);
+    s.active_side = "sb1";
+  });
+  std::string d = dom.dump();
+  EXPECT_TRUE(d.find("list_dir") != std::string::npos);
+  EXPECT_TRUE(d.find("read_file") == std::string::npos);
+  // Opening the second one must not close the first.
+  app.update([](AppState& s) { s.subagent_details["sub_1"].work_open[1] = true; });
+  d = dom.dump();
+  EXPECT_TRUE(d.find("list_dir") != std::string::npos);
+  EXPECT_TRUE(d.find("read_file") != std::string::npos);
 }
 
 // The subagent OVERVIEW is a list: one long task/summary must not push every

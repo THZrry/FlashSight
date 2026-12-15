@@ -51,6 +51,11 @@ using comp::TabSpec;
 
 namespace {
 
+// Sentinel key for the subagent page's LIVE (still running) work block, kept in
+// the same per-message map as transcript rows (size_t::max cannot collide with
+// a transcript index).
+const size_t kLiveWorkKey = static_cast<size_t>(-1);
+
 // i18n: 源码写中文，) 按当前语言查表（中文时原样返回）
 std::string tr(const std::string& zh) { return i18n::tr(zh); }
 
@@ -10037,14 +10042,7 @@ VNodePtr UiApp::build_side_panel() {
       hd.add(comp::icon_button("rotate", tr("刷新"), [this, sub_id](const std::string&) {
         load_subagent_detail(sub_id);
       }));
-      hd.add(comp::icon_button("list", det->tools_open ? tr("收起工具详情")
-                                                       : tr("显示工具详情"),
-                               [this, sub_id](const std::string&) {
-        std::map<std::string, AppState::SubagentDetail>& all =
-            st_.subagent_details;
-        all[sub_id].tools_open = !all[sub_id].tools_open;
-        render();
-      }));
+
       body.add(hd);
       if (!row.task.empty()) {
         H t = el("div", "sap-task");
@@ -10095,16 +10093,22 @@ VNodePtr UiApp::build_side_panel() {
         if (!row.live_text.empty()) {
           body.add(el("div", "work-note work-subagent").text(row.live_text));
         }
-        EventFn live_toggle = [this, sub_id](const std::string&) {
+        // The live stream is ONE running message: its own fold, and its rows
+        // expand independently (the default is expanded while it is still
+        // running - you are watching it happen).
+        EventFn live_toggle = [this, sub_id](const std::string& v) {
           std::map<std::string, AppState::SubagentDetail>::iterator it =
               st_.subagent_details.find(sub_id);
           if (it == st_.subagent_details.end()) return;
-          it->second.tools_open = !it->second.tools_open;
+          bool& open = it->second.work_open[kLiveWorkKey];
+          open = !open;
           render();
         };
         for (size_t k = 0; k < row.live_tools.size(); ++k) {
           comp::ToolBlock tb = row.live_tools[k];
-          tb.expanded = det->tools_open;
+          tb.expanded = det->work_open.count(kLiveWorkKey)
+                            ? det->work_open[kLiveWorkKey]
+                            : true;
           body.add(comp::tool_block(tb, live_toggle, nullptr));
         }
       }
@@ -10155,7 +10159,8 @@ VNodePtr UiApp::build_side_panel() {
           cm.uid = next_live_uid_++;
           cm.rev = next_msg_rev_++;
           if (role == "assistant") {
-            cm.work_open = det->tools_open;
+            std::map<size_t, bool>::const_iterator wo = det->work_open.find(k);
+            cm.work_open = wo != det->work_open.end() ? wo->second : false;
           }
           if (has_tools) {
             for (size_t c = 0; c < e["toolCalls"].size(); ++c) {
@@ -10184,7 +10189,13 @@ VNodePtr UiApp::build_side_panel() {
               tb.summary = tool_display_summary(nm, args, detail, ok);
               tb.detail = cut_display(detail, 65536, "\n… (输出已截断；完整内容仍保存在会话记录中)");
               tb.ok = ok;
-              tb.expanded = det->tools_open;
+              {
+                std::string tk = std::to_string(k) + ":" +
+                                 std::to_string(c);
+                std::map<std::string, bool>::const_iterator to =
+                    det->tool_open.find(tk);
+                tb.expanded = to != det->tool_open.end() ? to->second : false;
+              }
               tb.rev = next_msg_rev_++;
               if (args.is_object() && !args.empty()) {
                 tb.input = cut_display(dump_safe(args, 2), 6000,
@@ -10193,11 +10204,24 @@ VNodePtr UiApp::build_side_panel() {
               cm.tools.push_back(tb);
             }
           }
-          EventFn sub_toggle = [this, sub_id](const std::string&) {
+          // Each transcript message owns its own fold. "work" toggles the whole
+          // group; "N\t..." addresses one tool row inside THIS message.
+          EventFn sub_toggle = [this, sub_id, k](const std::string& v) {
             std::map<std::string, AppState::SubagentDetail>::iterator dit =
                 st_.subagent_details.find(sub_id);
             if (dit == st_.subagent_details.end()) return;
-            dit->second.tools_open = !dit->second.tools_open;
+            if (v.empty() || v == "work") {
+              bool& open = dit->second.work_open[k];
+              open = !open;
+            } else {
+              // "<toolIndex>\t<action>" from comp::chat_message: toggle ONE row
+              // of THIS message.
+              size_t tab = v.find('\t');
+              std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
+              std::string tk = std::to_string(k) + ":" + ti;
+              bool& open = dit->second.tool_open[tk];
+              open = !open;
+            }
             render();
           };
           body.add(comp::chat_message(cm, nullptr, sub_toggle, sub_toggle,

@@ -27,7 +27,11 @@ constexpr int kMaxControlWorkers = 4;
 // The query lane's cap. Read-only panel loads (model list, a tab switch, the
 // subagent list) run here so a turn cannot block them; four covers a session
 // open, which fires info + turns + terminals + todos at once.
-constexpr int kMaxQueryWorkers = 4;
+// 8, not 4: entering a session fires info + turns + terminals + todos, and the
+// usage panel also fires provider.balances, which probes every vendor over the
+// network (up to 5 s per call). With 4 workers a balance probe occupied a query
+// worker and the next panel load waited for it - "进会话卡在额度查询".
+constexpr int kMaxQueryWorkers = 8;
 // The UI queue is bounded. The UI thread drains it every 50 ms, but a long
 // tool-heavy turn can emit hundreds of events per second, and if the UI thread
 // is stuck for a while (a big patch, a slow machine, a compositor stall) the
@@ -108,7 +112,13 @@ bool NativeBackend::is_query_method(const std::string& m) {
          m == "workflow.list" || m == "workflow.get" ||
          m == "workflow.runs" || m == "git.status" ||
          m == "git.log" || m == "git.diff" || m == "git.branches" ||
-         m == "skill.list" || m == "mcp.list" || m == "settings.dump";
+         m == "skill.list" || m == "mcp.list" || m == "settings.dump" ||
+         // provider.balances probes every vendor endpoint over the network.
+         // It used to run on the TURN pool, so entering a session while a turn
+         // was running queued the balance probe behind the whole turn (and the
+         // probe itself could hold a turn worker for 5 s).
+         m == "provider.balances" || m == "plan.list" ||
+         m == "session.todos";
 }
 
 NativeBackend::NativeBackend(FsApi* api)

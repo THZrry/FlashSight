@@ -11,6 +11,7 @@
 #include "test_framework.hpp"
 
 #include "agent/agent_loop.hpp"
+#include "agent/todo_graph.hpp"
 #include "agent/todo_store.hpp"
 #include "common/fs_clock.hpp"
 #include "common/fs_i18n.hpp"
@@ -871,4 +872,111 @@ FS_TEST(addon2_session_turns_range_paging) {
   EXPECT_EQ((int)jsonutil::get_int(p2.data, "start", 0), total - 10);
   ASSERT_TRUE(p1.data["turns"].size() > 0 && p2.data["turns"].size() > 0);
   EXPECT_TRUE(p1.data["turns"][0].dump() != p2.data["turns"][0].dump());
+}
+
+// ---------- todo dependency graph solver ----------
+//
+// The solver is what lets several steps run in PARALLEL: a dependency-free
+// item hangs off the virtual START node, an item with dependencies hangs off
+// ALL of them. `ready` is therefore "what can start right now".
+FS_TEST(todo_graph_dependency_free_items_hang_off_start) {
+  std::vector<TodoItem> items;
+  TodoItem a; a.id = 1; a.task = "a";
+  TodoItem b; b.id = 2; b.task = "b";
+  items.push_back(a);
+  items.push_back(b);
+  TodoGraph g = solve_todo_graph(items);
+  ASSERT_TRUE(g.ok());
+  // nodes[0] is START and carries every dependency-free item.
+  ASSERT_TRUE(g.nodes.size() == 3);
+  EXPECT_EQ(g.nodes[0].id, 0);
+  ASSERT_TRUE(g.nodes[0].children.size() == 2);
+  EXPECT_EQ(g.ready.size(), size_t(2));
+  EXPECT_EQ(g.order.size(), size_t(2));
+}
+
+FS_TEST(todo_graph_dependent_item_hangs_off_all_dependencies) {
+  // 1 and 2 are independent; 3 waits for BOTH. So 3 must hang off 1 AND 2,
+  // and it must not appear in `ready`.
+  std::vector<TodoItem> items;
+  TodoItem a; a.id = 1; a.task = "a";
+  TodoItem b; b.id = 2; b.task = "b";
+  TodoItem c; c.id = 3; c.task = "c"; c.deps = std::vector<int>{1, 2};
+  items.push_back(a);
+  items.push_back(b);
+  items.push_back(c);
+  TodoGraph g = solve_todo_graph(items);
+  ASSERT_TRUE(g.ok());
+  ASSERT_TRUE(g.nodes.size() == 4);
+  // children of 1 and of 2 each contain 3
+  bool from1 = false, from2 = false;
+  for (size_t i = 0; i < g.nodes[1].children.size(); ++i) {
+    if (g.nodes[1].children[i] == 3) from1 = true;
+  }
+  for (size_t i = 0; i < g.nodes[2].children.size(); ++i) {
+    if (g.nodes[2].children[i] == 3) from2 = true;
+  }
+  EXPECT_TRUE(from1);
+  EXPECT_TRUE(from2);
+  // ready = only the two roots
+  EXPECT_EQ(g.ready.size(), size_t(2));
+  for (size_t i = 0; i < g.ready.size(); ++i) {
+    EXPECT_TRUE(g.ready[i] != 3);
+  }
+  // topological order puts 3 LAST
+  ASSERT_TRUE(g.order.size() == 3);
+  EXPECT_EQ(g.order[2], 3);
+}
+
+FS_TEST(todo_graph_reports_cycles_instead_of_hanging) {
+  std::vector<TodoItem> items;
+  TodoItem a; a.id = 1; a.task = "a"; a.deps = std::vector<int>{2};
+  TodoItem b; b.id = 2; b.task = "b"; b.deps = std::vector<int>{1};
+  items.push_back(a);
+  items.push_back(b);
+  TodoGraph g = solve_todo_graph(items);
+  EXPECT_TRUE(!g.ok());
+  EXPECT_EQ(g.cycle.size(), size_t(2));
+  EXPECT_EQ(g.order.size(), size_t(0));
+}
+
+FS_TEST(todo_graph_unknown_dependency_is_reported) {
+  std::vector<TodoItem> items;
+  TodoItem a; a.id = 1; a.task = "a"; a.deps = std::vector<int>{99};
+  items.push_back(a);
+  TodoGraph g = solve_todo_graph(items);
+  EXPECT_TRUE(!g.ok());
+  ASSERT_TRUE(g.unknown_deps.size() == 1);
+  EXPECT_EQ(g.unknown_deps[0], 99);
+}
+
+FS_TEST(todo_store_keeps_deps_through_json) {
+  TodoStore st;
+  int id1 = st.add("s1", "first");
+  int id2 = st.add("s1", "second", std::vector<int>{id1});
+  Json j = st.to_json("s1");
+  ASSERT_TRUE(j.size() == 2);
+  EXPECT_TRUE(!j[0].contains("deps"));
+  ASSERT_TRUE(j[1].contains("deps"));
+  EXPECT_EQ(static_cast<int>(j[1]["deps"].size()), 1);
+  TodoStore st2;
+  st2.restore("s1", j);
+  std::vector<TodoItem> list = st2.list("s1");
+  ASSERT_TRUE(list.size() == 2);
+  EXPECT_EQ(list[1].deps.size(), size_t(1));
+  EXPECT_EQ(list[1].deps[0], id1);
+  (void)id2;
+}
+
+// A self-dependency can never be satisfied, so the store drops it at add time.
+FS_TEST(todo_store_drops_self_and_duplicate_deps) {
+  TodoStore st;
+  int id1 = st.add("s1", "first");
+  int id2 = st.add("s1", "second", std::vector<int>{id1, id1});
+  std::vector<TodoItem> list = st.list("s1");
+  ASSERT_TRUE(list.size() == 2);
+  EXPECT_EQ(list[1].deps.size(), size_t(1));
+  // a deps list that names its own id cannot be expressed by add() (the id is
+  // assigned inside), so check the duplicate collapse only.
+  (void)id2;
 }

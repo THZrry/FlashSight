@@ -16,12 +16,19 @@ struct TodoItem {
   std::string task;
   bool done = false;
   int64_t done_at = 0;
+  // Ids of the items this one waits for. EMPTY = it can start immediately.
+  // The solver turns this into a DAG: dependency-free items hang off one
+  // virtual start node, a dependent item hangs off ALL of its dependencies,
+  // and the result is the order subagents may be launched in (see
+  // todo_graph.hpp).
+  std::vector<int> deps;
 };
 
 class TodoStore {
  public:
   // owner：会话 sid 或子代理 id（各自独立进程树）
-  int add(const std::string& owner, const std::string& task);
+  int add(const std::string& owner, const std::string& task,
+          const std::vector<int>& deps = std::vector<int>());
   bool check(const std::string& owner, int id, bool done, int64_t now_ms);
   bool erase(const std::string& owner, int id);
   void clear(const std::string& owner);

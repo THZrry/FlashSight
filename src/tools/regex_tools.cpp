@@ -13,6 +13,7 @@
 #include "fs_path.hpp"
 #include "fs_simhash.hpp"  // 未用，保持 include 习惯统一
 #include "fs_utf8.hpp"
+#include "file_lock.hpp"
 
 // libregexp is C. The upstream header has no extern "C" guard (it is meant to be
 // compiled as part of QuickJS), so without this the C++ compiler mangles the
@@ -252,6 +253,8 @@ void register_regex_tools(ToolRegistry* registry) {
   def.parameters = params;
   registry->register_tool("file_regex", def,
     [](const ToolContext& ctx, const Json& args) -> FsResult {
+      // Serialized: parallel subagents may edit the same tree.
+      std::lock_guard<std::recursive_mutex> flk(file_write_mutex());
       Json files = args.value("files", Json::array());
       if (!files.is_array() || files.empty()) {
         return FsResult::error(ErrCode::kInvalidArg, "files must be a non-empty array");

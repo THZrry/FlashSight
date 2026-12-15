@@ -903,9 +903,18 @@ FsResult AgentHost::todo_op(const std::string& owner, const Json& args) {
       }
     }
     if (tasks.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty task");
+    // Dependencies (ids of earlier items). Empty = start immediately. A batch
+    // add shares the same dependency list; per-item deps go through a separate
+    // call when the graph is more than "all of these wait for that one".
+    std::vector<int> deps;
+    if (args.contains("deps") && args["deps"].is_array()) {
+      for (auto& d : args["deps"]) {
+        if (d.is_number()) deps.push_back(static_cast<int>(d.get<int64_t>()));
+      }
+    }
     Json ids = Json::array();
     for (size_t i = 0; i < tasks.size(); ++i) {
-      ids.push_back(todos_.add(owner, tasks[i]));
+      ids.push_back(todos_.add(owner, tasks[i], deps));
     }
     // A checklist does NOT touch the plan: they are different layers now. The
     // plan is the document that says what the whole job is; the list is this

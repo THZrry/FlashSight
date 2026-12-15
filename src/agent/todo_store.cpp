@@ -3,11 +3,22 @@
 
 namespace fs {
 
-int TodoStore::add(const std::string& owner, const std::string& task) {
+int TodoStore::add(const std::string& owner, const std::string& task,
+                   const std::vector<int>& deps) {
   int id = ++next_id_[owner];
   TodoItem it;
   it.id = id;
   it.task = task;
+  for (size_t i = 0; i < deps.size(); ++i) {
+    // Self-dependency and duplicates are dropped here rather than in the
+    // solver: an item waiting for itself can never run.
+    if (deps[i] == id) continue;
+    bool dup = false;
+    for (size_t k = 0; k < it.deps.size(); ++k) {
+      if (it.deps[k] == deps[i]) { dup = true; break; }
+    }
+    if (!dup) it.deps.push_back(deps[i]);
+  }
   items_[owner].push_back(it);
   return id;
 }
@@ -66,6 +77,11 @@ void TodoStore::restore(const std::string& owner, const Json& items) {
     t.task = jsonutil::get<std::string>(e, "task", "");
     t.done = jsonutil::get<bool>(e, "done", false);
     t.done_at = jsonutil::get_int(e, "doneAt", 0);
+    if (e.contains("deps") && e["deps"].is_array()) {
+      for (auto& d : e["deps"]) {
+        if (d.is_number()) t.deps.push_back(static_cast<int>(d.get<int64_t>()));
+      }
+    }
     if (t.id <= 0 || t.task.empty()) continue;
     if (t.id > next_id_[owner]) next_id_[owner] = t.id;
     dst.push_back(t);
@@ -87,6 +103,11 @@ Json TodoStore::to_json(const std::string& owner) const {
     j["task"] = t.task;
     j["done"] = t.done;
     j["doneAt"] = t.done_at;
+    if (!t.deps.empty()) {
+      Json d = Json::array();
+      for (size_t k = 0; k < t.deps.size(); ++k) d.push_back(t.deps[k]);
+      j["deps"] = d;
+    }
     arr.push_back(j);
   }
   return arr;

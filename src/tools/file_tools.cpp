@@ -31,6 +31,7 @@
 #include "fs_hash.hpp"
 #include "fs_path.hpp"
 #include "fs_utf8.hpp"
+#include "file_lock.hpp"
 #include "noise_detect.hpp"
 #include "storage/fs_patch.hpp"
 
@@ -704,6 +705,8 @@ void register_file_tools(ToolRegistry* registry) {
     def.parameters = params;
     registry->register_tool("write_file", def,
       [](const ToolContext& ctx, const Json& args) -> FsResult {
+        // Serialized: parallel subagents may edit the same tree.
+        std::lock_guard<std::recursive_mutex> flk(file_write_mutex());
         std::string rel = jsonutil::get<std::string>(args, "path", "");
         std::string content = jsonutil::get<std::string>(args, "content", "");
         std::string le = jsonutil::get<std::string>(args, "lineEnding", "lf");
@@ -777,6 +780,10 @@ void register_file_tools(ToolRegistry* registry) {
     def.parameters = params;
     registry->register_tool("edit_file", def,
       [](const ToolContext& ctx, const Json& raw_args) -> FsResult {
+        // Serialized: parallel subagents may edit the same tree. The hash check
+        // inside is exactly what detects a concurrent writer; this lock keeps
+        // the read-check-write atomic.
+        std::lock_guard<std::recursive_mutex> flk(file_write_mutex());
         // Accept the historical spellings of the SAME fields, then validate the
         // canonical object. Most of the model's stored calls use
         // {end,newText,start}; key ORDER is irrelevant, names are not.
@@ -1089,6 +1096,7 @@ void register_file_tools(ToolRegistry* registry) {
     def.parameters = params;
     registry->register_tool("remove_file", def,
       [](const ToolContext& ctx, const Json& args) -> FsResult {
+        std::lock_guard<std::recursive_mutex> flk(file_write_mutex());
         std::string rel = jsonutil::get<std::string>(args, "path", "");
         FsResult perm = check_write_perm(ctx, ghc::filesystem::path(rel), rel);
         if (!perm.ok()) return perm;

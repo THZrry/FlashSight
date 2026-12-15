@@ -519,13 +519,16 @@ struct AppState {
   struct SubagentDetail {
     bool loaded = false;
     SubagentRow row;
-    // Show every tool call's input/result expanded in the transcript.
+    // Per-message work-log open state, keyed by the transcript index (0,1,2...).
     //
-    // The page EXISTS to let someone audit what the subagent did, so the work
-    // log starts OPEN here - unlike the main chat, where it folds so the answer
-    // stays readable. The transcript now renders through comp::chat_message, so
-    // this flag drives the same work-log fold the conversation uses.
-    bool tools_open = true;
+    // A single boolean was wrong in both directions: it opened EVERY tool row
+    // of every message at once, and collapsing one collapsed all of them -
+    // "默认全部展开，收起一个就全部收起来了". Each message now remembers its
+    // own fold; absent = collapsed (the answer stays readable).
+    std::map<size_t, bool> work_open;
+    // Per-tool expanded state, keyed "msgIndex:toolIndex". Rebuilt messages lose
+    // the flag otherwise, so opening one tool row and repainting collapsed it.
+    std::map<std::string, bool> tool_open;
     // Draft of the 引导 box, which lives HERE (the detail page), not on the
     // overview card: a text field inside a card that opens on click was both
     // misplaced and unreachable (the click bubbled into the card's navigation).
