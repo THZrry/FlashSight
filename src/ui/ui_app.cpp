@@ -455,6 +455,12 @@ struct SideKind {
   const char* desc;
   bool multi;
 };
+// Only panels the user OPENS BY HAND belong in the "+" picker.
+//
+// A panel the app pushes open on its own (a subagent record, a file preview, an
+// ops log, a tool-call list) is not something to "add": it already appears when
+// it has content, and listing it made the picker a catalogue of things nobody
+// would add by hand. `workflow` is retired entirely (rules/workflows.md).
 const SideKind kSideKinds[] = {
     {"usage", "用量", "上下文水位与本会话成本", false},
     {"subagents", "子代理", "子代理运行状态与引导", false},
@@ -468,9 +474,6 @@ const SideKind kSideKinds[] = {
     // inline block pushed the tree out of view.
     {"preview", "预览", "文件内容（可多开）", true},
     {"git", "Git", "Git 状态与变更（可多开）", true},
-    {"workflow", "工作流", "长任务的分步执行状态", false},
-    {"ops", "操作", "本会话的系统操作记录", true},
-    {"calls", "调用", "模型发起的工具调用", true},
 };
 const size_t kSideKindCount = sizeof(kSideKinds) / sizeof(kSideKinds[0]);
 
@@ -1956,23 +1959,14 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
           try {
             Json d = Json::parse(detail);
             tb.subagent_id = jsonutil::get<std::string>(d, "id", "");
-            // The step's OUTPUT is the summary the subagent returned. Keep it
-            // visible in the transcript on reload instead of burying it in the
-            // (collapsed) tool JSON.
-            if (jsonutil::get<std::string>(d, "kind", "") == "complete-step") {
-              std::string out = jsonutil::get<std::string>(d, "summary", "");
-              if (!out.empty()) {
-                // The step's output belongs in the WORK LOG, not in the turn's
-                // summary line.
-                //
-                // `m.summary` is rendered as a plain block directly under the
-                // answer, so a complete-step's report appeared as if the MAIN
-                // agent had said it - the user's "complete_step 把子代理输出放到
-                // 摘要里，应该放正常地方". `notices` is the work-log notice list:
-                // that is where a step result is context, not the answer.
-                m.notices.push_back(tr("步骤输出：") + cut_display(out, 1200, "…"));
-              }
-            }
+            // NOTE: the step's SUMMARY is deliberately NOT copied into the
+            // transcript. It is the tool RESULT (the subagent's answer to the
+            // main agent) and lives in the collapsed tool row, exactly like
+            // every other tool result. The user's "怎么 complete_step 还有子代理
+            // 过程啊" was this: the summary was appended to `notices` on BOTH
+            // the live path (subagent.done) and this reload path, so a step's
+            // report appeared twice in the work log and read as if the main
+            // agent had said it.
           } catch (...) {
           }
         }
@@ -2738,11 +2732,18 @@ ProjectCard::SessionRow UiApp::live_session_row(ProjectCard::SessionRow row) con
   // with 0 hid a running background terminal from the session dot.
   if (running_terms > row.terminal_count) row.terminal_count = running_terms;
   // An interrupted turn is a failure the list cannot know about yet.
+  //
+  // BUT these two flags are STICKY: `interrupted` stays true until the next send
+  // clears it, and `suspended` until the loop resumes. Overwriting `running` with
+  // them was the "明明还在跑却显示已完成": once a session had been interrupted,
+  // every later turn still looked finished (blue dot + idle composer) while the
+  // backend was running it. This is exactly what the comment above forbids -
+  // live state may ADD information, never erase a backend fact.
+  if (row.running) return row;
   if (st_.interrupted && !st_.interrupt_reason.empty()) {
     row.last_error = st_.interrupt_reason;
-    row.running = false;
   }
-  if (st_.suspended) row.running = false;
+  return row;
   return row;
 }
 
@@ -5117,16 +5118,38 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     ++turn_epoch_by_sid_[sid.empty() ? st_.active_tab : sid];
     int round = static_cast<int>(jsonutil::get_int(payload, "round", 1));
     std::string reason = jsonutil::get<std::string>(payload, "reason", "");
+    // 自动续跑必须渲染成 SYSTEM 分隔条，和重进会话时一模一样。
+    //
+    // It used to be pushed into the current turn's `notices` (the work log,
+    // collapsed by default), while `turn_to_message` renders a stored auto round
+    // as a standalone system divider with the round number. So the SAME round
+    // looked like a divider after a reload and like a hidden log line while it
+    // ran - the user's "实时的工作UI和重进的不一定长一个样，比如自动续跑只有重进
+    // 才显示". One message shape, two paths, same output.
+    std::string label = tr("自动继续 · 第 ") + itos(round) + tr(" 轮");
+    if (!reason.empty()) label += "：" + reason;
+    auto append_divider = [&](std::vector<comp::ChatMsg>& msgs) {
+      // Do not stack two dividers for one round (auto.next can arrive twice if a
+      // retry re-announces it).
+      if (!msgs.empty() && msgs.back().role == "system" &&
+          msgs.back().text.compare(0, 4, "自动继续") == 0) {
+        msgs.back().text = label;
+        msgs.back().rev = next_msg_rev_++;
+        return;
+      }
+      comp::ChatMsg sys;
+      sys.role = "system";
+      sys.text = label;
+      sys.rev = next_msg_rev_++;
+      sys.uid = next_live_uid_++;
+      msgs.push_back(sys);
+    };
     if (is_active) {
       update([&](AppState& s) {
         s.auto_round = round;
         s.turn_running = true;
         s.suspended = false;
-        comp::ChatMsg& msg =
-            ensure_turn_message(s.messages, &next_live_uid_, &next_msg_rev_, now_ms());
-        msg.notices.push_back("自动继续（第 " + itos(round) + " 轮）" +
-                              (reason.empty() ? "" : "：" + reason));
-        msg.rev = next_msg_rev_++;
+        append_divider(s.messages);
       });
       if (!sid.empty()) {
         for (size_t i = 0; i < st_.projects.size(); ++i) load_sessions(i);
@@ -5135,11 +5158,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       vp->auto_round = round;
       vp->turn_running = true;
       vp->suspended = false;
-      comp::ChatMsg& msg =
-          ensure_turn_message(vp->messages, &next_live_uid_, &next_msg_rev_, now_ms());
-      msg.notices.push_back("自动继续（第 " + itos(round) + " 轮）" +
-                            (reason.empty() ? "" : "：" + reason));
-      msg.rev = next_msg_rev_++;
+      append_divider(vp->messages);
     }
     return;
   }
@@ -5749,22 +5768,15 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       }
       if (touched) msgs[i].rev = next_msg_rev_++;
     }
-    // The step's OUTPUT belongs in the WORK LOG (`notices`), not in the turn's
-    // `summary`.
-    //
-    // `summary` renders as a plain block directly under the answer, so a
-    // complete-step's report read as if the MAIN agent had said it - the user's
-    // "complete_step 把子代理输出放到摘要里，可应该放正常地方". A step result is
-    // context about the work, which is exactly what notices are.
-    if (kind == "complete-step" && !summary.empty()) {
-      for (size_t i = msgs.size(); i-- > 0;) {
-        if (msgs[i].role != "assistant") continue;
-        msgs[i].notices.push_back(tr("步骤输出：") + cut_display(summary, 1200, "…"));
-        msgs[i].work_open = true;
-        msgs[i].rev = next_msg_rev_++;
-        break;
-      }
-    }
+    // The step's SUMMARY is NOT copied into the transcript: it is the tool
+    // RESULT and already visible in the collapsed tool row. Appending it to
+    // `notices` here (on top of the stored-turn path doing the same) is what
+    // made a step report show up twice and read like a message from the main
+    // agent - the user's
+    // "怎么 complete_step 还有子代理过程啊？不是早就让删了吗" and, before that,
+    // "仍是那个样（甚至显示两遍）",
+    // Its real content stays reachable: the tool row has the subagent id, and
+    // the record opens from the side panel.
     // A transcript tab for this agent should show the final state too (it was
     // opened while the agent was still running, which is the common case).
     std::map<std::string, AppState::SubagentDetail>::iterator d =
@@ -8870,6 +8882,52 @@ VNodePtr UiApp::build_session() {
       comp_box.add(bar);
     }
   }
+  // 下一轮备注：自动模式下给下一轮的输入。
+  //
+  // It lives in the SAME slot as the wake/interrupt bars because it answers the
+  // same question ("what will happen next?"), and it is rendered as an
+  // auto-triggered message rather than a composer draft: what the user types here
+  // never becomes a message they sent, it becomes the instruction the NEXT auto
+  // round starts with. Submitting clears the field (the note is consumed once).
+  if (st_.auto_mode && !active_sid().empty()) {
+    // Its OWN class, not `interrupt-bar`: this bar is present whenever auto mode
+    // is on, and borrowing the interrupt class made "is there an interrupt?"
+    // untestable (and made an idle session look interrupted).
+    H bar = el("div", "next-note-bar");
+    bar.key("next-note-bar");
+    bar.add(el("i", "fa fa-forward"));
+    bar.add(el("span", "ib-text").text(tr("下一轮备注")));
+    H inp = comp::text_input(st_.next_note, tr("给下一轮的输入（自动触发，不计入对话）…"),
+                             [this](const std::string& v) { st_.next_note = v; });
+    inp.key("next-note-input");
+    inp.cls("next-note-input");
+    bar.add(inp);
+    H submit = comp::button(tr("留到下一轮"), [this](const std::string&) {
+      std::string sid = active_sid();
+      std::string note = st_.next_note;
+      if (sid.empty() || note.empty()) return;
+      update([&](AppState& s) { s.next_note.clear(); });
+      call_async("session.nextNote", Json{{"sid", sid}, {"note", note}},
+                 [this](const BackendResult& r) {
+        if (!r.ok) toast(tr("备注失败：") + r.message);
+      });
+      // Show it in the transcript right away, marked as auto-triggered: the note
+      // is not a user message, and pretending it was one would put words in the
+      // user's mouth (the same rule as the auto-round divider).
+      update([&](AppState& s) {
+        comp::ChatMsg m;
+        m.role = "system";
+        m.text = tr("下一轮备注（自动触发）：") + note;
+        m.rev = next_msg_rev_++;
+        m.uid = next_live_uid_++;
+        s.messages.push_back(m);
+      });
+      render();
+    }, "ghost");
+    submit.key("next-note-submit");
+    bar.add(submit);
+    comp_box.add(bar);
+  }
   // A complete-step subagent is doing the CURRENT step. Make the send target
   // explicit: the composer still talks to the MAIN session (its message becomes
   // steering for the next main round), while "引导" for the step belongs to the
@@ -9190,6 +9248,15 @@ VNodePtr UiApp::build_session() {
   },
                         [this](const std::string&) { send_message(); });
   ta.key("session-input");  // send_message() clears it directly after sending
+  // 输入过长折叠：最多 10 行，其余滚动。超过 10 行的判定放在这里（而不是 CSS
+  // 的 field-sizing），因为折叠态需要用户看得见的提示，而只有 app 知道行数。
+  {
+    size_t lines = 1;
+    for (size_t i = 0; i < st_.session_input.size(); ++i) {
+      if (st_.session_input[i] == '\n') ++lines;
+    }
+    if (lines > 10) ta.cls("long-input");
+  }
   // The adapter reads this to decide whether plain Enter sends (see the
   // keyenter handler): the setting has to reach the DOM or it does nothing.
   ta.attr("data-enter-send", enter_mode);
@@ -9316,6 +9383,90 @@ VNodePtr UiApp::build_session() {
         H txt = el("div", "mode-opt-text");
         txt.add(el("div", "mode-opt-title").text(tr(opts[i].title)));
         txt.add(el("div", "mode-opt-desc dim").text(tr(opts[i].desc)));
+        row.add(txt);
+        pop.add(row);
+      }
+      wrap.add(pop);
+    }
+    left_tools.add(wrap);
+  }
+  // 工作偏好：紧跟在模式按钮后面，只对自动/半自动显示。
+  //
+  // It is a SECOND popup rather than more rows in the mode menu because the two
+  // answer different questions: the mode decides WHO approves, the preference
+  // decides HOW the round is worked. Manual mode hides it entirely - a manual
+  // round is one exchange the user drives, so "use subagents" and "report each
+  // round" have nothing to act on.
+  if (current_mode() != "manual") {
+    struct PrefOpt {
+      const char* value;
+      const char* icon;
+      const char* title;
+      const char* desc;
+    };
+    // Delegation axis.
+    const PrefOpt del_opts[] = {
+        {"none", "user", "不用子代理", "全部在主会话里做，工具过程留在当前对话"},
+        {"step", "cube", "一步步做", "每项用 complete_step 打包，主会话只留结论"},
+        {"parallel", "diagram-project", "并行高效完成", "用 emit_steps 把互不依赖的项同时派出去"},
+    };
+    // Cadence axis.
+    const PrefOpt cad_opts[] = {
+        {"report", "bullhorn", "及时汇报", "每完成一轮就汇报，等你决定下一步"},
+        {"long", "clock", "长时间执行", "把下一步写进 plan，plan 完成后直接开新 plan 继续"},
+    };
+    const std::string del = st_.pref_delegation.empty() ? "step" : st_.pref_delegation;
+    const std::string cad = st_.pref_cadence.empty() ? "report" : st_.pref_cadence;
+    // The button label names the CURRENT choice, so the setting is visible
+    // without opening the popup (a bare icon hid which of three was active).
+    std::string del_title = "一步步做", del_icon = "cube";
+    for (size_t i = 0; i < sizeof(del_opts) / sizeof(del_opts[0]); ++i) {
+      if (del == del_opts[i].value) {
+        del_title = tr(del_opts[i].title);
+        del_icon = del_opts[i].icon;
+      }
+    }
+    H wrap = el("div", "mode-wrap");
+    wrap.key("pref-wrap");
+    H btn = comp::icon_text_button(del_icon, del_title, [this](const std::string&) {
+      update([&](AppState& s) { s.pref_menu_open = !s.pref_menu_open; });
+    }, "ghost");
+    btn.key("pref-btn");
+    btn.attr("title", tr("工作偏好：子代理用法与汇报节奏"));
+    wrap.add(btn);
+    if (st_.pref_menu_open) {
+      H dismiss = el("div", "skill-menu-backdrop");
+      dismiss.on(EventKind::kClick, [this](const std::string&) {
+        update([&](AppState& s) { s.pref_menu_open = false; });
+      });
+      wrap.add(dismiss);
+      H pop = el("div", "mode-menu pref-menu");
+      pop.key("pref-menu");
+      pop.add(el("div", "mode-opt-title").text(tr("子代理")));
+      for (size_t i = 0; i < sizeof(del_opts) / sizeof(del_opts[0]); ++i) {
+        std::string v = del_opts[i].value;
+        H row = el("div", v == del ? "mode-menu-item sel" : "mode-menu-item");
+        row.on(EventKind::kClick, [this, v](const std::string&) {
+          apply_work_pref("delegation", v);
+        });
+        row.add(el("i", std::string("fa fa-") + del_opts[i].icon));
+        H txt = el("div", "mode-opt-text");
+        txt.add(el("div", "mode-opt-title").text(tr(del_opts[i].title)));
+        txt.add(el("div", "mode-opt-desc dim").text(tr(del_opts[i].desc)));
+        row.add(txt);
+        pop.add(row);
+      }
+      pop.add(el("div", "mode-opt-title").text(tr("节奏")));
+      for (size_t i = 0; i < sizeof(cad_opts) / sizeof(cad_opts[0]); ++i) {
+        std::string v = cad_opts[i].value;
+        H row = el("div", v == cad ? "mode-menu-item sel" : "mode-menu-item");
+        row.on(EventKind::kClick, [this, v](const std::string&) {
+          apply_work_pref("cadence", v);
+        });
+        row.add(el("i", std::string("fa fa-") + cad_opts[i].icon));
+        H txt = el("div", "mode-opt-text");
+        txt.add(el("div", "mode-opt-title").text(tr(cad_opts[i].title)));
+        txt.add(el("div", "mode-opt-desc dim").text(tr(cad_opts[i].desc)));
         row.add(txt);
         pop.add(row);
       }
@@ -9772,7 +9923,8 @@ VNodePtr UiApp::build_side_panel() {
       s.side_collapsed = false;
       s.side_menu_open = !s.side_menu_open;
     });
-  }));
+  },
+                            [this](const std::string&) { reveal_active_project(); }));
   // 侧栏标签也可以拖着排序：顺序是用户的工作区安排，和顶栏标签同一套交互。
   {
     VNodePtr strip = side.get();
@@ -11617,6 +11769,14 @@ void UiApp::apply_settings(const Json& values) {
   // thinking language is host-side too
   std::string lang = sv_str(st_.settings_values, "model.thinkingLang", "");
   if (!lang.empty()) st_.thinking_lang = lang;
+  // 工作偏好：两个轴的当前值（默认：一步步做 + 及时汇报）
+  {
+    std::string wd = sv_str(st_.settings_values, "work.delegation", "");
+    st_.pref_delegation =
+        (wd == "none" || wd == "parallel" || wd == "step") ? wd : "step";
+    std::string wc = sv_str(st_.settings_values, "work.cadence", "");
+    st_.pref_cadence = (wc == "long" || wc == "report") ? wc : "report";
+  }
   // ui.language drives this process's own i18n table (the backend persists it
   // and pushes it back on every dump, so a reload keeps the choice)
   {
@@ -13083,16 +13243,18 @@ VNodePtr UiApp::build_settings() {
       body.add(row);
     }
     body.add(comp::section_title(tr("上限")));
+    // 默认 16：emit_steps 的 N 步图在 4 个槽位下会变成多轮串行波次，超过 4 个的
+    // 步骤以前直接 kBusy 失败。达到上限现在是排队等待，不是失败。
     H par_row = el("div", "stepper");
     par_row.add(comp::icon_button("\u2212", tr("减少"), [this](const std::string&) {
-      int n = sv_int(st_.settings_values, "subagents.maxParallel", 4);
+      int n = sv_int(st_.settings_values, "subagents.maxParallel", 16);
       set_setting("subagents.maxParallel", n > 1 ? n - 1 : 1);
     }));
     par_row.add(el("span", "stepper-value").text(
-        itos(sv_int(st_.settings_values, "subagents.maxParallel", 4)) + tr(" 个")));
+        itos(sv_int(st_.settings_values, "subagents.maxParallel", 16)) + tr(" 个")));
     par_row.add(comp::icon_button("+", tr("增加"), [this](const std::string&) {
-      int n = sv_int(st_.settings_values, "subagents.maxParallel", 4);
-      set_setting("subagents.maxParallel", n < 16 ? n + 1 : 16);
+      int n = sv_int(st_.settings_values, "subagents.maxParallel", 16);
+      set_setting("subagents.maxParallel", n < 32 ? n + 1 : 32);
     }));
     body.add(comp::field(tr("并行上限"), par_row));
     H dep_row = el("div", "stepper");
@@ -15104,6 +15266,36 @@ void UiApp::pick_and_open_folder() {
   });
 }
 
+// 在文件管理器里打开当前会话所在的项目（不是选目录）。
+// 侧栏 "+" 旁边那个文件夹按钮要的是这个：用户想看到项目在磁盘上的位置，
+// 而不是再开一个项目。
+void UiApp::reveal_active_project() {
+  std::string sid = active_sid();
+  if (sid.empty()) {
+    toast(tr("还没有打开会话"));
+    return;
+  }
+  // 项目 id 从当前会话的 row 拿（active 会话一定在某个项目的列表里）
+  std::string pid = st_.active_pid;
+  if (pid.empty()) {
+    for (size_t i = 0; i < st_.projects.size() && pid.empty(); ++i) {
+      for (size_t k = 0; k < st_.projects[i].sessions.size(); ++k) {
+        if (st_.projects[i].sessions[k].sid == sid) {
+          pid = st_.projects[i].pid;
+          break;
+        }
+      }
+    }
+  }
+  if (pid.empty()) {
+    toast(tr("找不到这个会话的项目"));
+    return;
+  }
+  call_async("project.reveal", Json{{"pid", pid}}, [this](const BackendResult& r) {
+    if (!r.ok) toast(tr("打开失败：") + r.message);
+  });
+}
+
 // ===========================================================================
 // Settings actions: 供应商
 // ===========================================================================
@@ -15993,6 +16185,32 @@ std::string UiApp::current_mode() const {
   if (st_.auto_mode) return "auto";
   if (st_.permission == "approve") return "manual";
   return "semi";
+}
+
+// 工作偏好：写设置并让下一轮把“改变成为 xxx”追加进上下文。
+//
+// Append-only is the point. Rebuilding the system prompt on every preference
+// change would invalidate the provider's prompt cache and (worse) rewrite the
+// rules the model already reasoned about. Instead the change is a NOTE the next
+// round carries, and the next compaction bakes the current value into the
+// rebuilt prompt - so the note is never needed twice.
+void UiApp::apply_work_pref(const std::string& axis, const std::string& value) {
+  const std::string sid = active_sid();
+  const std::string key =
+      axis == "cadence" ? "work.cadence" : "work.delegation";
+  update([&](AppState& s) {
+    if (axis == "cadence") s.pref_cadence = value;
+    else s.pref_delegation = value;
+    // Keep the popup open: the two axes are picked in one visit.
+  });
+  set_setting(key, value);
+  if (!sid.empty()) {
+    // The append note is a per-session event so it lands in THAT session's next
+    // round, not in every session's.
+    call_async("session.workPref",
+               Json{{"sid", sid}, {"axis", axis}, {"value", value}});
+  }
+  render();
 }
 
 void UiApp::apply_mode(const std::string& mode) {

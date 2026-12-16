@@ -989,7 +989,13 @@ FS_TEST(uiapp_side_add_page_lists_kinds) {
   EXPECT_TRUE(dump_has(dom, "添加面板"));
   EXPECT_TRUE(dump_has(dom, "项目文件树"));          // each kind explains itself
   EXPECT_TRUE(dump_has(dom, "文件内容"));            // preview is its own panel
-  EXPECT_TRUE(dump_has(dom, "模型发起的工具调用"));
+  // Trigger-opened panels are NOT in the picker any more: a subagent record, a
+  // preview, an ops log and a tool-call list appear on their own when they have
+  // content, so listing them made the picker a catalogue of things nobody would
+  // add by hand. `workflow` is retired entirely.
+  EXPECT_TRUE(!dump_has(dom, "模型发起的工具调用"));
+  EXPECT_TRUE(!dump_has(dom, "本会话的系统操作记录"));
+  EXPECT_TRUE(!dump_has(dom, "长任务的分步执行状态"));
   EXPECT_TRUE(dump_has(dom, "已打开"));             // seeded panels are marked
 }
 
@@ -1035,7 +1041,8 @@ FS_TEST(uiapp_panel_tabs_are_keyed) {
   walk(tree);
   ASSERT_TRUE(strip != nullptr);
   std::vector<std::string> keys = keys_of(strip);
-  EXPECT_EQ(keys.size(), size_t(3));  // two panels + the "+"
+  // two panels + "+" + the folder button (opening the project folder)
+  EXPECT_EQ(keys.size(), size_t(4));
   for (size_t i = 0; i < keys.size(); ++i) EXPECT_FALSE(keys[i].empty());
 
   // closing the active panel leaves the strip intact and does NOT open the
@@ -4077,19 +4084,23 @@ FS_TEST(uiapp_stored_tool_rows_are_kept_and_windowed) {
                         {"streamSummary", "done"},
                         {"toolCalls", cs}};
   // complete_step's OUTPUT survives a reload, and it goes in the WORK LOG
-  // (`notices`), not the turn's `summary`.
+  // The step's SUMMARY is the tool RESULT, not a message from the main agent.
   //
-  // `summary` renders as a plain block directly under the answer, so a
-  // complete-step's report read as if the MAIN agent had said it - the user's
-  // "complete_step 把子代理输出放到摘要里，可应该放正常地方". A step result is
-  // context about the work, which is exactly what notices are.
+  // It used to be copied into `notices` here (and again on the live path), so a
+  // step report appeared TWICE in the work log and read as if the main agent had
+  // said it - the user's "怎么 complete_step 还有子代理过程啊？不是早就让删了吗"
+  // and "仍是那个样（甚至显示两遍）". It stays reachable in the collapsed tool
+  // row (which carries the subagent id) and in the subagent record.
   comp::ChatMsg sm = app.turn_to_message_for_test(step_turn, 0);
   EXPECT_TRUE(sm.summary.find("implemented the parser") == std::string::npos);
   bool in_notices = false;
   for (size_t i = 0; i < sm.notices.size(); ++i) {
     if (sm.notices[i].find("implemented the parser") != std::string::npos) in_notices = true;
   }
-  EXPECT_TRUE(in_notices);
+  EXPECT_TRUE(!in_notices);
+  // The tool row itself still carries the subagent id, so the record opens.
+  ASSERT_TRUE(sm.tools.size() == 1);
+  EXPECT_EQ(sm.tools[0].subagent_id, std::string("sub_1"));
   EXPECT_EQ(m.interim.size(), size_t(2));
 }
 
@@ -4122,10 +4133,41 @@ FS_TEST(uiapp_session_status_push_clears_running) {
   EXPECT_EQ(row.auto_round, 0);
   EXPECT_EQ(row.last_error, std::string("provider 429"));
   EXPECT_EQ(row.loop_state, std::string("turnDone"));
+  EXPECT_EQ(row.loop_state, std::string("turnDone"));
+}
+
+// 明明还在跑却显示已完成: `interrupted` / `suspended` are STICKY UI flags, so
+// letting them clear `running` made every turn AFTER an interruption look
+// finished (blue dot, idle composer) while the backend was still running it.
+FS_TEST(uiapp_sticky_interrupt_flag_does_not_hide_a_running_turn) {
+  NullDom dom;
+  AppState st = AppState::make();
+  seed_project(st);
+  seed_session(st, "sess_a");
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    // A previous turn was interrupted and nobody cleared the flag (it only
+    // clears on the next send).
+    s.interrupted = true;
+    s.interrupt_reason = "network";
+    // The backend now says this session IS running (a new turn).
+    s.turn_running = true;
+    s.projects[0].sessions[0].sid = "sess_a";
+    s.projects[0].sessions[0].running = true;
+  });
+  const ProjectCard::SessionRow row = app.state().projects[0].sessions[0];
+  ProjectCard::SessionRow live = app.live_session_row_for_test(row);
+  EXPECT_TRUE(live.running);
 }
 
 // Auto-continue reason / stop reason belong to the WORK LOG, not a toast that
-// disappears in three seconds.
+// 自动续跑必须渲染成 SYSTEM 分隔条，和重进会话时一模一样。
+//
+// It used to be a work-log notice (collapsed by default) while a reloaded turn
+// rendered a standalone divider - so the same round looked different live and
+// after a reload. The user's "实时的工作UI和重进的不一定长一个样，比如自动续跑
+// 只有重进才显示".
 FS_TEST(uiapp_auto_round_reason_is_a_work_note) {
   NullDom dom;
   AppState st = AppState::make();
@@ -4137,8 +4179,11 @@ FS_TEST(uiapp_auto_round_reason_is_a_work_note) {
       "auto.next",
       Json{{"sid", "sess_a"}, {"round", 2}, {"reason", "2 open checklist items"}});
   std::string d = dom.dump();
-  EXPECT_TRUE(d.find("自动继续（第 2 轮）：2 open checklist items") !=
+  EXPECT_TRUE(d.find("自动继续 · 第 2 轮：2 open checklist items") !=
               std::string::npos);
+  // It is a DIVIDER message, not a notice inside the previous answer.
+  ASSERT_TRUE(!app.state().messages.empty());
+  EXPECT_EQ(app.state().messages.back().role, std::string("system"));
   EXPECT_TRUE(app.state().toast.empty());
 }
 
@@ -6302,4 +6347,93 @@ FS_TEST(uiapp_normal_stop_reason_is_silent) {
     s.messages.push_back(m);
   });
   EXPECT_TRUE(dom.dump().find("turn-stop") == std::string::npos);
+}
+
+// 工作偏好：自动/半自动显示，手动模式不显示。
+//
+// A manual round is one exchange the user drives and watches, so "use subagents"
+// and "report each round" have nothing to act on - the control must be absent,
+// not merely disabled.
+FS_TEST(uiapp_work_pref_hidden_in_manual_mode) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    s.auto_mode = false;
+    s.permission = "approve";  // manual
+  });
+  // Keys are NOT in dump(): assert on the visible label of the current choice
+  // ("一步步做" is the default delegation label, and the popup is closed here).
+  EXPECT_TRUE(dom.dump().find("一步步做") == std::string::npos);
+  // Semi-auto (no prompts, rounds triggered by hand) DOES show it.
+  app.update([](AppState& s) {
+    s.auto_mode = false;
+    s.permission = "full";
+  });
+  EXPECT_TRUE(dom.dump().find("一步步做") != std::string::npos);
+}
+
+// The popup carries BOTH axes and marks the current choice. The label shows the
+// current delegation mode so the setting is readable without opening it.
+FS_TEST(uiapp_work_pref_popup_lists_both_axes) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    s.auto_mode = true;
+    s.pref_menu_open = true;
+    s.pref_delegation = "parallel";
+    s.pref_cadence = "long";
+  });
+  std::string d = dom.dump();
+  EXPECT_TRUE(d.find("不用子代理") != std::string::npos);
+  EXPECT_TRUE(d.find("一步步做") != std::string::npos);
+  EXPECT_TRUE(d.find("并行高效完成") != std::string::npos);
+  EXPECT_TRUE(d.find("及时汇报") != std::string::npos);
+  EXPECT_TRUE(d.find("长时间执行") != std::string::npos);
+  // The button names the CURRENT delegation choice.
+  EXPECT_TRUE(d.find("并行高效完成") != std::string::npos);
+}
+
+// 下一轮备注: an auto-mode input that belongs to the NEXT round, rendered as an
+// auto-triggered message (not a user bubble) and cleared on submit.
+FS_TEST(uiapp_next_round_note_is_auto_triggered) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    s.auto_mode = true;
+  });
+  EXPECT_TRUE(dom.dump().find("next-note-bar") != std::string::npos);
+  // Manual mode has no "next round" to feed.
+  app.update([](AppState& s) { s.auto_mode = false; });
+  EXPECT_TRUE(dom.dump().find("next-note-bar") == std::string::npos);
+}
+
+// 输入过长折叠：超过 10 行时 textarea 带 long-input（滚动 + 可见提示），
+// 10 行以内保持自然高度。
+FS_TEST(uiapp_long_input_is_marked_for_folding) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  // Exactly 10 lines = 9 newlines: still natural height.
+  std::string ten;
+  for (int i = 0; i < 9; ++i) ten += "line\n";
+  ten += "line";
+  app.update([&](AppState& s) {
+    seed_session(s, "sess_a");
+    s.session_input = ten;
+  });
+  EXPECT_TRUE(dom.dump().find("long-input") == std::string::npos);
+  std::string many;
+  for (int i = 0; i < 25; ++i) many += "line\n";
+  app.update([&](AppState& s) { s.session_input = many; });
+  EXPECT_TRUE(dom.dump().find("long-input") != std::string::npos);
 }

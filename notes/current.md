@@ -3886,3 +3886,20 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **锁顺序**：`FsApi::mu_` → 管理器锁 → `ProjectRegistry`/`SettingsStore`，单向，无反向调用（已核实）。
   - **验证**：577 用例 4953 检查全过。新增 3 个并发测试：`uiapi_routes_run_concurrently_without_a_global_lock`（4 读线程 + 1 写线程同时调 UI 路由）、`uiapi_concurrent_settings_writes_do_not_tear`、`settings_store_survives_concurrent_read_write`。
   - **未验证 / 局限**：并发测试只验证“多线程调用不崩溃、数据最终可读”，**不能证明锁是必要的** —— 我试过两次去掉 `SettingsStore` 的锁，测试都没变红（`set_global` 每次写盘，磁盘 I/O 把竞争窗口压得极小）。没有 GUI 手动验证；没有在真实多会话并发下测过吞吐改善。
+
+<188>(FEATURE/FIX): 工作偏好 + research_step + 侧栏/状态显示共 11 项
+  - **删掉「步骤输出」**：complete_step 的 summary 是工具 RESULT，不是主代理说的话。它被同时写进 live 路径（subagent.done）和重进路径（turn_to_message）的 `notices`，所以一份报告显示两遍、且读起来像主代理说的。两处都删；内容仍可从工具行（带 subagent id）和子代理记录打开。
+  - **research_step 工具**：写 todo 之前的只读调研委派（kind=local-research, wait=true），结果回主代理，由主代理写 plan/todo。schema 里没有 todoId/step —— 它不能当步用。手动模式从工具列表移除（build_context 按 permission=="approve" 过滤）。
+  - **系统提示词**：中英各加两条 —— 三个派活工具的分工（research_step 建清单之前 / complete_step 建清单之后 / emit_steps 多项独立时），以及反模式「别把 research 当成 complete_step 用」。其他会话是概率性调用，规范必须写在提示词里。
+  - **工作偏好 popup**：输入框模式按钮后面，两个轴（delegation: none/step/parallel，默认 step；cadence: report/long，默认 report），手动模式不显示，带图标，按钮标签显示当前 delegation。设置键 work.delegation / work.cadence。
+  - **上下文仅追加**：改偏好不重建 system prompt（会丢 prompt 缓存、改写模型已推理的规则）。AgentHost::note_work_pref 记一条「改变成为 xxx」，AgentLoop 的 runtime block 带一次就清；下一次压缩后由 build_system 里的当前值接管。**测试发现的缺口**：work_delegation 为空时四个分支都不匹配，默认偏好根本不会进提示词 —— 中英两处都补了空值归一。
+  - **侧栏移除触发式入口**：子代理记录/预览/操作/调用/工作流从「+」选择器移除（它们自己会弹出来，列进选择器等于让人手动添加本来就会自动出现的东西）。
+  - **下一轮备注**：自动模式下给下一轮的输入，提交后清空。走 session.nextNote → AgentLoop::set_next_round_note，下一轮 auto.next 消费（替换通用 nudge 正文，保留 SYSTEM 框架）。UI 里以 system 消息显示「下一轮备注（自动触发）」——不是用户气泡。用自己的 CSS 类，不借 interrupt-bar（否则空闲会话看起来像中断了）。
+  - **标题栏抢焦点**：begin_move 的 SetCapture 把键盘焦点从 WebView 子窗口拉走，输入框失焦。按下前记录 GetFocus()==child，松开/取消时 SetFocus 还回去。
+  - **实时 UI 与重进不一致**：auto.next 以前写进当前轮的 notices（工作日志，默认折叠），而 turn_to_message 把存储的自动轮渲染成独立 system 分隔条 —— 同一轮实时看是隐藏日志行、重进看是分隔条。现在两条路径产出同一种消息。
+  - **输入过长折叠**：超过 10 行加 long-input 类（滚动 + 底部强调线 + 10 行 max-height），10 行以内保持自然高度。
+  - **状态显示不正确（明明在跑却显示已完成）**：live_session_row 里 interrupted/suspended 是粘性标志（下次发送才清），却无条件把 row.running 置 false —— 违反该函数自己的注释（live state 只能加信息，不能抹掉后端事实）。一次中断之后所有后续轮次都显示已完成。现在 row.running 为真时直接返回。
+  - **打开文件夹**：panel_tabs 的「+」后面加文件夹按钮（reveal_active_project → project.reveal），不是选目录。
+  - **并行上限 4 → 16**（UI 设置默认值和后端 build_context 默认值一起改，上限放到 32）。
+  - **验证**：584 用例 5050 检查全过。新增 uiapp_sticky_interrupt_flag_does_not_hide_a_running_turn、uiapp_work_pref_hidden_in_manual_mode、uiapp_work_pref_popup_lists_both_axes、uiapp_next_round_note_is_auto_triggered、uiapp_long_input_is_marked_for_folding、main_context_carries_work_preferences、main_context_explains_the_three_delegation_tools；更新 uiapp_side_add_page_lists_kinds（触发式入口不在选择器里）、uiapp_panel_tabs_are_keyed（4 个 key：2 面板 + "+" + 文件夹）、uiapp_auto_round_reason_is_a_work_note（现在是 system 分隔条）、uiapp_stored_tool_rows_are_kept_and_windowed（步骤输出不在 notices）。
+  - **未验证**：没有 GUI 手动验证。标题栏焦点恢复依赖 WebView2 子窗口是 GW_CHILD，多实例/多窗口场景未测。

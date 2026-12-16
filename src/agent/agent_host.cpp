@@ -455,18 +455,28 @@ ContextInput AgentHost::build_context(const std::string& sid, bool auto_mode,
                                                         : ContextLang::kZh;
   }
 
-  // Tools: the registry is the single source of truth. `ask` is withheld in
-  // auto mode (agent-loop.md §3) and listed as disabled instead.
   in.tools = tools_.neutral_defs();
-  if (auto_mode) {
+  // `research_step` is a delegation, and delegation is an AUTOMATIC-mode tool.
+  //
+  // A manual round is one exchange the user drives and watches; handing the
+  // reading to a background agent hides the work from them and returns a summary
+  // they cannot inspect. The other two modes are "放手" by definition, so the
+  // tool is available there and only there.
+  const bool manual_mode = permission == "approve";
+  if (auto_mode || manual_mode) {
     Json filtered = Json::array();
     for (auto& t : in.tools) {
-      if (jsonutil::get<std::string>(t, "name", "") == "ask") continue;
+      std::string n = jsonutil::get<std::string>(t, "name", "");
+      if (auto_mode && n == "ask") continue;
+      if (manual_mode && n == "research_step") continue;
       filtered.push_back(t);
     }
     in.tools = filtered;
-    in.allow_ask = false;
-    in.disabled_tools.push_back("ask");
+    if (auto_mode) {
+      in.allow_ask = false;
+      in.disabled_tools.push_back("ask");
+    }
+    if (manual_mode) in.disabled_tools.push_back("research_step");
   }
   in.skills = skills_.list_json(parse_think_lang(tl.empty() ? "auto" : tl));
 
@@ -483,12 +493,18 @@ ContextInput AgentHost::build_context(const std::string& sid, bool auto_mode,
   }
   in.pid = pid;
   if (deps_.setting) {
-    Json subs = deps_.setting(pid, "subagents.maxParallel", Json(4));
+    Json subs = deps_.setting(pid, "subagents.maxParallel", Json(16));
     Json dep = deps_.setting(pid, "subagents.maxDepth", Json(3));
     if (subs.is_number()) in.max_subagent_parallel = static_cast<int>(subs.get<int64_t>());
     if (dep.is_number()) in.max_subagent_depth = static_cast<int>(dep.get<int64_t>());
     Json mem = deps_.setting(pid, "model.longMemory", Json::object());
     if (mem.is_object()) in.memory = mem;
+    // 工作偏好：两个轴都从设置读。空/未知值 = 默认（一步步做 + 及时汇报），
+    // 与 UI 的默认选项一致。
+    Json wd = deps_.setting("", "work.delegation", Json(""));
+    if (wd.is_string()) in.work_delegation = wd.get<std::string>();
+    Json wc = deps_.setting("", "work.cadence", Json(""));
+    if (wc.is_string()) in.work_cadence = wc.get<std::string>();
   }
   in.os = platform_name();
   // GIT SUMMARY: CACHED, and never inside the backend lock.
@@ -567,6 +583,12 @@ RuntimeState AgentHost::collect_runtime(const std::string& sid) {
     j["status"] = subagent_status_str(r.status);
     st.subagents.push_back(j);
   }
+  // 工作偏好的变更备注：取一次就清（下一轮不再重复）。
+  auto lit = loops_.find(sid);
+  if (lit != loops_.end() && lit->second) {
+    st.work_pref_note = lit->second->take_work_pref_note();
+  }
+  return st;
   return st;
 }
 
@@ -1468,6 +1490,58 @@ void AgentHost::set_session_auto_mode(const std::string& sid, bool on) {
   if (it != loops_.end() && it->second) it->second->set_auto_mode(on);
 }
 
+// 工作偏好的改动：记一条待追加的备注，下一轮带一次。
+//
+// This is the append-only half of the preference feature. The setting itself is
+// written by the UI (settings.set) and read by build_context on every send, so
+// the SYSTEM PROMPT already carries the current value - but the running
+// conversation was built with the OLD one, and rewriting the prefix would throw
+// away the provider's prompt cache. A one-shot note tells the model what
+// changed; the next compaction rebuilds the prompt from the settings and the
+// note is no longer needed.
+FsResult AgentHost::note_work_pref(const std::string& sid, const std::string& axis,
+                                  const std::string& value) {
+  std::lock_guard<std::recursive_mutex> host_lock(lock());
+  auto it = loops_.find(sid);
+  if (it == loops_.end() || !it->second) {
+    // No loop yet: the setting is already stored and the FIRST context built for
+    // this session will read it, so nothing is lost.
+    return FsResult::success(Json{{"applied", false}});
+  }
+  const bool zh = it->second->context().lang == ContextLang::kZh;
+  std::string label;
+  if (axis == "cadence") {
+    label = value == "long" ? (zh ? "长时间执行" : "long run")
+                             : (zh ? "及时汇报" : "report promptly");
+  } else {
+    label = value == "none" ? (zh ? "不用子代理" : "no subagents")
+            : value == "parallel" ? (zh ? "并行高效完成" : "parallel")
+                                   : (zh ? "一步步做" : "one step at a time");
+  }
+  std::string note = zh
+      ? ("SYSTEM: 用户把工作偏好改变成为了「" + label + "」。从本轮开始按这个方式工作。")
+      : ("SYSTEM: the user changed the work preference to \"" + label +
+         "\". Work that way from this round on.");
+  it->second->set_work_pref_note(note);
+  return FsResult::success(Json{{"applied", true}, {"note", note}});
+}
+
+// 下一轮备注：自动模式下用户留给下一轮的输入。
+//
+// It is stored on the LOOP (not in the transcript) because it belongs to a round
+// that has not started yet: the next `auto.next` consumes it and clears it, so a
+// note never leaks into a second round. An empty note clears it.
+FsResult AgentHost::set_next_round_note(const std::string& sid,
+                                       const std::string& note) {
+  std::lock_guard<std::recursive_mutex> host_lock(lock());
+  auto it = loops_.find(sid);
+  if (it == loops_.end() || !it->second) {
+    return FsResult::error(ErrCode::kNotFound, "no running loop for session");
+  }
+  it->second->set_next_round_note(note);
+  return FsResult::success(Json{{"queued", !note.empty()}});
+  return FsResult::success(Json{{"queued", !note.empty()}});
+}
 // addon2：子代理引导（子代理没有轮的概念，只需当前引导）
 //
 // `from` names the sender: the guide says a steer must be readable as coming

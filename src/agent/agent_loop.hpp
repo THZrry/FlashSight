@@ -210,6 +210,29 @@ class AgentLoop {
   // 上一次请求的 prompt tokens（水位），由 Host 持久化到用量后回灌。
   void set_last_prompt_tokens(int64_t t) { last_in_tokens_ = t; }
   int64_t last_prompt_tokens() const { return last_in_tokens_; }
+  // 工作偏好的变更备注：下一轮的 runtime block 带一次，然后清空。
+  // 上下文仅追加——不重建 system prompt（会丢 prompt 缓存，也改写模型已推理的规则）。
+  void set_work_pref_note(const std::string& n) {
+    std::lock_guard<std::mutex> lk(work_pref_mu_);
+    work_pref_note_ = n;
+  }
+  std::string take_work_pref_note() {
+    std::lock_guard<std::mutex> lk(work_pref_mu_);
+    std::string n = work_pref_note_;
+    work_pref_note_.clear();
+    return n;
+  }
+  // 下一轮备注：自动续跑时用户留给下一轮的输入。取一次就清。
+  void set_next_round_note(const std::string& n) {
+    std::lock_guard<std::mutex> lk(work_pref_mu_);
+    next_round_note_ = n;
+  }
+  std::string take_next_round_note() {
+    std::lock_guard<std::mutex> lk(work_pref_mu_);
+    std::string n = next_round_note_;
+    next_round_note_.clear();
+    return n;
+  }
   // Start time of the turn in flight (0 = no turn). Used to tag the plan
   // document with the turn that wrote it.
   int64_t current_turn_started_ms() const { return turn_started_ms_; }
@@ -409,6 +432,11 @@ class AgentLoop {
   bool user_turn_persisted_ = false;
   int64_t last_in_tokens_ = 0;
   int64_t last_out_tokens_ = 0;
+  // 工作偏好变更备注 + 下一轮备注（都是一次性）。
+  // 由 UI 线程写、turn 线程取，所以需要自己的锁。
+  std::mutex work_pref_mu_;
+  std::string work_pref_note_;
+  std::string next_round_note_;
   int auto_continues_ = 0;
   // Consecutive auto rounds that executed NO tool. An open todo used to override
   // the empty-round guard forever; a real session accumulated dozens of

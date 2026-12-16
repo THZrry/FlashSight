@@ -1041,12 +1041,27 @@ FS_TEST(addon2_emit_steps_and_waitall_are_registered) {
   AgentHostDeps deps;
   AgentHost host(std::move(deps));
   host.register_builtin_tools(nullptr);
-  bool has_emit = false, has_waitall = false;
+  bool has_emit = false, has_waitall = false, has_research = false;
+  Json research_def;
   for (auto& d : host.tools().neutral_defs()) {
     std::string n = jsonutil::get<std::string>(d, "name", "");
     if (n == "emit_steps") has_emit = true;
     if (n == "subagent_waitall") has_waitall = true;
+    if (n == "research_step") {
+      has_research = true;
+      research_def = d;
+    }
   }
   EXPECT_TRUE(has_emit);
   EXPECT_TRUE(has_waitall);
+  // research_step is the pre-planning delegation: it exists so the model does
+  // not read half the tree inline just to write a todo list.
+  EXPECT_TRUE(has_research);
+  // It takes a task and NOTHING checklist-shaped: it must not be usable as a
+  // step (no todoId), or the model would tick items by researching them.
+  ASSERT_TRUE(research_def.contains("parameters"));
+  const Json& props = research_def["parameters"]["properties"];
+  EXPECT_TRUE(props.contains("task"));
+  EXPECT_FALSE(props.contains("todoId"));
+  EXPECT_FALSE(props.contains("step"));
 }

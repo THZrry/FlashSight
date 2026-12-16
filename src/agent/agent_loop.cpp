@@ -2087,6 +2087,20 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
                     : "SYSTEM: continue. Take the next open step in the plan; if "
                       "everything is done, wrap up with a summary.";
       }
+      // 下一轮备注：用户在侧栏写下的、给自动续跑这一轮的输入。
+      //
+      // It REPLACES the generic nudge body (not the SYSTEM framing): the user's
+      // words are the instruction, and appending them after "继续" would make the
+      // model treat them as an afterthought. Marked as auto-triggered so the UI
+      // and the stored turn both show it was not typed into the composer. Taken
+      // once - a note belongs to exactly one round.
+      std::string next_note = take_next_round_note();
+      if (!next_note.empty()) {
+        nudge = (opts_.context.lang == ContextLang::kZh
+                     ? "SYSTEM: 自动续跑。用户给这一轮留了备注：\n"
+                     : "SYSTEM: auto-continued. The user left a note for this round:\n") +
+                next_note;
+      }
       Json user_msg = Json::object();
       user_msg["role"] = "user";
       user_msg["content"] = AgentContext::wrap_user_turn(runtime, nudge);

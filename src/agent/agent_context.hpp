@@ -82,6 +82,11 @@ struct ContextInput {
   bool allow_ask = true;
   int max_subagent_parallel = 4;
   int max_subagent_depth = 3;
+  // 工作偏好（用户在输入框旁的“工作偏好”里选）。空 = 默认值。
+  //   delegation: none | step | parallel
+  //   cadence:    report | long
+  std::string work_delegation;
+  std::string work_cadence;
 
   // --- project / memory ---
   std::string project_instructions;  // AGENTS.md / .flashsight/instructions.md
@@ -100,6 +105,9 @@ struct RuntimeState {
   int64_t context_tokens = 0;        // last request's prompt tokens (water level)
   int64_t context_limit = 0;
   std::string turn_note;             // e.g. "resumed after interruption"
+  // 工作偏好的变更通知（“改变成为 xxx”）。只在设置改动后的下一轮带一次：
+  // 上下文仅追加，不重建；下一次压缩后由系统提示词里的当前值接管。
+  std::string work_pref_note;
 };
 
 class AgentContext {

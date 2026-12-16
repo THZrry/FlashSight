@@ -1679,11 +1679,28 @@ FsResult FsApi::session_set_auto_mode(const std::string& sid, bool autoMode) {
 FsResult FsApi::session_set_enter_send(const std::string& sid, const std::string& enterSend) {
   return sessions_->set_enter_send(sid, enterSend);
 }
+// 工作偏好改动：只记一条“改变成为 xxx”的待追加备注，不重建提示词。
+//
+// 上下文仅追加是硬约束：重建 system prompt 会让供应商的 prompt 缓存失效，
+// 也会把模型已经推理过的规则改写掉。备注只带一轮，下一次压缩后由
+// build_system 里的当前值接管。
+FsResult FsApi::session_work_pref(const std::string& sid, const std::string& axis,
+                                 const std::string& value) {
+  if (sid.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty sid");
+  if (!agent_host_) return FsResult::error(ErrCode::kNotFound, "no agent host");
+  return agent_host_->note_work_pref(sid, axis, value);
+}
 FsResult FsApi::session_refresh_config(const std::string& sid) {
   return sessions_->refresh_config(sid);
 }
 FsResult FsApi::session_append_turn(const std::string& sid, const Json& turn) {
   return sessions_->append_turn(sid, turn);
+}
+// 下一轮备注（自动模式）：给下一轮的输入，取一次就清。
+FsResult FsApi::session_next_note(const std::string& sid, const std::string& note) {
+  if (sid.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty sid");
+  if (!agent_host_) return FsResult::error(ErrCode::kNotFound, "no agent host");
+  return agent_host_->set_next_round_note(sid, note);
 }
 FsResult FsApi::session_get(const std::string& sid) {
   FsResult r = sessions_->get_session(sid);

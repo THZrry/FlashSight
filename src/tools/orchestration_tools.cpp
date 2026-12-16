@@ -221,6 +221,57 @@ void register_orchestration_tools(ToolRegistry* registry) {
       });
   }
   {
+    // RESEARCH before planning: a research-only delegation that is never a
+    // checklist item.
+    //
+    // `complete_step` IMPLEMENTS one todo; a requirement has to be understood
+    // before a todo list can be written, and doing that inline with
+    // read_file/find_files burns the main context on material the model only
+    // needs ONCE (the answer, not the files).
+    //
+    // Its result is a normal tool result, so the plan and the checklist are
+    // still written by the MAIN agent - research_step never touches todos.
+    // Unrelated to emit_steps: usable whether or not the round delegates in
+    // parallel. Not available in manual mode (see build_context): a manual round
+    // is one exchange the user drives and is watching.
+    ToolDef def;
+    def.name = "research_step";
+    def.description =
+        "\u8c03\u7814\u7528\u6237\u9700\u6c42\uff08\u53ea\u8bfb\u5b50\u4ee3\u7406\uff0c\u7ed3\u679c\u56de\u4e3b\u4ee3\u7406\uff09. Research what the user is "
+        "asking for in a READ-ONLY subagent and get back a summary only. Use "
+        "this BEFORE writing the todo list: read the relevant files, find how "
+        "something works, or look up an API, then plan from the answer. Doing "
+        "that inline with read_file/find_files spends the main context on "
+        "material used once. This tool NEVER writes todos or code and its "
+        "result does not move any checklist item: YOU still write the plan and "
+        "the todo list afterwards. `task` must be self-contained.";
+    Json params = Json::object();
+    params["type"] = "object";
+    params["properties"] = obj({
+        {"task", obj({{"type", "string"},
+                      {"description",
+                       "\u8981\u8c03\u7814\u7684\u95ee\u9898 + \u5df2\u77e5\u4fe1\u606f + \u4ea4\u4ed8\u6807\u51c6\uff08\u81ea\u5305\u542b\uff09"}})},
+        {"model", obj({{"type", "string"}, {"description", "\u7a7a=\u7ee7\u627f\u7236"}})},
+        {"timeoutMs", obj({{"type", "integer"}, {"description", "0=\u4e0d\u9650"}})},
+    });
+    params["required"] = Json::array({"task"});
+    def.parameters = params;
+    registry->register_tool("research_step", def,
+      [](const ToolContext& ctx, const Json& args) -> FsResult {
+        Json req = args;
+        req["op"] = "spawn";
+        // local-research is the read-only preset: a research agent that can
+        // write is a research agent that will "fix" what it was asked to
+        // inspect.
+        req["kind"] = "local-research";
+        req["wait"] = true;
+        // Not a checklist item.
+        req.erase("step");
+        req.erase("todoId");
+        return need(ctx, ctx.subagent_op, req);
+      });
+  }
+  {
     // PARALLEL delegation: hand over the whole checklist as a dependency graph
     // and let the host fan it out.
     //

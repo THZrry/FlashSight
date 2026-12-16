@@ -176,6 +176,12 @@ UiApi::UiApi(FsApi* api) : api_(api) {
   reg("session.setEnterSend", [api](const Json& a) {
     return api->session_set_enter_send(s(a, "sid"), s(a, "enterSend"));
   });
+  reg("session.workPref", [api](const Json& a) {
+    return api->session_work_pref(s(a, "sid"), s(a, "axis"), s(a, "value"));
+  });
+  reg("session.nextNote", [api](const Json& a) {
+    return api->session_next_note(s(a, "sid"), s(a, "note"));
+  });
   reg("session.refreshConfig", [api](const Json& a) {
     return api->session_refresh_config(s(a, "sid"));
   });

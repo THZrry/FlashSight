@@ -133,6 +133,11 @@ class AgentHost {
   // Turning auto mode off must affect the RUNNING loop immediately; writing only
   // sessionSettings left a turn that was already in flight auto-continuing.
   void set_session_auto_mode(const std::string& sid, bool on);
+  // 工作偏好改动：记一条待追加的“改变成为 xxx”备注，下一轮带一次。
+  FsResult note_work_pref(const std::string& sid, const std::string& axis,
+                         const std::string& value);
+  // 下一轮备注：自动续跑时给下一轮的输入，取一次就清。
+  FsResult set_next_round_note(const std::string& sid, const std::string& note);
   // 子代理引导（addon2：子代理无轮概念，只需当前引导）
   // `from`: "" = user, "main" = the main agent, "system", or "sub:<id>" = a
   // sibling subagent. The text is prefixed with the matching speaker label so

@@ -46,7 +46,8 @@ H title_tabs(const std::vector<std::string>& items, int active, EventFn on_selec
 
 // Small in-panel tabs (side panel header).
 H panel_tabs(const std::vector<TabSpec>& tabs, const std::string& active_key,
-             EventFn on_select, EventFn on_close, EventFn on_add);
+             EventFn on_select, EventFn on_close, EventFn on_add,
+             EventFn on_open_folder = nullptr);
 
 // ---------- forms ----------
 H field(const std::string& label, const H& control, const std::string& hint = "");

@@ -606,3 +606,55 @@ FS_TEST(main_context_recommends_step_delegation) {
   std::string zsys = AgentContext::build_system(zh);
   EXPECT_TRUE(zsys.find("规划完就必须派活") != std::string::npos);
 }
+
+// ---------- 工作偏好写进系统提示词（压缩后由它接管）----------
+//
+// The preference is a SETTING, so a rebuilt prompt (i.e. after a compaction) has
+// to carry the current value - otherwise the "改变成为 xxx" note would have to be
+// re-sent forever.
+FS_TEST(main_context_carries_work_preferences) {
+  ContextInput in;
+  in.lang = ContextLang::kEn;
+  in.allow_subagents = true;
+  // Default: one step at a time + report each round.
+  std::string def = AgentContext::build_system(in);
+  EXPECT_TRUE(def.find("one step at a time") != std::string::npos);
+  EXPECT_TRUE(def.find("report promptly") != std::string::npos);
+  // "No subagents" must be an explicit prohibition, not a soft hint: the model
+  // delegates by default, so the opt-out has to say so.
+  ContextInput none = in;
+  none.work_delegation = "none";
+  std::string s1 = AgentContext::build_system(none);
+  EXPECT_TRUE(s1.find("no subagents") != std::string::npos);
+  EXPECT_TRUE(s1.find("do NOT call") != std::string::npos);
+  // Parallel + long run.
+  ContextInput par = in;
+  par.work_delegation = "parallel";
+  par.work_cadence = "long";
+  std::string s2 = AgentContext::build_system(par);
+  EXPECT_TRUE(s2.find("emit_steps") != std::string::npos);
+  EXPECT_TRUE(s2.find("start a NEW plan") != std::string::npos);
+}
+
+// ---------- research_step 的分工必须写进提示词 ----------
+//
+// This session calls the three delegation tools correctly because the behaviour
+// was learned in conversation; other sessions call them at random. The split has
+// to be in the prompt, not in one session's history.
+FS_TEST(main_context_explains_the_three_delegation_tools) {
+  ContextInput in;
+  in.lang = ContextLang::kEn;
+  in.allow_subagents = true;
+  std::string sys = AgentContext::build_system(in);
+  EXPECT_TRUE(sys.find("research_step") != std::string::npos);
+  EXPECT_TRUE(sys.find("BEFORE the checklist") != std::string::npos);
+  EXPECT_TRUE(sys.find("complete_step") != std::string::npos);
+  EXPECT_TRUE(sys.find("emit_steps") != std::string::npos);
+  // And the anti-pattern: research is not a step.
+  EXPECT_TRUE(sys.find("Do not use research as a step") != std::string::npos);
+  ContextInput zh = in;
+  zh.lang = ContextLang::kZh;
+  std::string zsys = AgentContext::build_system(zh);
+  EXPECT_TRUE(zsys.find("三个派活工具") != std::string::npos);
+  EXPECT_TRUE(zsys.find("别把 research 当成 complete_step 用") != std::string::npos);
+}

@@ -123,6 +123,11 @@ class FsApi {
   FsResult session_request_permission_token(const std::string& sid,
                                             const std::string& newPerm);
   FsResult session_set_auto_mode(const std::string& sid, bool autoMode);
+  // 工作偏好改动：记一条待追加的“改变成为 xxx”备注（不重建提示词）
+  FsResult session_work_pref(const std::string& sid, const std::string& axis,
+                            const std::string& value);
+  // 下一轮备注（自动模式）：给下一轮的输入，取一次就清。
+  FsResult session_next_note(const std::string& sid, const std::string& note);
   FsResult session_set_enter_send(const std::string& sid, const std::string& enterSend);
   FsResult session_refresh_config(const std::string& sid);
   FsResult session_append_turn(const std::string& sid, const Json& turn);

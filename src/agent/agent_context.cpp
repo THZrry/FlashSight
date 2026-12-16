@@ -205,6 +205,24 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
       out.push_back(
           "- 依赖关系：后一步依赖前一步结果时，等它返回摘要再派下一步；"
           "互不依赖的可以一次并行派出。");
+      // The three delegation tools are the part every session gets WRONG unless
+      // the rule is spelled out: this session calls them correctly because the
+      // behaviour was learned in conversation, and other sessions call them at
+      // random. The distinction is what has to be in the prompt.
+      out.push_back(
+          "- **三个派活工具，分工不能混**："
+          "① `research_step` 用在**写 todo 之前**：要弄清用户到底要什么、某个东西怎么工作的、"
+          "某个 API 长什么样时，派只读子代理去读，只拿回答案。它**不改 todo、不写代码**，"
+          "清单和方案仍由你写。把这类阅读放在主会话里用 read_file/find_files 做，"
+          "就是把只用一次的材料永久留在上下文里。"
+          "② `complete_step` 用在**清单建好之后**：一项 = 一次调用，task 写清该项的验收标准。"
+          "③ `emit_steps` 用在**多项互不依赖**时：把依赖图交给宿主并行发射。"
+          "判断顺序永远是：先 research_step 弄清需求 → 写 plan 与 todo → 再 complete_step / emit_steps。");
+      out.push_back(
+          "- **别把 research 当成 complete_step 用**：research_step 的返回是**信息**，"
+          "不是完成了一步。它不会勾选任何 todo，也不代表任务推进了。"
+          "反过来，需要改文件的一步必须用 complete_step，用 research_step 只会拿回"
+          "\"我没有写权限\"。");
       out.push_back(
           "- **要并行就用 `emit_steps`**：把本轮 todo 的依赖关系按 "
           "`{todoId: [依赖 id...]}` 传给它（这是 **emit_steps 自己的参数**，"
@@ -222,6 +240,36 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "并行的步骤必须碰**不同的文件**；会改同一个文件的步骤必须串行（用 "
           "`emit_steps` 的依赖映射表达顺序，不要同时派出）。工具报 hash 不匹配就是在告诉你文件"
           "被别人改了——重新读一遍再改，不要绕过校验。");
+      // 工作偏好：这是用户的显式选择，优先级高于上面的默认建议。
+      // 写在子代理段落末尾，因为它改变的是“怎么派活”本身。
+      //
+      // 空值 = 从未设置过 = 默认值。不把空值归一到 "step" 的话，默认偏好
+      // 根本不会出现在提示词里，模型就看不到它（测试发现的缺口）。
+      const std::string del = in.work_delegation.empty() ? "step" : in.work_delegation;
+      if (del == "none") {
+        out.push_back(
+            "- **用户选择了「不用子代理」**：不要调用 `complete_step`、`emit_steps`、"
+            "`research_step` 或 `subagent_spawn`。所有工作都在主会话里做，"
+            "工具过程就留在当前对话。这是用户的明确选择，不要自作主张派子代理。");
+      } else if (del == "parallel") {
+        out.push_back(
+            "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` "
+            "一次发射，不要逐项 `complete_step` 串行做完。只有真正有依赖关系的项才串行。");
+      } else if (del == "step") {
+        out.push_back(
+            "- **用户选择了「一步步做」**（默认）：逐项 `complete_step`，"
+            "不要为了快而把互不依赖的项拆成并行。");
+      }
+      // 空值 = 默认「及时汇报」（同上，不归一则默认值不会出现）。
+      const std::string cad = in.work_cadence.empty() ? "report" : in.work_cadence;
+      if (cad == "long") {
+        out.push_back(
+            "- **用户选择了「长时间执行」**：把下一步写进 plan，plan 完成后如果目标还没达成，"
+            "直接开一篇新 plan 继续，不要停下来等用户。只在确实需要用户决定时才停。");
+      } else if (cad == "report") {
+        out.push_back(
+            "- **用户选择了「及时汇报」**（默认）：每完成一轮就汇报，然后等用户决定下一步。");
+      }
     }
   } else {
     out.push_back("## [RULES] task list · plan · workflow");
@@ -302,6 +350,26 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "summary before spawning the next; independent steps can go out in "
           "parallel in one go.");
       out.push_back(
+          "- **THREE delegation tools, and the split is not optional.** "
+          "(1) `research_step` BEFORE the checklist exists: to find out what the "
+          "user actually wants, how something works, or what an API looks like, "
+          "send a READ-ONLY subagent and get back only the answer. It never "
+          "writes todos or code - the plan and the checklist are still YOURS. "
+          "Reading that material inline with read_file/find_files keeps it in the "
+          "main context forever for a single use. "
+          "(2) `complete_step` AFTER the checklist exists: one call per item, "
+          "task = that item's acceptance criteria. "
+          "(3) `emit_steps` when several items are independent: hand the "
+          "dependency graph to the host. "
+          "The order is always: research_step to understand -> write plan and "
+          "todo -> complete_step / emit_steps to execute.");
+      out.push_back(
+          "- **Do not use research as a step.** A research_step result is "
+          "INFORMATION, not a finished item: it ticks no todo and does not mean "
+          "the task advanced. Conversely, a step that changes files MUST use "
+          "complete_step - research_step will only answer \"I have no write "
+          "permission\".");
+      out.push_back(
           "- **Parallel writers collide**: file writes/deletes/regex replaces "
           "share one process-wide lock (one mutation at a time), but a "
           "READ-MODIFY-WRITE is not atomic across tool calls: A reads, B edits, "
@@ -332,6 +400,41 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "payload into the context and makes the whole session slower. Keep only "
           "one or two read-only/simple edits inline. Do not use "
           "`subagent_spawn(kind=complete-step)` in its place.");
+      // The user's explicit 工作偏好 outranks the defaults above.
+      // Empty = never set = the default (see the zh branch for why it is
+      // normalized here instead of at the call site).
+      const std::string del =
+          in.work_delegation.empty() ? "step" : in.work_delegation;
+      if (del == "none") {
+        out.push_back(
+            "- **The user chose \"no subagents\"**: do NOT call `complete_step`, "
+            "`emit_steps`, `research_step` or `subagent_spawn`. Do all the work in "
+            "the main conversation; the tool process stays in this transcript. "
+            "This is an explicit choice - do not delegate anyway.");
+      } else if (del == "parallel") {
+        out.push_back(
+            "- **The user chose \"parallel\"**: fire independent checklist items "
+            "with `emit_steps` in one go instead of running `complete_step` one "
+            "after another. Only genuinely dependent items are serialized.");
+      } else if (del == "step") {
+        out.push_back(
+            "- **The user chose \"one step at a time\"** (default): one "
+            "`complete_step` per item; do not split independent items into a "
+            "parallel fan-out just to be fast.");
+      }
+      // 空值 = 默认「及时汇报」（同上）。
+      const std::string cad = in.work_cadence.empty() ? "report" : in.work_cadence;
+      if (cad == "long") {
+        out.push_back(
+            "- **The user chose \"long run\"**: write the next step into the plan, "
+            "and when the plan completes while the goal is unmet, start a NEW "
+            "plan and keep going instead of stopping for the user. Stop only when "
+            "a decision really is theirs.");
+      } else if (cad == "report") {
+        out.push_back(
+            "- **The user chose \"report promptly\"** (default): report at the end "
+            "of each round, then wait for the user's decision.");
+      }
     }
   }
 
@@ -813,6 +916,8 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
   // noise to the prompt. The UI still shows the water level to the USER.
 
   if (!st.turn_note.empty()) lines.push_back(st.turn_note);
+  // 工作偏好的变更：只追加，不重建提示词。
+  if (!st.work_pref_note.empty()) lines.push_back(st.work_pref_note);
 
   // A VERY short nudge, every round. It REFERS to the rules section in the system
   // prompt instead of restating it (long contexts make the model forget; a

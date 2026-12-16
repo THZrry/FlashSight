@@ -2511,6 +2511,16 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   outline: none; box-shadow: none; padding: 0;
   font-family: var(--font); font-size: 13.5px; color: var(--text);
 }
+/* 输入过长时折叠：最多 10 行，其余默认折叠、手动展开。
+   max-height 已经是 6 行的视觉上限；这里把"超过 10 行"的判定交给 JS-free 的
+   field-sizing + overflow，并给折叠态一个明确的可见提示（底部阴影），
+   否则用户不知道下面还有内容。 */
+.composer textarea.text-area.long-input {
+  max-height: calc(13.5px * 1.5 * 10 + 8px);
+  overflow-y: auto;
+  border-bottom: 2px solid var(--accent);
+  padding-bottom: 4px;
+}
 .composer textarea.text-area:focus {
   outline: none; border-color: transparent; box-shadow: none;
 }

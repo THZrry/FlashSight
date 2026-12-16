@@ -1173,6 +1173,10 @@ bool g_title_press = false;
 bool g_title_capture = false;
 bool g_title_dblclick = false;
 POINT g_title_start = {0, 0};
+// 标题栏按下会把鼠标捕获抢到 native 窗口，键盘焦点也跟着离开 WebView 子窗口，
+// 于是输入框失焦（用户报的“标题栏可能被 focus 然后使输入框失去焦点”）。
+// 这里记住“按下前 WebView 里有没有焦点”，松手/取消时把焦点还回去。
+bool g_title_restore_focus = false;
 
 LRESULT CALLBACK frameless_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_MOUSEMOVE && g_title_press) {
@@ -1210,7 +1214,13 @@ LRESULT CALLBACK frameless_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     g_title_capture = false;
     g_title_dblclick = false;
     ::ReleaseCapture();
-    if (dbl) {
+    // 把键盘焦点还给 WebView（见 g_title_restore_focus 的说明）。
+    if (g_title_restore_focus) {
+      g_title_restore_focus = false;
+      if (HWND child = ::GetWindow(hwnd, GW_CHILD)) {
+        ::SetFocus(child);
+      }
+    }
       g_suppress_toggle_until = ::GetTickCount64() + 400;
       // The exact message a native caption double-click delivers. DefWindowProc
       // performs the maximize/restore (including DWM animation); this keeps the
@@ -1396,6 +1406,12 @@ void begin_move(webview_t w) {
   if (!down) return;
   ::GetCursorPos(&g_title_start);
   g_title_press = true;
+  // 记住“按下前焦点在 WebView 里”。SetCapture 会把键盘焦点拉到 native 窗口，
+  // 输入框因此失焦（用户报的“标题栏被 focus 后输入框失去焦点”）。
+  {
+    HWND child = ::GetWindow(hwnd, GW_CHILD);
+    g_title_restore_focus = child && (::GetFocus() == child);
+  }
   // Capture lets this window see the first real move even though the pointer
   // is over the WebView2 child. Without it the move never reached us and the
   // window could not be dragged.

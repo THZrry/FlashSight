@@ -407,6 +407,16 @@ struct AppState {
   bool skill_menu_open = false;
   // The unified 手动/半自动/自动 picker (rich rows: icon + name + description).
   bool mode_menu_open = false;
+  // 工作偏好: how this session wants the work done. Two independent axes, each
+  // stored as a setting so the prompt can be appended with "改变成为 xxx" instead
+  // of being rebuilt (the context is append-only until the next compaction).
+  //   delegation: none | step | parallel   (不用子代理 / 一步步做 / 并行高效完成)
+  //   cadence:    report | long          (及时汇报 / 长时间执行)
+  bool pref_menu_open = false;
+  std::string pref_delegation = "step";
+  std::string pref_cadence = "report";
+  // 下一轮备注：自动模式下给下一轮的输入。提交后清空（备注只用一次）。
+  std::string next_note;
   // The 思考档位 list opened by the composer's thinking button. It is the ONLY
   // thinking control (the old select + dead icon button pair read as two).
   bool thinking_menu_open = false;
@@ -1295,10 +1305,18 @@ class UiApp {
 
   // actions (public: also callable from tests and future menu bindings)
   void toast(const std::string& text);
+  // Test hook: the row the DOT is drawn from (live state merged over the
+  // snapshot). The sticky-flag rule can only be checked through this.
+  ProjectCard::SessionRow live_session_row_for_test(ProjectCard::SessionRow row) const {
+    return live_session_row(row);
+  }
   // Put a human-facing event into the current turn's WORK LOG (auto-continue
   // reason, interrupt cause, model switch). These are notes about the work, not
   // answers and not three-second toasts that vanish before they can be read.
   void add_work_notice(const std::string& text);
+  void pick_and_open_folder();
+  // 在文件管理器里打开当前会话的项目（侧栏 "+" 旁的文件夹按钮）。
+  void reveal_active_project();
   // The core of a send once the text is decided: optimistic echo, then
   // session.send. Split out because 编辑并重发 has to trim the old turn FIRST and
   // only then send, so its callback needs to run exactly this.
@@ -1311,8 +1329,6 @@ class UiApp {
   void flush_pending_now(const std::string& sid);
   void send_message();
   void open_new_session();
-  // native folder dialog -> register as project (opened project list refresh)
-  void pick_and_open_folder();
   // create a session under a specific project (from its card)
   void new_session_in_project(const std::string& pid);
   // 删除会话（先确认；不可恢复）
@@ -1442,6 +1458,9 @@ class UiApp {
   // permissive were effectively the same gate and auto only ever worked with it.
   std::string current_mode() const;
   void apply_mode(const std::string& mode);
+  // 工作偏好：axis = "delegation" | "cadence"。写设置 + 重读，然后由后端把
+  // “改变成为 xxx”追加到下一轮的上下文里（上下文仅追加）。
+  void apply_work_pref(const std::string& axis, const std::string& value);
   // ---- settings / 环境（CLI 工具探测）----
   void detect_cli_tools();
   // 选文件并把结果写进某个设置键（驱动路径 / CLI 工具路径）
