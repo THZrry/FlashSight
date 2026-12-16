@@ -19,6 +19,7 @@ inline int64_t now_for_registry() { return static_cast<int64_t>(std::time(nullpt
 }  // namespace
 
 void ProjectRegistry::load() {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::ifstream ifs(file_.string(), std::ios::binary);
   if (!ifs) return;
   try {
@@ -39,6 +40,7 @@ std::string ProjectRegistry::gen_pid() {
 }
 
 std::string ProjectRegistry::find_by_path(const std::string& path) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   ghc::filesystem::path norm = pathutil::normalize(path);
   std::string ns = norm.string();
   for (auto it = doc_.begin(); it != doc_.end(); ++it) {
@@ -54,6 +56,7 @@ std::string ProjectRegistry::find_by_path(const std::string& path) const {
 }
 
 std::string ProjectRegistry::register_project(const std::string& path, const std::string& pid) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::string norm = pathutil::normalize(path).string();
   std::string existing = find_by_path(norm);
   if (!existing.empty()) {
@@ -70,12 +73,14 @@ std::string ProjectRegistry::register_project(const std::string& path, const std
 }
 
 Json ProjectRegistry::get(const std::string& pid) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   auto it = doc_.find(pid);
   if (it == doc_.end()) return Json();
   return it.value();
 }
 
 Json ProjectRegistry::list() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   Json arr = Json::array();
   for (auto it = doc_.begin(); it != doc_.end(); ++it) {
     if (!it.value().is_object()) continue;
@@ -93,6 +98,7 @@ Json ProjectRegistry::list() const {
 }
 
 void ProjectRegistry::set_last_session(const std::string& path, const std::string& sid) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::string pid = find_by_path(path);
   if (pid.empty()) return;
   doc_[pid]["lastSession"] = sid;
@@ -102,14 +108,19 @@ void ProjectRegistry::set_last_session(const std::string& path, const std::strin
 }
 
 bool ProjectRegistry::remove(const std::string& pid) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (doc_.erase(pid) == 0) return false;
   std::string err;
   return save(&err);
 }
 
-int64_t ProjectRegistry::count() const { return static_cast<int64_t>(doc_.size()); }
+int64_t ProjectRegistry::count() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  return static_cast<int64_t>(doc_.size());
+}
 
 bool ProjectRegistry::save(std::string* err) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   return jsonutil::write_atomic(file_.string(), doc_, err);
 }
 

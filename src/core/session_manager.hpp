@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -112,6 +113,9 @@ class SessionManager {
   ProjectStore project_store_of(const std::string& sid) const;
 
  private:
+  // 递归锁：公开方法会互相调用（open_session -> load_full_checked -> make_store）。
+  // 保护 sid_pid_、upgrade_tokens_、locks_ 以及经 store 做的文件读写。
+  mutable std::recursive_mutex mu_;
   ProjectManager* proj_;
   const Clock* clock_;
   Random* rng_;

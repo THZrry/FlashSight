@@ -547,71 +547,12 @@ FsResult UiApi::call(const std::string& method, const Json& args) {
   if (it == methods_.end()) {
     return FsResult::error(ErrCode::kNotFound, "unknown method: " + method);
   }
-  // ONE lock for the whole UI->backend boundary.
-  //
-  // The desktop build runs calls on worker threads while a turn runs on its own,
-  // so two calls can be inside FsApi at the same time; FsApi holds maps and is
-  // not thread-safe. Guarding here (rather than in 130 methods) means every
-  // route is covered by construction, including ones added later.
-  //
-  // The lock is recursive because routes call each other.
-  //
-  // These routes are EXCLUDED because they BLOCK for a long time:
-  //   * session.send / continue / resume - a whole turn (provider round trip +
-  //     every tool call). They take the lock themselves around the short prelude
-  //     only. Leaving continue/resume locked made the UI freeze for the entire
-  //     continuation (the 继续 button appeared dead / needed many clicks).
-  //   * tool.invoke      - arbitrary tool code (a terminal command can take a
-  //     minute) and must not hold the backend lock while it runs.
-  //   * provider.balances- probes every endpoint over the network (up to the
-  //     request timeout). Holding the global lock during it stalled
-  //     session.info/session.turns behind an unreachable provider, which is why
-  //     opening a session showed an empty transcript for seconds. It takes the
-  //     lock itself only to snapshot the provider list.
-  // Holding the lock for these would stall every other call, which is the freeze
-  // this design exists to prevent.
-  // Terminal routes have their OWN manager mutex and may wait for a stubborn
-  // child (kill: up to 2+2 s). Holding the global UI lock across that made every
-  // other session's panel/session call queue behind a terminal. `terminal.grid`
-  // is a read of the manager's screen model; `terminal.poll`/`kill` are short
-  // manager operations. None of them touch the maps this lock protects.
-  if (!api_ || method == "session.send" || method == "session.continue" ||
-      method == "session.resume" || method == "tool.invoke" ||
-      method == "provider.balances" || method == "plan.start" ||
-      method == "plan.poll" || method == "plan.complete" ||
-      method == "plan.addKey" || method == "plan.usage" ||
-      method == "plan.reset" ||
-      method == "terminal.grid" ||
-      method == "terminal.poll" || method == "terminal.kill" ||
-      method == "terminal.tick" ||
-      // READ-ONLY panel loads. These only read state that their own store
-      // guards (SettingsStore/ProviderStore/UsageStore are read-only here and
-      // never mutated by a turn), so serialising them behind a whole turn is
-      // what made the model list take minutes to appear while another session
-      // was working - the user's "模型列表要等极为夸张的延迟". A read cannot
-      // corrupt a write; it only has to see a consistent snapshot, which each
-      // store already provides.
-      method == "model.allEnabled" || method == "model.list" ||
-      method == "provider.listProviders" || method == "provider.templates" ||
-      // Network round trips: they take the backend lock themselves around the
-      // short store reads and release it for the request. Holding it across the
-      // request (15 s timeout) is what made every panel wait for an unreachable
-      // endpoint - "模型列表要等极为夸张的延迟".
-      method == "provider.listModels" || method == "provider.testConnection" ||
-      method == "settings.dump" || method == "settings.get" ||
-      method == "usage.session" || method == "usage.query" ||
-      method == "skill.list" || method == "mcp.list" ||
-      method == "subagent.list" || method == "subagent.detail" ||
-      method == "subagent.presets" || method == "workflow.list" ||
-      method == "workflow.get" || method == "workflow.runs" ||
-      method == "session.loopState" || method == "session.liveTurn" ||
-      method == "session.todos" || method == "session.pendingWakes" ||
-      method == "steering.list" || method == "plan.list" ||
-      method == "plan.get" || method == "environment.detectCliTools" ||
-      method == "command.list" || method == "complete.path") {
-    return it->second(args);
-  }
-  std::lock_guard<std::recursive_mutex> lk(api_->mutex());
+  // No global lock here: every route owns its synchronisation. Managers and
+  // stores (SessionManager, SettingsStore, ProviderStore, ProjectManager,
+  // ProjectRegistry, UsageStore, TerminalManager, ModelTable, AgentHost) and
+  // FsApi's own mutable members each hold their own mutex, so a slow route
+  // (a whole turn, a tool call, a network probe) no longer queues every other
+  // call behind it.
   return it->second(args);
 }
 

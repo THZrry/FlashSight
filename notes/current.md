@@ -3864,3 +3864,25 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **顺带修掉的编译错误**：`src/main.cpp` 有一行重复的 `bool local_allowed) {`（`fs_tests` 不编译它，所以之前一直没暴露）；`src/tools/file_tools.cpp` 的 `edit_file` 描述丢了 `def.description =`，留下悬空字符串字面量。
   - **验证**：564 用例 4894 检查全过（注意：真正的产物在 `build/mingw/x86_64/release/fs_tests.exe`，`build/windows/...` 是 11 月的旧 exe，跑它只会得到过期的 520 用例）。新增 `native_backend_network_probes_have_their_own_lane`（三条 lane 互不重叠）、`model_table_survives_concurrent_reads_and_writes`（写线程 + 读线程并发，无锁会崩）。
   - **未验证**：没有 GUI 手动验证；没有在真实“连不上的供应商”下测过延迟改善。
+
+<186>(FIX): 无人值守下的重试 —— 预算按时间而非次数 + 瞬态错误真的会重试 + 中途断流续写。
+  - **`unattended_max_retries` 是死代码**：`call()` 按 `unattended` 选了 8 次预算，但 `should_retry()` 内部又按 `policy_.max_retries`(3) 截断。`should_retry` 不再管次数（次数由 `call` 决定，两种模式不同），并恢复 `max_retries` 的“重试次数”语义（3 = 1 首发 + 3 重试 = 4 次调用）。
+  - **最常发生的网络失败从不重试**：`kNoRetry` 里写着 `could not establish connection` / `connection refused` / `network is unreachable` —— 这些正是 httplib 对“中转站重启/负载均衡换机/链路闪断”的报告，是瞬态的。现在只排除真正确定性的失败（余额/额度、DNS 解析不了、TLS 证书），传输失败默认重试，由次数 + 总时间预算兜住。
+  - **中途断流 = 整轮失败**：中转站在回答中途掉线时屏幕已有半截文本，重放会重复，所以以前直接报错 —— 但报错会结束本轮，自动模式下还结束整个运行。现在把半截回答作为可续写的 `stop_reason="interrupted"` 交回 loop，走服务端截断同一条续写路径。带 `tool_calls` 的断流不能这样续（参数是半截 JSON），仍然失败。
+  - **新增**：`retry_budget_ms`（总时间预算，0=不限）、`max_backoff_ms`（单次上限）、`jitter_ms`（多会话同时失败时错开）、`sleep_fn`（测试注入，预算按时间算，测试只能靠推进假时钟覆盖）、`ChatRequest::unattended` 一路传到 provider。
+  - **验证**：574 用例 4933 检查全过。新增 9 个测试覆盖无人值守预算、有人值守次数、瞬态 vs 终态分类、中途断流续写/不可续写、无可见输出时重试、时间预算上限、退避可取消。并逐个把修复回退验证过测试确实会红（回退次数上限 → 2 个红；回退错误分类 → 4 个红）。
+
+<187>(REFACTOR): 去掉 `UiApi::call` 的全局锁 + 免锁白名单 —— 每个管理器自己保护自己的状态。
+  - **根因**：`UiApi::call` 默认对每个路由取 `FsApi::mu_`（一个 recursive_mutex），再列一个 40 多项的“免锁名单”豁免长阻塞路由。白名单是这个设计的症状：锁保护的是**整个 FsApi**，而不是它真正保护的共享状态。用户原话：“给锁单独开白名单是愚蠢的行为”。
+  - **每个管理器自带锁**（细粒度，保护自己的可变状态）：
+    - `SessionManager`：新增 `mutable std::recursive_mutex mu_`，34 个公开方法入口加锁（`sid_pid_`、`upgrade_tokens_` + 全部文件读写）。
+    - `SettingsStore`：新增 `mu_`，get/set/load/reload/dump 等 13 处加锁（`global_doc_`/`project_doc_` 的 Json + 文件状态）。
+    - `ProviderStore`：新增 `mu_`，list/get/upsert/remove/save 加锁。
+    - `ProjectManager` + `ProjectRegistry`：各新增 `mu_`（`ProjectManager::registry()` 直接暴露 registry，`SessionManager`/`FsApi` 会绕过它调）。
+    - `UsageStore`：新增 `mu_`（现有 `cache_mu_` 只保护缓存，不够）；锁顺序固定 `mu_` → `cache_mu_`。
+    - `TerminalManager`、`ModelTable`、`AgentHost` 本来就各有自己的锁。
+  - **`FsApi::mu_` 收窄**：删掉 14 处多余的 `mu_`（只转调管理器的路由）；新增 `project_settings_mu_` 保护 `store_for` 的懒构建（**没有复用 `mu_`**：`deps.setting` 会在 `AgentHost` 持锁时被回调，复用会形成反向锁序）。`FsApi::mutex()` 访问器和 `mu_` 成员最终删除（无调用方）。
+  - **`UiApi::call` 不再取任何锁**：删掉整个 `if (method == "..." || ...)` 白名单和末尾的 `lock_guard`，改为直接 `return it->second(args);`。注释改为“每个路由自己负责同步”。
+  - **锁顺序**：`FsApi::mu_` → 管理器锁 → `ProjectRegistry`/`SettingsStore`，单向，无反向调用（已核实）。
+  - **验证**：577 用例 4953 检查全过。新增 3 个并发测试：`uiapi_routes_run_concurrently_without_a_global_lock`（4 读线程 + 1 写线程同时调 UI 路由）、`uiapi_concurrent_settings_writes_do_not_tear`、`settings_store_survives_concurrent_read_write`。
+  - **未验证 / 局限**：并发测试只验证“多线程调用不崩溃、数据最终可读”，**不能证明锁是必要的** —— 我试过两次去掉 `SettingsStore` 的锁，测试都没变红（`set_global` 每次写盘，磁盘 I/O 把竞争窗口压得极小）。没有 GUI 手动验证；没有在真实多会话并发下测过吞吐改善。

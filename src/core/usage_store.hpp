@@ -106,6 +106,9 @@ class UsageStore {
   FsResult purge_older_than_days(int days);
 
  private:
+  // 递归锁：record(UsageRow) -> record(Json)。串行化对 calls.jsonl 的追加/重读/重写
+  // （record 追加与 purge 的 tmp+rename 不能交错），cache_mu_ 只保护水位缓存。
+  mutable std::recursive_mutex mu_;
   ghc::filesystem::path calls_file_;
   // sid -> prompt tokens of that session's most recent row that reported `in`.
   // Filled once by last_prompt_tokens(), then updated by record().

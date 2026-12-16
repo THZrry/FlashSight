@@ -49,10 +49,12 @@ UsageRow usage_row_from_json(const Json& j) {
 }
 
 FsResult UsageStore::record(const UsageRow& row) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   return record(usage_row_to_json(row));
 }
 
 FsResult UsageStore::record(const Json& row) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::string err;
   JsonlWriter w(calls_file_.string());
   if (!w.append(row, &err)) return FsResult::error(ErrCode::kIo, err);
@@ -90,13 +92,15 @@ void UsageStore::ensure_last_cache() const {
 
 int64_t UsageStore::last_prompt_tokens(const std::string& sid) const {
   if (sid.empty()) return 0;
-  std::lock_guard<std::mutex> lk(cache_mu_);
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  std::lock_guard<std::mutex> lk_cache(cache_mu_);
   ensure_last_cache();
   std::map<std::string, int64_t>::const_iterator it = last_in_cache_.find(sid);
   return it == last_in_cache_.end() ? 0 : it->second;
 }
 
 UsageSummary UsageStore::query(const UsageFilter& filter) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   UsageSummary sum;
   std::vector<Json> lines;
   uint64_t bad = 0;
@@ -203,6 +207,7 @@ std::string csv_escape(std::string s) {
 
 FsResult UsageStore::export_csv(const UsageFilter& filter,
                                 const ghc::filesystem::path& out_path) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::vector<Json> lines;
   read_jsonl(calls_file_.string(), &lines, nullptr);
   std::string csv = "provider,model,ts,in,out,cache,cost,cost_kind,latency,toolCalls,error\n";
@@ -233,6 +238,7 @@ FsResult UsageStore::export_csv(const UsageFilter& filter,
 }
 
 FsResult UsageStore::purge_older_than_days(int days) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (days <= 0) return FsResult::success();
   if (!ghc::filesystem::exists(calls_file_)) return FsResult::success();
   int64_t now = static_cast<int64_t>(std::time(nullptr)) * 1000;

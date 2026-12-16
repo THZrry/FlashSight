@@ -394,7 +394,10 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
     auto setting = [self_search, &pid](const char* key, const Json& def) -> Json {
       if (!pid.empty()) {
         std::string path = self_search->path_for(pid);
-        if (!path.empty()) return self_search->store_for(pid).get_value(key, def);
+        if (!path.empty()) {
+          std::lock_guard<std::recursive_mutex> lk(self_search->project_settings_mu_);
+          return self_search->store_for(pid).get_value(key, def);
+        }
       }
       return self_search->settings_->get_value(key, def);
     };
@@ -454,7 +457,10 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
     // global store (that is what `store_for` does for an empty path).
     if (!pid.empty()) {
       std::string path = self->path_for(pid);
-      if (!path.empty()) return self->store_for(pid).get_value(key, def);
+      if (!path.empty()) {
+        std::lock_guard<std::recursive_mutex> lk(self->project_settings_mu_);
+        return self->store_for(pid).get_value(key, def);
+      }
     }
     return self->settings_->get_value(key, def);
   };
@@ -1592,7 +1598,6 @@ void FsApi::maybe_upgrade_title(const std::string& sid) {
   }
 }
 FsResult FsApi::session_set_model(const std::string& sid, const std::string& model) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   FsResult r = sessions_->set_model(sid, model);
   if (r.ok()) {
     sessions_->append_system_op(sid, "setModel", Json{{"model", model}});
@@ -1612,7 +1617,6 @@ FsResult FsApi::session_set_model(const std::string& sid, const std::string& mod
 FsResult FsApi::session_set_model_provider(const std::string& sid,
                                            const std::string& model,
                                            const std::string& provider) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   FsResult rm = sessions_->set_model(sid, model);
   if (!rm.ok()) return rm;
   FsResult rp = sessions_->set_provider(sid, provider);
@@ -1627,7 +1631,6 @@ FsResult FsApi::session_set_thinking(const std::string& sid, const std::string& 
 }
 FsResult FsApi::session_set_provider(const std::string& sid,
                                      const std::string& provider) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   FsResult r = sessions_->set_provider(sid, provider);
   if (r.ok()) {
     sessions_->append_system_op(sid, "setProvider", Json{{"provider", provider}});
@@ -1669,7 +1672,6 @@ FsResult FsApi::session_request_permission_token(const std::string& sid,
       Json{{"token", sessions_->request_permission_change_token(sid, newPerm)}});
 }
 FsResult FsApi::session_set_auto_mode(const std::string& sid, bool autoMode) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   FsResult r = sessions_->set_auto_mode(sid, autoMode);
   if (r.ok() && agent_host_) agent_host_->set_session_auto_mode(sid, autoMode);
   return r;
@@ -1794,7 +1796,6 @@ FsResult FsApi::session_send(const std::string& sid, const std::string& text,
   {
     // Short prelude under the lock: persist the composer's model/thinking and
     // read the session settings. The turn itself runs WITHOUT it (see below).
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     if (!model.empty()) sessions_->set_model(sid, model);
     // The provider is part of the model's identity (same id on two providers):
     // persist it so the next turn routes to the same connection.
@@ -1857,7 +1858,6 @@ FsResult FsApi::session_interrupt(const std::string& sid) {
 FsResult FsApi::session_resume(const std::string& sid) {
   // Same rule as 继续: a resumed turn uses the model the session has NOW.
   {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     Json full;
     if (sessions_->load_full(sid, &full).ok()) {
       Json ss = full.value("sessionSettings", Json::object());
@@ -1928,7 +1928,6 @@ FsResult FsApi::session_continue(const std::string& sid, const std::string& guid
   // Continuing with the model captured at send time ignored a model switch made
   // while the task was parked.
   {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     Json full;
     if (sessions_->load_full(sid, &full).ok()) {
       Json ss = full.value("sessionSettings", Json::object());
@@ -3330,6 +3329,7 @@ std::string FsApi::path_for(const std::string& pid) const {
 
 // 确保某个 pid 的项目级 SettingsStore 已构建（无 pid 用空路径占位 = 只有全局）
 SettingsStore& FsApi::store_for(const std::string& pid) {
+  std::lock_guard<std::recursive_mutex> lk(project_settings_mu_);
   if (pid.empty()) return *settings_;
   if (project_settings_ && project_settings_pid_ == pid) return *project_settings_;
   project_settings_pid_ = pid;
@@ -3338,7 +3338,11 @@ SettingsStore& FsApi::store_for(const std::string& pid) {
 }
 
 FsResult FsApi::settings_get(const std::string& key, const std::string& pid) {
-  SettingValue sv = store_for(pid).get(key);
+  SettingValue sv;
+  {
+    std::lock_guard<std::recursive_mutex> lk(project_settings_mu_);
+    sv = store_for(pid).get(key);
+  }
   Json out = Json::object();
   out["value"] = sv.value;
   out["source"] = sv.source;
@@ -3353,11 +3357,15 @@ FsResult FsApi::settings_set(const std::string& key, const Json& value, const st
   const bool server_key = key == kKeyServerHost || key == kKeyServerPort ||
                           key == kKeyServerPassword;
   Json old_value;
-  if (server_key) old_value = store_for(pid).get(key).value;
-  FsResult r = pid.empty() ? settings_->set_global(key, value)
-                           : (path_for(pid).empty()
-                                  ? FsResult::error(ErrCode::kNotFound, "project not found: " + pid)
-                                  : store_for(pid).set_project(key, value));
+  FsResult r;
+  {
+    std::lock_guard<std::recursive_mutex> lk(project_settings_mu_);
+    if (server_key) old_value = store_for(pid).get(key).value;
+    r = pid.empty() ? settings_->set_global(key, value)
+                    : (path_for(pid).empty()
+                           ? FsResult::error(ErrCode::kNotFound, "project not found: " + pid)
+                           : store_for(pid).set_project(key, value));
+  }
   if (!r.ok()) return r;
   // 代理设置变化立即生效到网络客户端（无需重启）
   if (key == kKeyNetworkProxyHost || key == kKeyNetworkProxyPort ||
@@ -3386,6 +3394,7 @@ FsResult FsApi::settings_set(const std::string& key, const Json& value, const st
 }
 FsResult FsApi::settings_unset(const std::string& key, const std::string& pid) {  if (pid.empty()) return settings_->unset_global(key);
   if (path_for(pid).empty()) return FsResult::error(ErrCode::kNotFound, "project not found: " + pid);
+  std::lock_guard<std::recursive_mutex> lk(project_settings_mu_);
   return store_for(pid).unset_project(key);
 }
 FsResult FsApi::settings_dump(const std::string& pid) {
@@ -3394,6 +3403,7 @@ FsResult FsApi::settings_dump(const std::string& pid) {
   if (!pid.empty()) {
     std::string path = path_for(pid);
     if (!path.empty()) {
+      std::lock_guard<std::recursive_mutex> lk(project_settings_mu_);
       SettingsStore& ps = store_for(pid);
       out["project"] = ps.dump_project();
       out["ignoreGlobal"] = ps.ignore_global();
@@ -3413,6 +3423,7 @@ FsResult FsApi::settings_set_shell(const std::string& name) {
 }
 FsResult FsApi::settings_set_ignore_global(const std::string& pid, bool ignore) {
   if (path_for(pid).empty()) return FsResult::error(ErrCode::kNotFound, "project not found: " + pid);
+  std::lock_guard<std::recursive_mutex> lk(project_settings_mu_);
   return store_for(pid).set_ignore_global(ignore);
 }
 
@@ -3869,7 +3880,6 @@ FsResult FsApi::provider_list_models(const std::string& providerId) {
   // they take the lock themselves and the round trip does not.
   ProviderConn conn;
   {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     conn = providers_->get(providerId);
   }
   if (conn.id.empty()) {
@@ -3883,7 +3893,6 @@ FsResult FsApi::provider_list_models(const std::string& providerId) {
   if (res.ok) {
     models = res.models;
     level = "api";
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     // Store what the endpoint actually returned. Without this the fetched list
     // lived only in this reply: model.list (which the model panel reads) fell
     // back to the built-in preset every time, so "获取模型列表" looked like it
@@ -3896,7 +3905,6 @@ FsResult FsApi::provider_list_models(const std::string& providerId) {
   } else {
     level = "local";
     message = res.message;
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     // 获取失败时返回本地已知的模型（用户自定义 + 上次成功获取的），而不是
     // 塞一整张预置表进去：那些条目既没有真的从这台供应商拿到，也调不通。
     models = model_table_->list_models(providerId);
@@ -3915,7 +3923,6 @@ FsResult FsApi::provider_test_connection(const std::string& providerId) {
   ProviderConn conn;
   std::string probe_model;
   {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     conn = providers_->get(providerId);
     if (conn.id.empty()) {
       return FsResult::error(ErrCode::kNotFound, "provider not found: " + providerId);
@@ -3976,7 +3983,6 @@ FsResult FsApi::provider_balances() {
     // excluded from the global lock precisely so a slow provider cannot stall
     // session loads. Providers can be edited while probes run; the copy keeps
     // this function from reading a half-updated store.
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     all = providers_->list();
   }
   // IN PARALLEL. One unreachable endpoint used to make the whole request take
@@ -4095,7 +4101,6 @@ void FsApi::mirror_plan_connection(const Json& c) {
   std::string provider = jsonutil::get<std::string>(c, "provider", "");
   std::string access = jsonutil::get<std::string>(c, "accessToken", "");
   if (provider.empty() || access.empty()) return;
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   const std::string pid = "plan_" + provider;
   ProviderConn conn = providers_->get(pid);
   conn.id = pid;
@@ -4212,7 +4217,6 @@ FsResult FsApi::plan_disconnect(const std::string& connectionId) {
     }
   }
   if (!still) {
-    std::lock_guard<std::recursive_mutex> lk(mu_);
     const std::string pid = "plan_" + provider;
     providers_->remove(pid);
     model_table_->set_api_models(pid, std::vector<ModelEntry>());

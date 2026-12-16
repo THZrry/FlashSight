@@ -48,6 +48,7 @@ void SettingsStore::load_doc(Doc& d) const {
 }
 
 void SettingsStore::load() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   load_doc(global_doc_);
   load_doc(project_doc_);
   note_doc_state(global_doc_, &global_seen_ms_, &global_seen_size_);
@@ -76,6 +77,7 @@ bool SettingsStore::doc_changed(const Doc& d, int64_t ms, uint64_t size) const {
 // Pick up another instance's edit. Reads call this; it stats at most every
 // 500 ms, so five instances reading settings do not hammer the filesystem.
 void SettingsStore::reload_if_changed() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   int64_t now = WallClock().now_ms();
   if (now - last_reload_check_ms_ < 500) return;
   last_reload_check_ms_ = now;
@@ -104,6 +106,7 @@ FsResult SettingsStore::persist(Doc& d) {
 }
 
 SettingValue SettingsStore::get(const std::string& key) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   reload_if_changed();
   SettingValue sv;
   // project first (unless ignoreGlobal or project empty)
@@ -164,11 +167,13 @@ SettingValue SettingsStore::get(const std::string& key) const {
 
 Json SettingsStore::get_value(const std::string& key,
                                         const Json& def) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   SettingValue sv = get(key);
   return sv.value.is_null() ? def : sv.value;
 }
 
 std::map<std::string, std::string> SettingsStore::merged_env() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::map<std::string, std::string> out;
   auto fill = [&out](const Json& doc) {
     auto it = doc.find(kKeyEnvVars);
@@ -189,6 +194,7 @@ std::map<std::string, std::string> SettingsStore::merged_env() const {
 }
 
 std::map<std::string, std::string> SettingsStore::merged_cli_tools() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::map<std::string, std::string> out;
   auto fill = [&out](const Json& doc) {
     auto it = doc.find(kKeyCliTools);
@@ -209,6 +215,7 @@ std::map<std::string, std::string> SettingsStore::merged_cli_tools() const {
 
 FsResult SettingsStore::set_global(const std::string& key,
                                    const Json& value) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   global_->doc[key] = value;
   if (key == kKeyUiLang && value.is_string()) {
     i18n::set_lang(i18n::lang_from_setting(value.get<std::string>()));
@@ -218,6 +225,7 @@ FsResult SettingsStore::set_global(const std::string& key,
 
 FsResult SettingsStore::set_project(const std::string& key,
                                     const Json& value) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   project_->doc[key] = value;
   if (key == "ignoreGlobal" && value.is_boolean()) {
     ignore_global_ = value.get<bool>();
@@ -226,23 +234,32 @@ FsResult SettingsStore::set_project(const std::string& key,
 }
 
 FsResult SettingsStore::unset_global(const std::string& key) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   global_->doc.erase(key);
   return persist(*global_);
 }
 
 FsResult SettingsStore::unset_project(const std::string& key) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (project_->doc.erase(key) == 1) return persist(*project_);
   return FsResult::success();
 }
 
 FsResult SettingsStore::set_ignore_global(bool ignore) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   ignore_global_ = ignore;
   project_->doc["ignoreGlobal"] = ignore;
   return persist(*project_);
 }
 
-FsResult SettingsStore::save_global() { return persist(*global_); }
-FsResult SettingsStore::save_project() { return persist(*project_); }
+FsResult SettingsStore::save_global() {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  return persist(*global_);
+}
+FsResult SettingsStore::save_project() {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  return persist(*project_);
+}
 
 std::vector<std::string> diff_keys(const Json& a, const Json& b) {
   std::vector<std::string> out;

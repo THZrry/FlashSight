@@ -2,6 +2,10 @@
 // FsApi in a temp root. No network: project/session/settings/terminal only.
 #include "test_framework.hpp"
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 #include "core/fs_api.hpp"
 #include "core/settings_store.hpp"
 #include "ui/ui_api.hpp"
@@ -263,4 +267,204 @@ FS_TEST(uiapi_server_loopback_allowed_for_web) {
   api.settings_set(kKeyServerHost, Json("127.0.0.1"), "");
   EXPECT_EQ(restarts, 1);
   EXPECT_TRUE(jsonutil::get<bool>(api.server_status().data, "localAllowed", false));
+}
+
+// ---------- concurrency ----------
+//
+// UiApi::call used to take ONE global recursive mutex around every route, plus a
+// 40-entry allowlist of routes that were exempt because they block (a whole
+// turn, a network probe, a terminal kill). The allowlist was the symptom: the
+// lock protected the whole FsApi instead of the state that actually needed it.
+//
+// It is gone. Each manager/store now owns its own lock, so two routes can run at
+// the same time. That is only safe if the state they touch is really guarded -
+// this test drives several threads through the routes the UI fires together
+// (session list, settings, usage, provider list, project list) and checks that
+// nothing crashes and every answer is well-formed.
+FS_TEST(uiapi_routes_run_concurrently_without_a_global_lock) {
+  fstest::TempDir tmp("uiaconc");
+  FsApi api(tmp.path());
+  UiApi u(&api);
+
+  // Seed: a project + a session, so the read routes have something to read.
+  std::string proj = tmp.path() + "/proj";
+  ghc::filesystem::create_directories(proj);
+  FsResult pc = u.call("project.create", Json{{"path", proj}});
+  ASSERT_TRUE(pc.ok());
+  std::string pid = jsonutil::get<std::string>(pc.data, "pid", "");
+  FsResult sn = u.call("session.new", Json{{"pid", pid}, {"cwd", proj}});
+  ASSERT_TRUE(sn.ok());
+  std::string sid = jsonutil::get<std::string>(sn.data, "sid", "");
+  ASSERT_TRUE(!sid.empty());
+
+  std::atomic<bool> stop{false};
+  std::atomic<int> ok_calls{0};
+  std::atomic<int> bad_calls{0};
+  std::vector<std::thread> threads;
+
+  // Readers: the panel loads that used to queue behind a turn.
+  for (int t = 0; t < 4; ++t) {
+    threads.push_back(std::thread([&]() {
+      while (!stop.load()) {
+        struct { const char* m; Json a; } reads[] = {
+            {"session.list", Json{{"pid", pid}}},
+            {"session.info", Json{{"sid", sid}}},
+            {"settings.dump", Json{{"pid", pid}}},
+            {"provider.listProviders", Json::object()},
+            {"project.list", Json::object()},
+            {"usage.query", Json::object()},
+        };
+        for (size_t i = 0; i < sizeof(reads) / sizeof(reads[0]); ++i) {
+          FsResult r = u.call(reads[i].m, reads[i].a);
+          if (r.ok()) {
+            ++ok_calls;
+          } else {
+            ++bad_calls;
+          }
+        }
+      }
+    }));
+  }
+
+  // Writers: settings churn + session metadata, the two things a user does
+  // while a panel is loading.
+  std::thread writer([&]() {
+    for (int i = 0; i < 200 && !stop.load(); ++i) {
+      FsResult r = u.call("settings.set",
+                          Json{{"key", "ui.theme"},
+                               {"value", i % 2 ? "dark" : "light"},
+                               {"pid", pid}});
+      if (!r.ok()) ++bad_calls;
+      FsResult r2 = u.call("session.markSeen", Json{{"sid", sid}});
+      if (!r2.ok()) ++bad_calls;
+    }
+  });
+
+  // Let the readers spin while the writer works, then stop.
+  writer.join();
+  stop.store(true);
+  for (size_t i = 0; i < threads.size(); ++i) threads[i].join();
+
+  // Nothing crashed, every route answered, and the data is still readable.
+  EXPECT_EQ(bad_calls.load(), 0);
+  EXPECT_TRUE(ok_calls.load() > 0);
+  FsResult after = u.call("session.info", Json{{"sid", sid}});
+  EXPECT_TRUE(after.ok());
+  FsResult list = u.call("session.list", Json{{"pid", pid}});
+  EXPECT_TRUE(list.ok());
+  EXPECT_TRUE(list.data.is_array());
+}
+
+// The concurrency test above only proves the routes ANSWER. This one proves the
+// STATE SURVIVES: several threads write the same settings key while others read
+// it, and every observation must be one of the values actually written - never a
+// torn or half-updated document. Without a lock on the settings document a read
+// can see a Json object mid-mutation (the old global mutex was what made this
+// safe; removing it without per-store locking would show up here).
+FS_TEST(uiapi_concurrent_settings_writes_do_not_tear) {
+  fstest::TempDir tmp("uiatear");
+  FsApi api(tmp.path());
+  UiApi u(&api);
+
+  const char* kValues[] = {"alpha", "beta", "gamma", "delta"};
+  std::atomic<bool> stop{false};
+  std::atomic<int> torn{0};
+  std::atomic<int> reads{0};
+  std::vector<std::thread> writers;
+  for (int t = 0; t < 4; ++t) {
+    writers.push_back(std::thread([&, t]() {
+      for (int i = 0; i < 300; ++i) {
+        // Each writer owns one key, so the final value of each key is known.
+        std::string key = "conc.key" + std::to_string(t);
+        FsResult r = u.call("settings.set",
+                            Json{{"key", key},
+                                 {"value", kValues[i % 4]},
+                                 {"pid", ""}});
+        if (!r.ok()) ++torn;
+      }
+    }));
+  }
+  std::thread reader([&]() {
+    while (!stop.load()) {
+      FsResult r = u.call("settings.dump", Json{{"pid", ""}});
+      if (!r.ok()) {
+        ++torn;
+        continue;
+      }
+      ++reads;
+      // Every key that IS present must hold one of the values written above.
+      // settings.dump wraps the document: {global: {...}, project: {...}}.
+      Json doc = jsonutil::get<Json>(r.data, "global", Json::object());
+      for (int t = 0; t < 4; ++t) {
+        std::string key = "conc.key" + std::to_string(t);
+        Json v = jsonutil::get<Json>(doc, key, Json());
+        if (v.is_null()) continue;
+        std::string s = v.is_string() ? v.get<std::string>() : std::string();
+        bool known = false;
+        for (int k = 0; k < 4; ++k) {
+          if (s == kValues[k]) known = true;
+        }
+        if (!known) ++torn;
+      }
+    }
+  });
+  for (size_t i = 0; i < writers.size(); ++i) writers[i].join();
+  stop.store(true);
+  reader.join();
+
+  EXPECT_EQ(torn.load(), 0);
+  EXPECT_TRUE(reads.load() > 0);
+  // All four keys survived the churn.
+  FsResult final_dump = u.call("settings.dump", Json{{"pid", ""}});
+  ASSERT_TRUE(final_dump.ok());
+  Json final_global = jsonutil::get<Json>(final_dump.data, "global", Json::object());
+  for (int t = 0; t < 4; ++t) {
+    std::string key = "conc.key" + std::to_string(t);
+    Json v = jsonutil::get<Json>(final_global, key, Json());
+    EXPECT_TRUE(v.is_string());
+  }
+}
+
+// The route-level test above goes through set_global -> persist(), whose disk I/O
+// spaces the writes out enough that a missing lock does not show. This one calls
+// the store DIRECTLY, with no disk write in the hot loop (dump_global is a pure
+// in-memory copy), so a read and a write really can hit the same Json object at
+// the same time. Without SettingsStore::mu_ a copy of a vector-backed ordered_json
+// being mutated is a torn read or a heap corruption.
+FS_TEST(settings_store_survives_concurrent_read_write) {
+  fstest::TempDir tmp("sstear");
+  SettingsStore store(ghc::filesystem::path(tmp.path()) / "global",
+                      ghc::filesystem::path(tmp.path()) / "project", true);
+
+  std::atomic<bool> stop{false};
+  std::atomic<int> reads{0};
+  std::vector<std::thread> writers;
+  for (int t = 0; t < 4; ++t) {
+    writers.push_back(std::thread([&, t]() {
+      for (int i = 0; i < 500; ++i) {
+        store.set_global("conc.key" + std::to_string(t),
+                         Json("v" + std::to_string(i)));
+      }
+    }));
+  }
+  std::thread reader([&]() {
+    while (!stop.load()) {
+      Json dump = store.dump_global();
+      SettingValue sv = store.get("conc.key0");
+      (void)sv;
+      ++reads;
+    }
+  });
+  for (size_t i = 0; i < writers.size(); ++i) writers[i].join();
+  stop.store(true);
+  reader.join();
+
+  // Every key that was written is present and holds a value we wrote.
+  Json final_dump = store.dump_global();
+  for (int t = 0; t < 4; ++t) {
+    std::string key = "conc.key" + std::to_string(t);
+    Json v = jsonutil::get<Json>(final_dump, key, Json());
+    EXPECT_TRUE(v.is_string());
+  }
+  EXPECT_TRUE(reads.load() > 0);
 }

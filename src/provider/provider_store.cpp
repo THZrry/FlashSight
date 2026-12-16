@@ -19,6 +19,7 @@ ProviderStore::ProviderStore(const ghc::filesystem::path& providers_file)
 }
 
 void ProviderStore::load() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::ifstream ifs(file_, std::ios::binary);
   if (!ifs) {
     note_file_state();
@@ -53,6 +54,7 @@ void ProviderStore::note_file_state() const {
 // "全局配置可以不持锁只监听". So writes stay last-writer-wins (write_atomic
 // already publishes atomically) and reads re-stat the file at most every 500 ms.
 void ProviderStore::reload_if_changed() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   int64_t now = WallClock().now_ms();
   if (now - last_check_ms_ < 500) return;
   std::error_code ec;
@@ -66,6 +68,7 @@ void ProviderStore::reload_if_changed() const {
 }
 
 bool ProviderStore::save(std::string* err) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   bool ok = jsonutil::write_atomic(file_, doc_, err);
   if (ok) {
 #if !defined(_WIN32)
@@ -76,6 +79,7 @@ bool ProviderStore::save(std::string* err) const {
 }
 
 std::vector<ProviderConn> ProviderStore::list() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   reload_if_changed();
   std::vector<ProviderConn> out;
   if (!doc_.is_array()) return out;
@@ -85,6 +89,7 @@ std::vector<ProviderConn> ProviderStore::list() const {
   return out;
 }
 ProviderConn ProviderStore::get(const std::string& id) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   reload_if_changed();
   if (!doc_.is_array()) return ProviderConn();
   for (auto& e : doc_) {
@@ -96,6 +101,7 @@ ProviderConn ProviderStore::get(const std::string& id) const {
 }
 
 std::string ProviderStore::upsert(const ProviderConn& conn) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (!doc_.is_array()) doc_ = Json::array();
   ProviderConn c = conn;
   if (c.id.empty()) {
@@ -115,6 +121,7 @@ std::string ProviderStore::upsert(const ProviderConn& conn) {
 }
 
 bool ProviderStore::remove(const std::string& id) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (!doc_.is_array()) return false;
   for (auto it = doc_.begin(); it != doc_.end(); ++it) {
     if (it->is_object() && jsonutil::get<std::string>(*it, "id", "") == id) {

@@ -19,13 +19,18 @@ void maybe_git_init(const ghc::filesystem::path& root, bool allowed) {
 }
 }  // namespace
 
-void ProjectManager::load() { registry_.load(); }
+void ProjectManager::load() {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  registry_.load();
+}
 bool ProjectManager::save() {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::string err;
   return registry_.save(&err);
 }
 
 FsResult ProjectManager::open_project(const std::string& path) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (path.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty path");
   ghc::filesystem::path p = pathutil::normalize(path);
   if (!ghc::filesystem::exists(p)) {
@@ -38,6 +43,7 @@ FsResult ProjectManager::open_project(const std::string& path) {
 }
 
 FsResult ProjectManager::create_project(const std::string& path, const std::string& pid) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (path.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty path");
   ghc::filesystem::path p = pathutil::normalize(path);
   std::error_code ec;
@@ -52,6 +58,7 @@ FsResult ProjectManager::create_project(const std::string& path, const std::stri
 }
 
 FsResult ProjectManager::remove_project(const std::string& pid) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (!registry_.remove(pid)) {
     return FsResult::error(ErrCode::kNotFound, "project not found: " + pid);
   }
@@ -59,12 +66,14 @@ FsResult ProjectManager::remove_project(const std::string& pid) {
 }
 
 FsResult ProjectManager::get_project(const std::string& pid) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   Json j = registry_.get(pid);
   if (j.is_null()) return FsResult::error(ErrCode::kNotFound, "project not found: " + pid);
   return FsResult::success(j);
 }
 
 FsResult ProjectManager::list_projects() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   Json arr = registry_.list();
   // annotate sessionCount so the UI can show it without an extra round-trip
   if (arr.is_array()) {
@@ -91,10 +100,12 @@ FsResult ProjectManager::list_projects() const {
 }
 
 std::string ProjectManager::pid_by_path(const std::string& path) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   return registry_.find_by_path(path);
 }
 
 ghc::filesystem::path ProjectManager::project_path(const std::string& pid) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   Json j = registry_.get(pid);
   if (j.is_object() && j.contains("path") && j["path"].is_string()) {
     return ghc::filesystem::path(j["path"].get<std::string>());
@@ -103,6 +114,7 @@ ghc::filesystem::path ProjectManager::project_path(const std::string& pid) const
 }
 
 ProjectStore ProjectManager::store_for(const std::string& pid) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   return ProjectStore::of(project_path(pid));
 }
 

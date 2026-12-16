@@ -1,8 +1,8 @@
 // project_manager.hpp - ProjectManager (10-appcore)
 #pragma once
 
+#include <mutex>
 #include <string>
-
 #include <ghc/filesystem.hpp>
 
 #include "fs_error.hpp"
@@ -44,6 +44,9 @@ class ProjectManager {
   ProjectRegistry& registry() { return registry_; }
 
  private:
+  // 递归锁：公开方法会互相调用（store_for -> project_path -> registry_.get）。
+  // 保护 registry_（ProjectRegistry 自身也有锁，供 registry() 直调路径使用）。
+  mutable std::recursive_mutex mu_;
   ghc::filesystem::path global_dir_;
   SettingsStore* settings_;
   ProjectRegistry registry_;

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -150,7 +151,10 @@ class SettingsStore {
 
   // 项目级 ignoreGlobal 开关
   FsResult set_ignore_global(bool ignore);
-  bool ignore_global() const { return ignore_global_; }
+  bool ignore_global() const {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    return ignore_global_;
+  }
 
   // 持久化（加载与保存；保存 = 原子写）
   void load() const;
@@ -165,10 +169,19 @@ class SettingsStore {
   FsResult save_project();  // 项目级为空也可写
 
   // 全量导出（设置页用，带来源）
-  Json dump_global() const { return global_->doc; }
-  Json dump_project() const { return project_->doc; }
+  Json dump_global() const {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    return global_->doc;
+  }
+  Json dump_project() const {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    return project_->doc;
+  }
 
  private:
+  // 递归锁：公开方法会互相调用（get -> reload_if_changed -> load；get_value -> get）。
+  // 保护 doc、ignore_global_、seen_* 与 last_reload_check_ms_。
+  mutable std::recursive_mutex mu_;
   struct Doc {
     ghc::filesystem::path path;
     // `mutable`: load()/reload_if_changed() are const (called from get()), and

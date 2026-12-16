@@ -415,21 +415,11 @@ class FsApi {
   // ---------------------------------------------------------------------
   // Concurrency
   // ---------------------------------------------------------------------
-  // FsApi holds maps (session -> project, agent loops, todos, subagents) and
-  // reads/writes session files. It is not thread-safe by construction, and the
-  // desktop UI calls it from a worker thread while a turn runs on its own
-  // thread - so the UI->backend boundary takes this ONE recursive mutex (see
-  // UiApi::call).
-  //
-  // Recursive, because routes call each other (session_send ->
-  // sessions_->load_full) and because the turn's callbacks re-enter while a
-  // control call may be in flight.
-  //
-  // The turn itself is NOT wrapped: session_send blocks for the whole turn, and
-  // holding the lock for minutes would freeze every other call. AgentHost takes
-  // it around its short setup, and each turn callback takes it individually.
-  std::recursive_mutex& mutex() const { return mu_; }
-
+  // There is no single FsApi-wide lock: each route synchronises the state it
+  // touches, and every manager/store (sessions_, settings_, providers_,
+  // proj_, plans_, terminal_mgr_, ...) plus FsApi's own mutable members
+  // (project_settings_, term_log_paths_, event_listeners_) hold their own
+  // mutex. Routes must not rely on a caller-side lock.
  private:
   // 确保某个 pid 的项目级 SettingsStore 已构建（无 pid 用空路径占位 = 只有全局）
   SettingsStore& store_for(const std::string& pid);
@@ -461,6 +451,9 @@ class FsApi {
   std::unique_ptr<SettingsStore> settings_;          // 全局（空项目路径）
   std::unique_ptr<SettingsStore> project_settings_;  // 按 pid 懒构建
   std::string project_settings_pid_;
+  // 单独一把锁：deps.setting 会在 AgentHost 持锁时回调 store_for，
+  // 不能和调用方可能持有的锁形成反向锁序。
+  mutable std::recursive_mutex project_settings_mu_;
   std::unique_ptr<ProjectManager> proj_;
   std::unique_ptr<SessionManager> sessions_;
   std::unique_ptr<UsageStore> usage_;
@@ -487,10 +480,6 @@ class FsApi {
   // Set by abort_all_agents: post-turn title upkeep must not start a fresh
   // model call while the UI is closing (it would keep the worker join waiting).
   std::atomic<bool> shutting_down_{false};
-  // Guards the mutable state above for callers that are not the turn thread.
-  // Recursive: a public method may call another (session_send ->
-  // sessions_->load_full), and control calls re-enter while a turn is parked.
-  mutable std::recursive_mutex mu_;
   // P2: provider 层
   std::unique_ptr<ProviderStore> providers_;
   std::unique_ptr<ModelTable> model_table_;

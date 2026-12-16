@@ -1,9 +1,9 @@
 // project_store.hpp - projects.json registry read/write
 #pragma once
 
+#include <mutex>
 #include <string>
 #include <vector>
-
 #include <ghc/filesystem.hpp>
 
 #include "fs_error.hpp"
@@ -36,6 +36,9 @@ class ProjectRegistry {
   bool save(std::string* err);
 
  private:
+  // 递归锁：公开方法会互相调用（set_last_session -> find_by_path/save；
+  // register_project -> find_by_path）。保护 doc_。
+  mutable std::recursive_mutex mu_;
   ghc::filesystem::path file_;
   Json doc_ = Json::object();
   std::string gen_pid();

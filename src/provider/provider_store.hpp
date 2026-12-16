@@ -1,6 +1,6 @@
 // provider_store.hpp - providers.json 读写 + 密钥管理（provider.md §2；600 权限；TODO 钥匙串）
 #pragma once
-
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -40,6 +40,9 @@ class ProviderStore {
   const std::string& file_path() const { return file_; }
 
  private:
+  // 递归锁：list/get 调 reload_if_changed -> load，公开方法会互相调用。
+  // 保护 doc_、seen_mtime_、seen_size_、last_check_ms_。
+  mutable std::recursive_mutex mu_;
   std::string file_;
   // `mutable`: reload_if_changed() is const (it is called from list()/get()) and
   // refreshes this from disk. A read path may refresh a cache; it does not
