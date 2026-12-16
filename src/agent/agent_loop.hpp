@@ -63,9 +63,14 @@ struct ModelCallRequest {
   // cuts a streaming answer instead of waiting for it to finish.
   std::function<bool()> cancel;
   // Reasoning/thinking deltas (not the answer): progress for the watchdog and
-  // text for the UI's thinking block.
+  // text for the UI thinking block.
   std::function<void(const std::string&)> on_reasoning;
+  // Nobody is watching this call (auto mode, a subagent, a wake timer). A
+  // failure cannot be reacted to, so the retry budget is much larger - see
+  // RetryPolicy::unattended_max_retries.
+  bool unattended = false;
 };
+
 struct ModelCallResult {
   std::string text;
   Json tool_calls = Json::array();  // 中性 [{id,name,args}]（已归一化）

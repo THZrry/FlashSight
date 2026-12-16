@@ -1,7 +1,7 @@
 // provider_runtime.hpp - ProviderRuntime：用量记录 + 超时/重试/失败计数（roadmap 20-provider 流式与用量）
 #pragma once
-
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -25,8 +25,23 @@ struct RetryPolicy {
   // A flaky relay is the normal case this exists for: three retries, 1s/2s/4s.
   // Attempts that already emitted text are NOT retried (the visible half would
   // be duplicated) - see ProviderRuntime::call.
-  int max_retries = 3;        // 首次 + 3 次重试
-  int64_t backoff_ms = 1000;  // 退避基数（指数：1000, 2000, 4000）
+  int max_retries = 3;        // 首次 + 3 次重试（有人看着时）
+  // UNATTENDED (auto mode, a subagent, a wake) has nobody to react to a
+  // failure: giving up after 7 s just ends the turn and stops the whole run.
+  int unattended_max_retries = 8;
+  int64_t backoff_ms = 1000;  // 退避基数（指数：1000, 2000, 4000 ...）
+  int64_t max_backoff_ms = 30000;    // 单次等待上限
+  // Total time the retry phase may spend. 0 = unlimited. Without it the attempt
+  // count alone decides, and 3 attempts is 7 seconds - nothing against a relay
+  // that flaps for a minute.
+  int64_t retry_budget_ms = 180000;  // 3 分钟
+  // Spreads several sessions that failed at the same moment instead of
+  // retrying them in lockstep against the same relay.
+  int64_t jitter_ms = 500;
+  // Test seam: when set, the backoff wait goes through this instead of the real
+  // sleep. The retry budget is measured in TIME, so a test can only exercise it
+  // by driving the clock forward - which needs to happen where the wait does.
+  std::function<void(int64_t)> sleep_fn;
   int64_t timeout_ms = 120000;
   bool retry_on_timeout = true;
   bool retry_on_network = true;

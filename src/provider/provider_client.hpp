@@ -47,11 +47,11 @@ struct ChatRequest {
   bool stream = true;
   // 会话亲和 id（kPlan 套餐自动带 x-opencode-session；opencode 实证：亲和/路由 id，非 token）
   std::string session_id;
-  // Abort predicate, consulted between SSE chunks. Returning true stops the
-  // transfer immediately, so 停止生成 during a long answer actually stops it -
-  // the loop on its own can only park at a tool boundary, which never comes
-  // during a plain streaming reply. Null = never cancel.
   std::function<bool()> cancel;
+  // Unattended = nobody is watching (auto mode, a subagent, a wake). A failure
+  // here is not something the user can react to, so the retry budget is much
+  // larger: giving up after 7 s just fails the turn and the whole run stops.
+  bool unattended = false;
   // Reasoning/thinking deltas (DeepSeek `reasoning_content`, OpenAI `reasoning`).
   // Separate from text: it must not be appended to the answer, but it IS token
   // progress and must reach the UI's thinking block / the no-progress watchdog.

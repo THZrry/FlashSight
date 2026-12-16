@@ -966,3 +966,317 @@ FS_TEST(model_table_survives_concurrent_reads_and_writes) {
   EXPECT_EQ(final_list[0].id, std::string("m0"));
   EXPECT_EQ(final_list[0].id, std::string("m0"));
 }
+
+// ---------- retry behaviour ----------
+//
+// A scripted transport: each step either streams some SSE bytes and then drops,
+// or fails outright. That is the shape every retry decision is made on.
+namespace {
+class ScriptNet : public NetClient {
+ public:
+  struct Step {
+    std::string emit;   // SSE bytes handed to the stream before the outcome
+    bool fail = false;  // did this attempt end in a transport error?
+    std::string error = "network io error (Could not establish connection)";
+    int status = 200;   // HTTP status when it does not fail
+  };
+  mutable std::vector<Step> steps;
+  mutable int calls = 0;
+
+  Step next() const {
+    ++calls;
+    if (steps.empty()) {
+      Step s;
+      s.fail = true;
+      s.error = "no canned step";
+      return s;
+    }
+    Step s = steps.front();
+    steps.erase(steps.begin());
+    return s;
+  }
+
+  FsResult request(const HttpRequest&, HttpResponse* out) const override {
+    Step s = next();
+    out->status = s.status;
+    if (s.fail) return FsResult::error(ErrCode::kNetwork, s.error);
+    return FsResult::success();
+  }
+
+  FsResult request_stream(
+      const HttpRequest&,
+      const std::function<bool(const char*, size_t)>& on_chunk,
+      HttpResponse* out) const override {
+    Step s = next();
+    out->status = s.status;
+    if (!s.emit.empty() && on_chunk) on_chunk(s.emit.data(), s.emit.size());
+    if (s.fail) return FsResult::error(ErrCode::kNetwork, s.error);
+    return FsResult::success();
+  }
+};
+
+std::string sse_text(const std::string& t) {
+  return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t +
+         "\"}}]}\n\n";
+}
+
+ProviderRuntime make_runtime(ScriptNet* net, FakeClock2* clock) {
+  ProviderConn conn = make_conn("p1", ApiKind::kOpenAIChat, "https://api.test/v1");
+  return ProviderRuntime(conn, net, nullptr, clock);
+}
+
+ChatRequest plain_request(bool unattended) {
+  ChatRequest req;
+  req.model = "m";
+  req.messages = Json::array();
+  req.stream = true;
+  req.unattended = unattended;
+  return req;
+}
+}  // namespace
+
+// The attended cap is 3 RETRIES (4 calls). An unattended run has nobody to
+// react to a failure, so it gets a much larger budget - but only if the attempt
+// cap actually reads `unattended_max_retries`. It used to be capped again inside
+// should_retry at policy_.max_retries, which made the whole setting dead code.
+FS_TEST(provider_unattended_retries_past_the_attended_cap) {
+  FakeClock2 clock(1000);
+  ScriptNet net;
+  for (int i = 0; i < 20; ++i) {
+    ScriptNet::Step s;
+    s.fail = true;
+    net.steps.push_back(s);
+  }
+  ProviderRuntime rt = make_runtime(&net, &clock);
+  rt.retry_policy().max_retries = 3;
+  rt.retry_policy().unattended_max_retries = 8;
+  rt.retry_policy().backoff_ms = 1;
+  rt.retry_policy().jitter_ms = 0;
+  rt.retry_policy().retry_budget_ms = 0;  // attempt count decides
+  rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
+  ChatResponse out;
+  FsResult r = rt.call(plain_request(true), &out);
+  EXPECT_FALSE(r.ok());
+  // 1 initial call + 8 retries.
+  EXPECT_EQ(net.calls, 9);
+}
+
+FS_TEST(provider_attended_retries_respect_max_retries) {
+  FakeClock2 clock(1000);
+  ScriptNet net;
+  for (int i = 0; i < 20; ++i) {
+    ScriptNet::Step s;
+    s.fail = true;
+    net.steps.push_back(s);
+  }
+  ProviderRuntime rt = make_runtime(&net, &clock);
+  rt.retry_policy().max_retries = 3;
+  rt.retry_policy().unattended_max_retries = 8;
+  rt.retry_policy().backoff_ms = 1;
+  rt.retry_policy().jitter_ms = 0;
+  rt.retry_policy().retry_budget_ms = 0;
+  rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
+  ChatResponse out;
+  FsResult r = rt.call(plain_request(false), &out);
+  EXPECT_FALSE(r.ok());
+  EXPECT_EQ(net.calls, 4);
+}
+
+// "Could not establish connection" is what httplib reports for a refused or
+// dropped connect. It is TRANSIENT (a relay restarting, a load balancer cycling)
+// and used to be on the no-retry list - so the single most common relay failure
+// was never retried at all.
+FS_TEST(provider_retries_a_transient_connection_failure) {
+  FakeClock2 clock(1000);
+  ScriptNet net;
+  ScriptNet::Step bad;
+  bad.fail = true;
+  bad.error = "network io error (Could not establish connection)";
+  net.steps.push_back(bad);
+  ScriptNet::Step good;
+  good.emit = sse_text("ok");
+  net.steps.push_back(good);
+  ProviderRuntime rt = make_runtime(&net, &clock);
+  rt.retry_policy().backoff_ms = 1;
+  rt.retry_policy().jitter_ms = 0;
+  rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
+  ChatResponse out;
+  FsResult r = rt.call(plain_request(false), &out);
+  ASSERT_TRUE(r.ok());
+  EXPECT_EQ(net.calls, 2);
+  EXPECT_EQ(out.text, std::string("ok"));
+}
+
+// Waiting cannot fix these: retrying only delays the error the user must act on.
+FS_TEST(provider_does_not_retry_terminal_failures) {
+  const char* kTerminal[] = {
+      "insufficient balance",
+      "quota exceeded",
+      "tls/ssl error (SSL server verification failed)",
+      "network io error (Could not resolve host)",
+  };
+  for (size_t i = 0; i < sizeof(kTerminal) / sizeof(kTerminal[0]); ++i) {
+    FakeClock2 clock(1000);
+    ScriptNet net;
+    for (int k = 0; k < 5; ++k) {
+      ScriptNet::Step s;
+      s.fail = true;
+      s.error = kTerminal[i];
+      net.steps.push_back(s);
+    }
+    ProviderRuntime rt = make_runtime(&net, &clock);
+    rt.retry_policy().backoff_ms = 1;
+    rt.retry_policy().jitter_ms = 0;
+    rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
+    ChatResponse out;
+    FsResult r = rt.call(plain_request(true), &out);
+    EXPECT_FALSE(r.ok());
+    EXPECT_EQ(net.calls, 1);
+  }
+  // 401/400/403 are the same kind of terminal answer, decided by status code.
+  {
+    FakeClock2 clock(1000);
+    ScriptNet net;
+    ScriptNet::Step s;
+    s.fail = false;
+    s.status = 401;
+    net.steps.push_back(s);
+    ProviderRuntime rt = make_runtime(&net, &clock);
+    rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
+    ChatResponse out;
+    FsResult r = rt.call(plain_request(true), &out);
+    EXPECT_FALSE(r.ok());
+    EXPECT_EQ(net.calls, 1);
+  }
+}
+
+// A relay that dies MID-ANSWER leaves visible text on screen, so replaying the
+// reply would duplicate it. But reporting it as a failure ends the turn - and in
+// an unattended run the whole run - over a link that flapped for a second. The
+// partial answer is handed back as a RESUMABLE stop instead.
+FS_TEST(provider_midstream_drop_returns_a_resumable_partial) {
+  FakeClock2 clock(1000);
+  ScriptNet net;
+  ScriptNet::Step s;
+  s.emit = sse_text("half");
+  s.fail = true;
+  net.steps.push_back(s);
+  ProviderRuntime rt = make_runtime(&net, &clock);
+  rt.retry_policy().backoff_ms = 1;
+  rt.retry_policy().jitter_ms = 0;
+  rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
+  std::string seen;
+  ChatResponse out;
+  FsResult r = rt.call(plain_request(true), &out,
+                       [&seen](const std::string& d) { seen += d; });
+  ASSERT_TRUE(r.ok());
+  EXPECT_EQ(out.text, std::string("half"));
+  EXPECT_EQ(seen, std::string("half"));
+  EXPECT_EQ(out.stop_reason, std::string("interrupted"));
+  EXPECT_TRUE(out.error.empty());
+  // No replay: the visible half is not re-requested.
+  EXPECT_EQ(net.calls, 1);
+}
+
+// A half-built tool call cannot be resumed - the arguments are incomplete and
+// there is no way to ask the model to continue an argument list. With visible
+// text on screen AND a tool call in flight, neither path works: replaying would
+// duplicate the text, resuming would hand the loop a broken call. That case must
+// still fail.
+FS_TEST(provider_midstream_drop_with_tool_calls_is_not_resumable) {
+  FakeClock2 clock(1000);
+  ScriptNet net;
+  ScriptNet::Step s;
+  s.emit =
+      sse_text("let me look") +
+      "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+      "\"id\":\"c1\",\"function\":{\"name\":\"read_file\","
+      "\"arguments\":\"{\\\"pa\"}}]}}]}\n\n";
+  s.fail = true;
+  net.steps.push_back(s);
+  ProviderRuntime rt = make_runtime(&net, &clock);
+  rt.retry_policy().backoff_ms = 1;
+  rt.retry_policy().jitter_ms = 0;
+  rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
+  ChatResponse out;
+  FsResult r = rt.call(plain_request(true), &out, [](const std::string&) {});
+  EXPECT_FALSE(r.ok());
+  EXPECT_FALSE(out.error.empty());
+  EXPECT_EQ(net.calls, 1);
+}
+
+// A drop that produced NO visible text is plainly retryable - nothing has been
+// shown, so a replay duplicates nothing. Tool-call deltas do not count as
+// visible output.
+FS_TEST(provider_drop_before_any_visible_text_is_retried) {
+  FakeClock2 clock(1000);
+  ScriptNet net;
+  ScriptNet::Step bad;
+  bad.emit =
+      "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+      "\"id\":\"c1\",\"function\":{\"name\":\"read_file\","
+      "\"arguments\":\"{\\\"pa\"}}]}}]}\n\n";
+  bad.fail = true;
+  net.steps.push_back(bad);
+  ScriptNet::Step good;
+  good.emit = sse_text("ok");
+  net.steps.push_back(good);
+  ProviderRuntime rt = make_runtime(&net, &clock);
+  rt.retry_policy().backoff_ms = 1;
+  rt.retry_policy().jitter_ms = 0;
+  rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
+  ChatResponse out;
+  FsResult r = rt.call(plain_request(true), &out, [](const std::string&) {});
+  ASSERT_TRUE(r.ok());
+  EXPECT_EQ(net.calls, 2);
+  EXPECT_EQ(out.text, std::string("ok"));
+}
+
+// The attempt count alone is not a bound on TIME: eight retries with a capped
+// 30 s backoff is minutes. retry_budget_ms stops the loop once the next wait
+// would cross it.
+FS_TEST(provider_retry_budget_bounds_total_wait) {
+  FakeClock2 clock(1000);
+  ScriptNet net;
+  for (int i = 0; i < 20; ++i) {
+    ScriptNet::Step s;
+    s.fail = true;
+    net.steps.push_back(s);
+  }
+  ProviderRuntime rt = make_runtime(&net, &clock);
+  rt.retry_policy().max_retries = 3;
+  rt.retry_policy().unattended_max_retries = 8;
+  rt.retry_policy().backoff_ms = 1000;
+  rt.retry_policy().max_backoff_ms = 30000;
+  rt.retry_policy().jitter_ms = 0;
+  rt.retry_policy().retry_budget_ms = 5000;
+  rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
+  ChatResponse out;
+  FsResult r = rt.call(plain_request(true), &out);
+  EXPECT_FALSE(r.ok());
+  // waits 1 s, 2 s, then 4 s would cross the 5 s budget -> stop after 3 calls.
+  EXPECT_EQ(net.calls, 3);
+  EXPECT_TRUE(clock.now_ms() - 1000 <= 5000);
+}
+
+// 中止 during the backoff must return at once instead of sitting out the wait.
+FS_TEST(provider_backoff_is_cancellable) {
+  FakeClock2 clock(1000);
+  ScriptNet net;
+  for (int i = 0; i < 20; ++i) {
+    ScriptNet::Step s;
+    s.fail = true;
+    net.steps.push_back(s);
+  }
+  ProviderRuntime rt = make_runtime(&net, &clock);
+  rt.retry_policy().backoff_ms = 100;
+  rt.retry_policy().jitter_ms = 0;
+  bool cancelled = false;
+  rt.retry_policy().sleep_fn = [&cancelled](int64_t) { cancelled = true; };
+  ChatRequest req = plain_request(true);
+  req.cancel = [&cancelled]() { return cancelled; };
+  ChatResponse out;
+  FsResult r = rt.call(req, &out);
+  EXPECT_TRUE(r.code == ErrCode::kCancelled);
+  EXPECT_EQ(net.calls, 1);
+}

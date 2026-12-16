@@ -191,6 +191,9 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
     creq.session_id = req.session_id;  // kPlan: x-opencode-session 亲和 id
     creq.cancel = req.cancel;          // 停止生成 -> abort the SSE transfer
     creq.reasoning_delta = req.on_reasoning;
+    // Nobody is watching an auto-mode / subagent / wake call: the retry budget
+    // is larger there (see RetryPolicy::unattended_max_retries).
+    creq.unattended = req.unattended;
     // A plan connection's access token is short-lived; refresh it here, on the
     // turn thread, before the provider client builds its auth header.
     if (planm && conn.id.rfind("plan_", 0) == 0) {

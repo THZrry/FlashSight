@@ -22,17 +22,20 @@ ProviderRuntime::ProviderRuntime(const ProviderConn& conn, const NetClient* net,
 
 bool ProviderRuntime::should_retry(const FsResult& r, const ChatResponse& resp,
                                    int attempt) const {
-  if (attempt >= policy_.max_retries) return false;
+  // NO ATTEMPT CAP HERE. The attempt budget is decided by the caller
+  // (ProviderRuntime::call), because it differs between an attended and an
+  // unattended run. Capping here at policy_.max_retries made
+  // unattended_max_retries dead code: `call` raised the budget but this
+  // predicate still said no after the third attempt.
+  (void)attempt;
   if (r.code == ErrCode::kCancelled) return false;
   // Retry is the DEFAULT for a failed request, not an opt-in for three codes.
   // A relay that answers 502, 429, a truncated stream or an empty_error reply is
   // exactly the unstable case the setting exists for; the old predicate only
   // retried timeout/network/5xx, so "3 retries" did nothing for most failures.
   //
-  // Only genuinely terminal answers are excluded:
-  //   * auth / bad-request / not-found (the same request cannot start working);
   //   * insufficient balance or quota (waiting cannot add credit);
-  //   * host unreachable / DNS / offline (the relay is gone or there is no link).
+  //   * DNS / TLS (deterministic: the same request cannot start working).
   const int status = resp.http_status;
   if (status == 400 || status == 401 || status == 403 || status == 404 ||
       status == 422) {
@@ -46,16 +49,33 @@ bool ProviderRuntime::should_retry(const FsResult& r, const ChatResponse& resp,
   for (size_t i = 0; i < msg.size(); ++i) {
     if (msg[i] >= 'A' && msg[i] <= 'Z') msg[i] = static_cast<char>(msg[i] - 'A' + 'a');
   }
+  // ONLY GENUINELY TERMINAL ANSWERS ARE EXCLUDED.
+  //
+  // A transport failure is TRANSIENT by default: a relay that flaps, a link
+  // that drops for a second, a load balancer that refuses one connection. Those
+  // used to be listed here ("could not establish connection", "connection
+  // refused", "network is unreachable"), which meant the most common relay
+  // failure was never retried at all - the "Network io failed 出现的太频繁了"
+  // report. Retrying them is bounded by the attempt count and the total time
+  // budget (see RetryPolicy::retry_budget_ms), so a truly dead host costs a few
+  // seconds and then fails anyway.
   static const char* kNoRetry[] = {
-      "insufficient", "balance", "quota", "credit", "billing", "余额", "额度",
+      // credit / quota: waiting cannot add credit
+      "insufficient", "balance", "quota", "credit", "billing",
+      "余额", "额度",
+      // DNS: a hostname that does not resolve will not start resolving
       "could not resolve", "name or service not known", "getaddrinfo",
-      "connection refused", "no route to host", "network is unreachable",
-      "failed to connect", "connect timeout", "offline", "dns",
+      "no address associated", "unsupported address family",
+      "failed to bind ip address",
+      "offline", "dns",
+      // TLS: a certificate or handshake failure is deterministic
+      "tls/ssl error", "ssl connection failed", "ssl certificate loading failed",
+      "ssl server verification failed",
+      "ssl server hostname verification failed",
   };
   for (size_t k = 0; k < sizeof(kNoRetry) / sizeof(kNoRetry[0]); ++k) {
     if (msg.find(kNoRetry[k]) != std::string::npos) return false;
   }
-  // 429 and 5xx are explicitly retryable; so is any other remote/I-O/timeout
   // failure that produced no output (the caller checks `emitted` separately).
   (void)policy_.retry_on_timeout;
   (void)policy_.retry_on_network;
@@ -95,6 +115,25 @@ void sleep_ms(int64_t ms) {
   nanosleep(&ts, nullptr);
 #endif
 }
+
+// Sleep in short slices so a 中止 during backoff returns at once instead of
+// sitting out the remaining wait. Returns false when cancelled.
+bool sleep_interruptible(int64_t ms, const std::function<bool()>& cancel,
+                         const std::function<void(int64_t)>& sleep_fn) {
+  const int64_t kSlice = 50;
+  int64_t left = ms;
+  while (left > 0) {
+    if (cancel && cancel()) return false;
+    const int64_t step = left < kSlice ? left : kSlice;
+    if (sleep_fn) {
+      sleep_fn(step);
+    } else {
+      sleep_ms(step);
+    }
+    left -= step;
+  }
+  return !(cancel && cancel());
+}
 }  // namespace
 
 FsResult ProviderRuntime::call(const ChatRequest& req, ChatResponse* out,
@@ -102,6 +141,19 @@ FsResult ProviderRuntime::call(const ChatRequest& req, ChatResponse* out,
   if (!out) return FsResult::error(ErrCode::kInvalidArg, "null response");
   ProviderClient client(conn_, net_);
   ++failures_.total_calls;
+  // A FAILURE BUDGET, NOT JUST A RETRY COUNT.
+  //
+  // `max_retries` alone is the wrong knob for an unattended run: three attempts
+  // with 1/2/4 s of backoff give up after 7 seconds, which is nothing against a
+  // relay that flaps for a minute. A failure here ends the whole turn and (in
+  // auto mode) the whole run, so the budget is measured in TIME as well.
+  const int64_t started = clock_->now_ms();
+  const int64_t budget = policy_.retry_budget_ms;
+  // max_retries counts RETRIES, not attempts: 3 means one initial call plus
+  // three more. The old predicate (`attempt >= max_retries`) had that shape, and
+  // the attended budget must keep it.
+  const int max_attempts =
+      (req.unattended ? policy_.unattended_max_retries : policy_.max_retries) + 1;
   for (int attempt = 0;; ++attempt) {
     ChatResponse attempt_out;
     // Has this attempt already shown the user something? A relay that dies
@@ -126,7 +178,8 @@ FsResult ProviderRuntime::call(const ChatRequest& req, ChatResponse* out,
       };
     }
     FsResult r = client.chat(attempt_req, &attempt_out, attempt_delta);
-    record_usage(req, attempt_out, r.ok() && attempt_out.error.empty());    // A cancelled transfer (user 中止, or the no-progress watchdog) must not be
+    record_usage(req, attempt_out, r.ok() && attempt_out.error.empty());
+    // A cancelled transfer (user 中止, or the no-progress watchdog) must not be
     // retried: the caller asked to stop, and retrying a hung relay just restarts
     // the same ten-minute wait.
     if (req.cancel && req.cancel()) {
@@ -141,13 +194,58 @@ FsResult ProviderRuntime::call(const ChatRequest& req, ChatResponse* out,
       return r;
     }
     ++failures_.consecutive_failures;
-    if (!should_retry(r, attempt_out, attempt) || emitted) {
+    if (emitted) {
+      // The visible half is already on screen; replaying would duplicate it.
+      //
+      // But a mid-stream drop is NOT a finished answer, and in an unattended
+      // run reporting it as a failure ends the turn AND the whole run. When the
+      // relay died after some text and before any tool call, hand the partial
+      // answer back as a RESUMABLE stop: the loop pushes it into the context and
+      // asks the model to continue from there (the same path a server-side
+      // truncation takes). With tool calls in flight that is not safe - a
+      // half-built argument cannot be resumed - so those still fail.
+      const bool resumable = attempt_out.tool_calls.empty() &&
+                             !attempt_out.text.empty() &&
+                             should_retry(r, attempt_out, attempt);
+      if (resumable) {
+        *out = std::move(attempt_out);
+        out->error.clear();
+        out->stop_reason = "interrupted";
+        return FsResult::success();
+      }
       out->error = attempt_out.error.empty() ? r.message : attempt_out.error;
       return r.ok() ? r : FsResult::error(r.code, out->error);
     }
-    // exponential backoff (1000, 2000, 4000 ms by default). A flaky relay is
-    // exactly the case this exists for; the wait happens on the turn thread.
-    sleep_ms(policy_.backoff_ms * (1 << attempt));
+    if (attempt + 1 >= max_attempts || !should_retry(r, attempt_out, attempt)) {
+      out->error = attempt_out.error.empty() ? r.message : attempt_out.error;
+      return r.ok() ? r : FsResult::error(r.code, out->error);
+    }
+    // Exponential backoff, capped, and bounded by the TOTAL budget. Jitter
+    // spreads several sessions that failed at the same moment instead of
+    // retrying them in lockstep against the same relay.
+    int64_t wait = policy_.backoff_ms;
+    for (int i = 0; i < attempt && wait < policy_.max_backoff_ms; ++i) {
+      wait *= 2;
+    }
+    if (wait > policy_.max_backoff_ms) wait = policy_.max_backoff_ms;
+    if (policy_.jitter_ms > 0) {
+      // Deterministic per attempt, so a test can predict it.
+      const int64_t j = (policy_.jitter_ms * ((attempt * 37) % 100)) / 100;
+      wait += j;
+    }
+    if (budget > 0) {
+      const int64_t elapsed = clock_->now_ms() - started;
+      if (elapsed + wait > budget) {
+        out->error = attempt_out.error.empty() ? r.message : attempt_out.error;
+        return r.ok() ? r : FsResult::error(r.code, out->error);
+      }
+    }
+    if (!sleep_interruptible(wait, req.cancel, policy_.sleep_fn)) {
+      out->error = "request cancelled while waiting to retry";
+      return FsResult::error(ErrCode::kCancelled, out->error);
+    }
+    // The wait itself is time spent: a fake clock only advances if the sleep
+    // hook does it, and the budget below must see that time.
   }
 }
 

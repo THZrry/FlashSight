@@ -1700,8 +1700,13 @@ FS_TEST(provider_does_not_retry_after_partial_output) {
   std::string seen;
   ChatResponse out;
   FsResult r = rt.call(req, &out, [&seen](const std::string& d) { seen += d; });
-  // A retry would replay "half" from the start and duplicate it on screen.
-  EXPECT_FALSE(r.ok());
+  // A retry would replay "half" from the start and duplicate it on screen, so
+  // the attempt is NOT repeated. It is also not reported as a failure any more:
+  // the partial answer comes back as a resumable stop ("interrupted") that the
+  // loop continues in the same turn - a mid-answer drop used to end the turn,
+  // and in an unattended run the whole run.
+  EXPECT_TRUE(r.ok());
+  EXPECT_EQ(out.stop_reason, std::string("interrupted"));
   EXPECT_EQ(net.calls, 1);
   EXPECT_EQ(seen, std::string("half"));
 }

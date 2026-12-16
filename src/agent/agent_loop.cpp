@@ -49,7 +49,12 @@ const char* loop_state_str(LoopState s) {
 // it is the one stop reason that means "the answer is incomplete" rather than
 // "the model chose to stop".
 bool stop_reason_is_truncation(const std::string& raw) {
-  return raw == "length" || raw == "max_tokens" || raw == "max_output_tokens";
+  // "interrupted" is ours: the relay dropped mid-answer and ProviderRuntime
+  // handed the partial text back as a resumable stop instead of a failure. It
+  // takes the same continue path as a server-side "length" so an unattended run
+  // does not end because a link flapped for a second.
+  return raw == "length" || raw == "max_tokens" || raw == "max_output_tokens" ||
+         raw == "interrupted";
 }
 AgentLoop::AgentLoop(Options opts)
     : opts_(std::move(opts)), overfit_(OverfitDetector::Options()) {
@@ -477,6 +482,10 @@ FsResult AgentLoop::call_model_once(const Json& messages, const Json& tools,
   req.auto_mode = opts_.context.auto_mode;
   req.session_id = opts_.sid;
   req.thinking = opts_.thinking;
+  // Auto mode, a subagent and a wake continuation all run with nobody watching:
+  // a failed request ends the turn and (in auto mode) the whole run, so the
+  // retry budget has to be much larger than the interactive one.
+  req.unattended = opts_.unattended || opts_.context.auto_mode;
   // 中止 (the hard stop) aborts the transfer; 挂起 does NOT - it lets the round
   // finish and parks before the next model call (run_tool_group checks
   // suspend_requested_). One flag could not mean both.
