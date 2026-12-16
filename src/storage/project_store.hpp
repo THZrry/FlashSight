@@ -24,9 +24,9 @@ class ProjectRegistry {
   // 注册（新建项目）；已存在则更新 lastActive，返回 pid
   std::string register_project(const std::string& path, const std::string& pid);
   // pid → 项目对象（不存在返回 null json）
-  nlohmann::json get(const std::string& pid) const;
+  Json get(const std::string& pid) const;
   // 全量列表（按 lastActive 降序）
-  nlohmann::json list() const;
+  Json list() const;
   // 删除
   bool remove(const std::string& pid);
   void set_last_session(const std::string& path, const std::string& sid);
@@ -37,7 +37,7 @@ class ProjectRegistry {
 
  private:
   ghc::filesystem::path file_;
-  nlohmann::json doc_ = nlohmann::json::object();
+  Json doc_ = Json::object();
   std::string gen_pid();
 };
 

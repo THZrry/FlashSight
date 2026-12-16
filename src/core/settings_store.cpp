@@ -37,7 +37,7 @@ void SettingsStore::load_doc(Doc& d) const {
   std::stringstream ss;
   ss << ifs.rdbuf();
   try {
-    nlohmann::json j = nlohmann::json::parse(ss.str());
+    Json j = Json::parse(ss.str());
     if (j.is_object()) d.doc = std::move(j);
   } catch (...) {
     log::warn("settings load parse failed: " + d.path.string());
@@ -157,20 +157,20 @@ SettingValue SettingsStore::get(const std::string& key) const {
   else if (key == kKeySearchEndpoint) sv.value = "";
   else if (key == kKeySearchApiKey) sv.value = "";
   else if (key == kKeySearchMaxResults) sv.value = 5;
-  else if (key == kKeyLspServers) sv.value = nlohmann::json::object();
-  else sv.value = nlohmann::json();
+  else if (key == kKeyLspServers) sv.value = Json::object();
+  else sv.value = Json();
   return sv;
 }
 
-nlohmann::json SettingsStore::get_value(const std::string& key,
-                                        const nlohmann::json& def) const {
+Json SettingsStore::get_value(const std::string& key,
+                                        const Json& def) const {
   SettingValue sv = get(key);
   return sv.value.is_null() ? def : sv.value;
 }
 
 std::map<std::string, std::string> SettingsStore::merged_env() const {
   std::map<std::string, std::string> out;
-  auto fill = [&out](const nlohmann::json& doc) {
+  auto fill = [&out](const Json& doc) {
     auto it = doc.find(kKeyEnvVars);
     if (it == doc.end() || !it->is_object()) return;
     for (auto vit = it->begin(); vit != it->end(); ++vit) {
@@ -190,7 +190,7 @@ std::map<std::string, std::string> SettingsStore::merged_env() const {
 
 std::map<std::string, std::string> SettingsStore::merged_cli_tools() const {
   std::map<std::string, std::string> out;
-  auto fill = [&out](const nlohmann::json& doc) {
+  auto fill = [&out](const Json& doc) {
     auto it = doc.find(kKeyCliTools);
     if (it == doc.end() || !it->is_object()) return;
     for (auto vit = it->begin(); vit != it->end(); ++vit) {
@@ -208,7 +208,7 @@ std::map<std::string, std::string> SettingsStore::merged_cli_tools() const {
 }
 
 FsResult SettingsStore::set_global(const std::string& key,
-                                   const nlohmann::json& value) {
+                                   const Json& value) {
   global_->doc[key] = value;
   if (key == kKeyUiLang && value.is_string()) {
     i18n::set_lang(i18n::lang_from_setting(value.get<std::string>()));
@@ -217,7 +217,7 @@ FsResult SettingsStore::set_global(const std::string& key,
 }
 
 FsResult SettingsStore::set_project(const std::string& key,
-                                    const nlohmann::json& value) {
+                                    const Json& value) {
   project_->doc[key] = value;
   if (key == "ignoreGlobal" && value.is_boolean()) {
     ignore_global_ = value.get<bool>();
@@ -244,9 +244,9 @@ FsResult SettingsStore::set_ignore_global(bool ignore) {
 FsResult SettingsStore::save_global() { return persist(*global_); }
 FsResult SettingsStore::save_project() { return persist(*project_); }
 
-std::vector<std::string> diff_keys(const nlohmann::json& a, const nlohmann::json& b) {
+std::vector<std::string> diff_keys(const Json& a, const Json& b) {
   std::vector<std::string> out;
-  auto add = [&](const nlohmann::json& s, const nlohmann::json& t) {
+  auto add = [&](const Json& s, const Json& t) {
     for (auto it = s.begin(); it != s.end(); ++it) {
       if (!t.contains(it.key()) || t.at(it.key()) != it.value()) {
         out.push_back(it.key());

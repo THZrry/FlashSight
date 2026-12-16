@@ -22,7 +22,7 @@ void ProjectRegistry::load() {
   std::ifstream ifs(file_.string(), std::ios::binary);
   if (!ifs) return;
   try {
-    nlohmann::json j = nlohmann::json::parse(ifs);
+    Json j = Json::parse(ifs);
     if (j.is_object()) doc_ = std::move(j);
   } catch (...) {
     // 坏文件：弃用，内容留给 save 覆盖
@@ -61,7 +61,7 @@ std::string ProjectRegistry::register_project(const std::string& path, const std
     return existing;
   }
   std::string id = pid.empty() ? gen_pid() : pid;
-  nlohmann::json p = nlohmann::json::object();
+  Json p = Json::object();
   p["path"] = norm;
   p["lastSession"] = "";
   p["lastActive"] = now_for_registry();
@@ -69,22 +69,22 @@ std::string ProjectRegistry::register_project(const std::string& path, const std
   return id;
 }
 
-nlohmann::json ProjectRegistry::get(const std::string& pid) const {
+Json ProjectRegistry::get(const std::string& pid) const {
   auto it = doc_.find(pid);
-  if (it == doc_.end()) return nlohmann::json();
+  if (it == doc_.end()) return Json();
   return it.value();
 }
 
-nlohmann::json ProjectRegistry::list() const {
-  nlohmann::json arr = nlohmann::json::array();
+Json ProjectRegistry::list() const {
+  Json arr = Json::array();
   for (auto it = doc_.begin(); it != doc_.end(); ++it) {
     if (!it.value().is_object()) continue;
-    nlohmann::json e = it.value();
+    Json e = it.value();
     e["pid"] = it.key();
     arr.push_back(e);
   }
   std::sort(arr.begin(), arr.end(),
-            [](const nlohmann::json& a, const nlohmann::json& b) {
+            [](const Json& a, const Json& b) {
               int64_t ta = jsonutil::get_int(a, "lastActive", 0);
               int64_t tb = jsonutil::get_int(b, "lastActive", 0);
               return ta > tb;

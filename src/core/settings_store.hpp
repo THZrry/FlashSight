@@ -118,7 +118,7 @@ constexpr char kKeySearchMaxResults[] = "search.maxResults";
 
 // 返回时带来源标注
 struct SettingValue {
-  nlohmann::json value;
+  Json value;
   std::string source;  // "global" | "project" | "merged-default"
   bool global_set = false;
   bool project_set = false;
@@ -132,8 +132,8 @@ class SettingsStore {
 
   // 读取：项目覆盖全局（除非 ignoreGlobal），未设返回 merged-default
   SettingValue get(const std::string& key) const;
-  nlohmann::json get_value(const std::string& key,
-                           const nlohmann::json& def) const;
+  Json get_value(const std::string& key,
+                           const Json& def) const;
 
   // 环境变量合并（terminal.md 5：全局 + 项目覆盖，ignoreGlobal 时只取项目）
   // 返回 {name: value}；附带来源标注版本见 merged_env_sourced
@@ -142,8 +142,8 @@ class SettingsStore {
   std::map<std::string, std::string> merged_cli_tools() const;
 
   // 写入全局或项目级
-  FsResult set_global(const std::string& key, const nlohmann::json& value);
-  FsResult set_project(const std::string& key, const nlohmann::json& value);
+  FsResult set_global(const std::string& key, const Json& value);
+  FsResult set_project(const std::string& key, const Json& value);
   // 删除（恢复默认）
   FsResult unset_global(const std::string& key);
   FsResult unset_project(const std::string& key);
@@ -165,15 +165,15 @@ class SettingsStore {
   FsResult save_project();  // 项目级为空也可写
 
   // 全量导出（设置页用，带来源）
-  nlohmann::json dump_global() const { return global_->doc; }
-  nlohmann::json dump_project() const { return project_->doc; }
+  Json dump_global() const { return global_->doc; }
+  Json dump_project() const { return project_->doc; }
 
  private:
   struct Doc {
     ghc::filesystem::path path;
     // `mutable`: load()/reload_if_changed() are const (called from get()), and
     // they refresh this from disk. A read path may refresh a cache.
-    mutable nlohmann::json doc = nlohmann::json::object();
+    mutable Json doc = Json::object();
   };
 
   ghc::filesystem::path global_dir_;
@@ -205,6 +205,6 @@ class SettingsStore {
 };
 
 // 取得差值键列表（调试用）
-std::vector<std::string> diff_keys(const nlohmann::json& a, const nlohmann::json& b);
+std::vector<std::string> diff_keys(const Json& a, const Json& b);
 
 }  // namespace fs

@@ -12,7 +12,20 @@
 
 namespace fs {
 
-using Json = nlohmann::json;
+// ORDER-PRESERVING JSON.
+//
+// `nlohmann::json` stores object members in a `std::map`, so `dump()` emits keys
+// in ALPHABETICAL order rather than the order they were written. That is not a
+// cosmetic detail here: the tool schemas in this file are written as
+// `{start, end, newText}` and were serialised as `end, newText, start`, and the
+// model then repeated the fields in that order when it called the tool. The user
+// spotted exactly that ("edit_file 的参数顺序居然是 end, content, start").
+//
+// `ordered_json` is the same library with a vector-backed object container, so a
+// key keeps its insertion position. It is a plain `basic_json<>` specialisation
+// (nlohmann 3.11.3, src line 3431) and works on C++11, so the c++14 build is
+// unaffected.
+using Json = nlohmann::ordered_json;
 
 namespace jsonutil {
 

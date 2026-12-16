@@ -59,13 +59,13 @@ FsResult ProjectManager::remove_project(const std::string& pid) {
 }
 
 FsResult ProjectManager::get_project(const std::string& pid) const {
-  nlohmann::json j = registry_.get(pid);
+  Json j = registry_.get(pid);
   if (j.is_null()) return FsResult::error(ErrCode::kNotFound, "project not found: " + pid);
   return FsResult::success(j);
 }
 
 FsResult ProjectManager::list_projects() const {
-  nlohmann::json arr = registry_.list();
+  Json arr = registry_.list();
   // annotate sessionCount so the UI can show it without an extra round-trip
   if (arr.is_array()) {
     for (auto& e : arr) {
@@ -95,7 +95,7 @@ std::string ProjectManager::pid_by_path(const std::string& path) const {
 }
 
 ghc::filesystem::path ProjectManager::project_path(const std::string& pid) const {
-  nlohmann::json j = registry_.get(pid);
+  Json j = registry_.get(pid);
   if (j.is_object() && j.contains("path") && j["path"].is_string()) {
     return ghc::filesystem::path(j["path"].get<std::string>());
   }

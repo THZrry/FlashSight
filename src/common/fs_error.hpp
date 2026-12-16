@@ -6,7 +6,7 @@
 #include <string>
 #include <utility>
 
-#include "json.hpp"  // vendored single header (3rdparty/json/json.hpp)
+#include "fs_json.hpp"  // fs::Json (order-preserving)
 
 namespace fs {
 
@@ -48,7 +48,7 @@ struct FsResult {
   ErrCode code = ErrCode::kOk;
   Denial denial;                    // 仅 code 为拒绝类时有效
   std::string message;              // 面向用户/日志的可读信息（可选）
-  nlohmann::json data = nlohmann::json::object(); // 成功时的载荷
+  Json data = Json::object();  // 成功时的载荷
 
   bool ok() const { return code == ErrCode::kOk; }
   bool denied() const {
@@ -57,7 +57,7 @@ struct FsResult {
            code == ErrCode::kConfirmRequired;
   }
 
-  static FsResult success(nlohmann::json data = nlohmann::json::object(),
+  static FsResult success(Json data = Json::object(),
                           std::string message = "") {
     FsResult r;
     r.data = std::move(data);

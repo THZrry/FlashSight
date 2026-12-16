@@ -21,7 +21,7 @@ namespace fs {
 std::string SessionManager::gen_sid_for(const std::string& pid) {
   auto exists_in = [this, &pid](const std::string& sid) {
     if (pid.empty()) return false;
-    nlohmann::json p = proj_->registry().get(pid);
+    Json p = proj_->registry().get(pid);
     if (!p.is_object() || !p.contains("path") || !p["path"].is_string()) return false;
     SessionFileStore store(ProjectStore::of(ghc::filesystem::path(p["path"].get<std::string>())));
     return store.full_exists(sid);
@@ -45,7 +45,7 @@ bool SessionManager::valid_sid(const std::string& sid) const {
 ProjectStore SessionManager::project_store_of(const std::string& sid) const {
   auto it = sid_pid_.find(sid);
   if (it != sid_pid_.end()) {
-    nlohmann::json j = proj_->registry().get(it->second);
+    Json j = proj_->registry().get(it->second);
     if (j.is_object() && j.contains("path") && j["path"].is_string()) {
       return ProjectStore::of(std::string(j["path"].get<std::string>()));
     }
@@ -53,7 +53,7 @@ ProjectStore SessionManager::project_store_of(const std::string& sid) const {
   // Not in the in-memory map (server restart, or a session this process never
   // opened): search the project registry for the one holding this sid. Without
   // this, session.get/send on an older session fails with "not found".
-  nlohmann::json all = proj_->registry().list();
+  Json all = proj_->registry().list();
   if (all.is_array()) {
     for (size_t i = 0; i < all.size(); ++i) {
       std::string path = jsonutil::get<std::string>(all[i], "path", "");
@@ -86,7 +86,7 @@ FsResult SessionManager::load_full(const std::string& sid, Json* out) const {
 }
 
 FsResult SessionManager::new_session(const std::string& pid, const std::string& cwd) {
-  nlohmann::json p = proj_->registry().get(pid);
+  Json p = proj_->registry().get(pid);
   if (!p.is_object() || !p.contains("path") || !p["path"].is_string()) {
     return FsResult::error(ErrCode::kNotFound, "project not found: " + pid);
   }
@@ -150,7 +150,7 @@ FsResult SessionManager::open_session(const std::string& sid) {
   std::string pid = jsonutil::get<std::string>(full["meta"], "pid", "");
   sid_pid_[sid] = pid;
   std::string path;
-  nlohmann::json p = proj_->registry().get(pid);
+  Json p = proj_->registry().get(pid);
   if (p.is_object() && p.contains("path") && p["path"].is_string()) {
     path = p["path"].get<std::string>();
   }
@@ -166,7 +166,7 @@ FsResult SessionManager::get_session(const std::string& sid) const {
 }
 
 FsResult SessionManager::list_sessions(const std::string& pid) const {
-  nlohmann::json p = proj_->registry().get(pid);
+  Json p = proj_->registry().get(pid);
   if (!p.is_object() || !p.contains("path") || !p["path"].is_string()) {
     return FsResult::error(ErrCode::kNotFound, "project not found: " + pid);
   }
@@ -199,7 +199,7 @@ FsResult SessionManager::list_sessions(const std::string& pid) const {
     // A session's last turn may have failed; the project card shows that as a
     // red status dot, so the list has to carry it (it already reads full.json).
     if (j.contains("turns") && j["turns"].is_array() && !j["turns"].empty()) {
-      const nlohmann::json& last = j["turns"][j["turns"].size() - 1];
+      const Json& last = j["turns"][j["turns"].size() - 1];
       std::string err = jsonutil::get<std::string>(last, "error", "");
       if (!err.empty()) meta["lastError"] = err;
     }
@@ -238,7 +238,7 @@ FsResult SessionManager::delete_session(const std::string& sid) {
   FsResult lr = load_full_checked(sid, &full);
   if (!lr.ok()) return lr;
   std::string pid = jsonutil::get<std::string>(full["meta"], "pid", "");
-  nlohmann::json p = proj_->registry().get(pid);
+  Json p = proj_->registry().get(pid);
   if (!p.is_object() || !p.contains("path") || !p["path"].is_string()) {
     return FsResult::error(ErrCode::kNotFound, "project not found: " + pid);
   }
@@ -647,7 +647,7 @@ std::string SessionManager::pid_of(const std::string& sid) const {
 int64_t SessionManager::full_mtime_ms(const std::string& sid) const {
   std::string pid = pid_of(sid);
   if (pid.empty()) return 0;
-  nlohmann::json p = proj_->registry().get(pid);
+  Json p = proj_->registry().get(pid);
   if (!p.is_object() || !p.contains("path") || !p["path"].is_string()) return 0;
   ghc::filesystem::path full =
       ProjectStore::of(ghc::filesystem::path(p["path"].get<std::string>())).full_json(sid);

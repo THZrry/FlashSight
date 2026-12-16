@@ -719,3 +719,34 @@ FS_TEST(session_and_turn_carry_schema_version) {
   // rejecting the file. Assert the default the reader relies on.
   EXPECT_EQ((int)jsonutil::get_int(Json::object(), "v", 1), 1);
 }
+
+// OBJECT KEY ORDER IS PART OF THE WIRE FORMAT.
+//
+// `nlohmann::json` stores members in a std::map, so `dump()` emitted keys in
+// ALPHABETICAL order. The tool schema is written as {start, end, newText} and
+// was serialised as {end, newText, start}; the model then repeated the fields
+// in that order when calling the tool ("edit_file 的参数顺序居然是 end,
+// content, start"). `Json` is an ordered_json now, so insertion order survives
+// the round trip. This test is the guard against silently switching back.
+FS_TEST(json_preserves_key_order) {
+  Json o = Json::object();
+  o["start"] = 1;
+  o["end"] = 2;
+  o["newText"] = "x";
+  const std::string dumped = o.dump();
+  const size_t ps = dumped.find("\"start\"");
+  const size_t pe = dumped.find("\"end\"");
+  const size_t pn = dumped.find("\"newText\"");
+  ASSERT_TRUE(ps != std::string::npos && pe != std::string::npos &&
+              pn != std::string::npos);
+  EXPECT_TRUE(ps < pe);   // insertion order, NOT alphabetical
+  EXPECT_TRUE(pe < pn);
+  // Parsing keeps the order too, so a stored turn reads back the same way.
+  Json back = Json::parse(dumped);
+  std::string first_key;
+  for (auto it = back.begin(); it != back.end(); ++it) {
+    first_key = it.key();
+    break;
+  }
+  EXPECT_EQ(first_key, std::string("start"));
+}

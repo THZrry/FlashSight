@@ -873,7 +873,7 @@ FsResult FsApi::project_resolve_drop(const std::string& name) {
     return FsResult::error(ErrCode::kInvalidArg, "empty folder name");
   }
   // already registered? reuse the path
-  nlohmann::json all = proj_->list_projects().data;
+  Json all = proj_->list_projects().data;
   std::string lower = name;
   for (size_t i = 0; i < lower.size(); ++i) {
     lower[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(lower[i])));
@@ -3318,7 +3318,7 @@ FsResult FsApi::usage_record(const Json& row) { return usage_->record(row); }
 // ----- settings.* -----
 // 项目注册表里查 pid 的路径（未注册返回空串）
 std::string FsApi::path_for(const std::string& pid) const {
-  nlohmann::json p = proj_->registry().get(pid);
+  Json p = proj_->registry().get(pid);
   if (p.is_object() && p.contains("path") && p["path"].is_string()) {
     return p["path"].get<std::string>();
   }
