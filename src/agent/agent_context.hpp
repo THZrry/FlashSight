@@ -82,11 +82,11 @@ struct ContextInput {
   bool allow_ask = true;
   int max_subagent_parallel = 4;
   int max_subagent_depth = 3;
-  // 工作偏好（用户在输入框旁的“工作偏好”里选）。空 = 默认值。
-  //   delegation: none | step | parallel
   //   cadence:    report | long
+  //   design:     model | user
   std::string work_delegation;
   std::string work_cadence;
+  std::string work_design;
 
   // --- project / memory ---
   std::string project_instructions;  // AGENTS.md / .flashsight/instructions.md
@@ -119,6 +119,7 @@ struct RuntimeState {
   Json memory = Json::object();
   std::string work_delegation;
   std::string work_cadence;
+  std::string work_design;
 };
 
 class AgentContext {

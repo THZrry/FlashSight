@@ -171,51 +171,47 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
         "- **修改文件只用 edit_file / write_file**（有 hash/行号校验和 diff 可查）；"
         "terminal 只用于运行命令、测试和查看状态，禁止用它绕过文件工具，除非在工作区以外工作");
     if (in.allow_subagents) {
-      // The core of the "delegate each step" pattern: the main conversation
-      // keeps the plan and the summaries; each step's working context lives in
-      // its own subagent transcript.
+      // 这一节是“本轮怎么干活”的全部机制。写成一堆并列建议时模型会挑最省事的那条
+      // （自己在主会话里把整轮做完），所以顺序就是决策顺序：先认轮次，再认派活是
+      // 默认，最后才是“什么留在主会话”的例外。
       out.push_back(
-          "- **规划完就必须派活**：清单建好后，默认逐项调用 `complete_step`"
-          "（task 写清该项的验收标准，step 填该项标题，todoId 填对应 id）。"
-          "complete_step 会阻塞并直接返回摘要，真实的工具调用在主会话内联显示、"
-          "结束后移入子代理记录；主会话只保留规划与摘要，不占主上下文。只有确实"
-          "一步就能做完的小事才留在主会话，不要把所有步骤都自己做。");
+          "- **一轮 = 一次对话往返；todo 是本轮的清单。** 清单建好后，本轮的工作"
+          "默认**不在主会话里做**，而是派给子代理：");
       out.push_back(
-          "- **主动用 `complete_step`，不要等用户催**：任何需要读/改多份文件、跑命令"
-          "或多轮工具调用的实现步骤，都算\"一步\"，默认调用 `complete_step`；"
-          "主会话自己逐步做会把工具过程全部塞进上下文，越做越慢。"
-          "只有一步只包含一两次只读/简单编辑时才留在主会话。不要用 "
-          "`subagent_spawn(kind=complete-step)` 代替它。");
+          "  - 逐项做 → `complete_step`（task 写该项验收标准，step 填标题，"
+          "todoId 填 id）。它阻塞返回摘要，工具过程内联显示后归档到子代理记录。");
       out.push_back(
-          "- 依赖关系：后一步依赖前一步结果时，等它返回摘要再派下一步；"
-          "互不依赖的可以一次并行派出。");
-      // The three delegation tools are the part every session gets WRONG unless
-      // the rule is spelled out: this session calls them correctly because the
-      // behaviour was learned in conversation, and other sessions call them at
-      // random. The distinction is what has to be in the prompt.
+          "  - 多项互不依赖 → `emit_steps`，传 `{todoId: [依赖 id...]}`。");
       out.push_back(
-          "- 三个派活工具："
-          "① `research_step` 用在**写 todo 之前**，分析本轮需求，准备todo list"
-          "② `complete_step` 用于完成每一项todo"
-          "③ `emit_steps` 用于并行处理，提供todo之间的依赖，由宿主并行发射。");
+          "  - 主会话只保留 plan、todo 和摘要。这是这套架构的全部意义："
+          "工具过程不进主上下文，会话才不会越跑越慢。");
       out.push_back(
-          "- **要并行就用 `emit_steps`**：把本轮 todo 的依赖关系按 "
-          "`{todoId: [依赖 id...]}` 传给它（这是 **emit_steps 自己的参数**，"
-          "todo 本身是平铺列表、不存依赖），"
-          "宿主会求解这张图、按依赖分波并行派**普通子代理**，然后自动等待全部结束。"
-          "它和 `complete_step` 都是完成一轮的手段：`complete_step` 是"
-          "\"把一步打包\"（表现像主代理、内联显示），`emit_steps` 是\"并行发射\""
-          "（子代理的结果只在侧栏）。发射期间不要改 todo：中途加入的项不在图里，"
-          "不会被发射。等待期间如果你收到引导，等待会被打断——先处理引导，"
-          "再调 `subagent_waitall` 继续等，不要自己动手做那些步骤。");
+          "- **判断标准（照这个判，不要照\"省事\"判）**：一项需要读/改多份文件、"
+          "跑命令、或多轮工具调用 → 它就是一步，派出去。只有一两次只读或单点编辑"
+          "才留在主会话。**\"我自己做更快\"不是理由**——快的代价是上下文膨胀，"
+          "而那是不可逆的。");
       out.push_back(
-          "- **并行写文件会互相踩**：多个子代理同时运行时，写文件/删文件/"
-          "正则替换在进程内有一把全局锁（一次只有一个写操作在跑），但"
-          "**读-改-写不在锁内跨调用**：A 读完文件、B 改了它、A 再写会覆盖 B。所以"
-          "并行的步骤必须碰**不同的文件**；会改同一个文件的步骤必须串行（用 "
-          "`emit_steps` 的依赖映射表达顺序，不要同时派出）。工具报 hash 不匹配就是在告诉你文件"
-          "被别人改了——重新读一遍再改，不要绕过校验。");
-      // 工作偏好（delegation/cadence）不写进前缀：用户一改，前缀就变，provider 的
+          "- **反模式**：在主会话里连续调用 read_file / edit_file / terminal 把整轮"
+          "做完。这等于绕过架构，是本框架最常被违反的一条。");
+      out.push_back(
+          "- 写 todo **之前**先 `research_step` 调研（只读子代理，结果回主代理）。"
+          "它不能当步用：schema 里没有 todoId/step。");
+      out.push_back(
+          "- 不要用 `subagent_spawn(kind=complete-step)` 代替 `complete_step`——"
+          "前者不内联、不归档，主会话看不到过程。");
+      out.push_back(
+          "- 依赖：后一步要用前一步的结果时，等它返回摘要再派；互不依赖的可以"
+          "一次并行派出。");
+      out.push_back(
+          "- **并行写文件会互相踩**：写/删/正则替换在进程内有一把全局锁（一次只有"
+          "一个写操作在跑），但**读-改-写不在锁内跨调用**：A 读完、B 改了、A 再写"
+          "会覆盖 B。并行步骤必须碰**不同的文件**；改同一个文件的用 `emit_steps` "
+          "的依赖映射串行。工具报 hash 不匹配就是别人改过——重读再改，不要绕过校验。");
+      out.push_back(
+          "- `emit_steps` 的细节：宿主求解依赖图、按波次并行派**普通子代理**，"
+          "然后自动等待全部结束。发射期间不要改 todo：中途加入的项不在图里，"
+          "不会被发射。等待期间收到引导会打断等待——先处理引导，再调 "
+          "`subagent_waitall` 继续等，不要自己动手做那些步骤。");
       // prompt 缓存从这一行开始失效。它和 git 状态一样是易变状态，渲染在 runtime block。
     }
   } else {
@@ -265,56 +261,63 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
         "bypass the file tools is forbidden unless you are working outside the "
         "workspace.");
     if (in.allow_subagents) {
+      // 这一节是“本轮怎么干活”的全部机制。写成一堆并列建议时模型会挑最省事的那条
+      // （自己在主会话里把整轮做完），所以顺序就是决策顺序。
       out.push_back(
-          "- **After planning, delegate.** Once the checklist exists, call "
-          "`complete_step` once per item (task = that item's acceptance criteria, "
-          "step = the item title, todoId = its id). It BLOCKS and returns a "
-          "summary; its real tool calls are shown inline and then archived in the "
-          "subagent record, so the main conversation keeps the plan and summaries "
-          "while each step's working context stays out of it. Only a genuinely "
-          "one-step task stays inline; do not do every step here.");
+          "- **A round is one exchange; the todo is THIS round's checklist.** "
+          "Once the checklist exists, the round's work is NOT done in the main "
+          "conversation by default - it is delegated:");
+      out.push_back(
+          "  - one item at a time -> `complete_step` (task = its acceptance "
+          "criteria, step = its title, todoId = its id). It BLOCKS and returns a "
+          "summary; the real tool calls show inline and are then archived in the "
+          "subagent record.");
+      out.push_back(
+          "  - several independent items -> `emit_steps` with "
+          "`{todoId: [dependency ids...]}`.");
+      out.push_back(
+          "  - the main conversation keeps the plan, the todo and the summaries. "
+          "That is the whole point of this architecture: tool payloads stay out "
+          "of the main context, so the session does not get slower as it grows.");
+      out.push_back(
+          "- **The test (apply this, not \"what is quickest\")**: an item that "
+          "reads or edits several files, runs commands, or needs more than a "
+          "couple of tool calls IS a step - delegate it. Only one or two "
+          "read-only calls or a single-point edit stay inline. **\"Doing it "
+          "myself is faster\" is not a reason** - the speed is paid for with "
+          "context growth, which is irreversible.");
+      out.push_back(
+          "- **Anti-pattern**: chaining read_file / edit_file / terminal in the "
+          "main conversation to finish the whole round yourself. That bypasses "
+          "the architecture and is the most frequently violated rule here.");
+      out.push_back(
+          "- Call `research_step` BEFORE writing the todo (a read-only subagent "
+          "whose answer comes back to you). It is not a step: its schema has no "
+          "todoId/step.");
+      out.push_back(
+          "- Do not use `subagent_spawn(kind=complete-step)` in place of "
+          "`complete_step` - the former is neither inline nor archived, so the "
+          "main conversation cannot see the work.");
       out.push_back(
           "- Ordering: when a step needs the previous step's result, wait for its "
           "summary before spawning the next; independent steps can go out in "
           "parallel in one go.");
       out.push_back(
-          "- **THREE delegation tools.** "
-          "(1) `research_step` BEFORE the checklist exists: analyse what this round "
-          "needs and prepare the todo list. "
-          "(2) `complete_step` to finish each todo item. "
-          "(3) `emit_steps` for parallel work: give it the dependencies between "
-          "todos and the host fires them in parallel.");
-      out.push_back(
           "- **Parallel writers collide**: file writes/deletes/regex replaces "
           "share one process-wide lock (one mutation at a time), but a "
           "READ-MODIFY-WRITE is not atomic across tool calls: A reads, B edits, "
           "A writes and overwrites B. Parallel steps must touch DIFFERENT files; "
-          "with the `emit_steps` dependency map instead of launching them "
-          "together). A hash mismatch "
-          "means someone else changed the file - re-read and edit again, never "
-          "bypass the check.");
+          "serialize steps that touch the same file with the `emit_steps` "
+          "dependency map. A hash mismatch means someone else changed the file - "
+          "re-read and edit again, never bypass the check.");
       out.push_back(
-          "- USE `emit_steps` WHEN YOU WANT PARALLELISM. Pass the round's todo "
-          "dependencies as `{todoId: [dependency ids...]}` - that map is "
-          "emit_steps' OWN argument; a todo is a flat list and stores no "
-          "dependencies. The host solves that graph, launches a NORMAL "
-          "subagent per todo in dependency waves (in parallel where the graph "
-          "allows), then waits for all of them. It and `complete_step` are both "
-          "ways to finish a round: `complete_step` PACKAGES one step (it behaves "
-          "like the main agent and shows inline), `emit_steps` FIRES them in "
-          "parallel (their work stays in the side panel). Do not edit the todo "
-          "list while it runs: an id added mid-run is not in the graph and will "
-          "not be emitted. If a steer arrives during the wait, the wait is "
-          "interrupted - handle the steer, then call `subagent_waitall` to keep "
-          "waiting instead of doing those steps yourself.");
-      out.push_back(
-          "- USE `complete_step` PROACTIVELY. Any implementation step that reads "
-          "or edits several files, runs commands, or needs more than a couple of "
-          "tool calls is ONE step: delegate it with `complete_step` instead of "
-          "doing it inline. Doing it in the main conversation stuffs every tool "
-          "payload into the context and makes the whole session slower. Keep only "
-          "one or two read-only/simple edits inline. Do not use "
-          "`subagent_spawn(kind=complete-step)` in its place.");
+          "- `emit_steps` details: the host solves the dependency graph, launches "
+          "a NORMAL subagent per todo in dependency waves (in parallel where the "
+          "graph allows), then waits for all of them. Do not edit the todo list "
+          "while it runs: an id added mid-run is not in the graph and will not be "
+          "emitted. If a steer arrives during the wait, the wait is interrupted - "
+          "handle the steer, then call `subagent_waitall` to keep waiting "
+          "instead of doing those steps yourself.");
       // Work preferences (delegation/cadence) are NOT part of the prefix: the user
       // changes them mid-session, and a changed prefix drops the provider's prompt
       // cache from that line on. They are volatile, so they live in the runtime block.
@@ -741,6 +744,23 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
         ? "- **用户选择了「及时汇报」**（默认）：每完成一轮就汇报，然后等用户决定下一步。"
         : "- **The user chose \"report promptly\"** (default): report at the end "
           "of each round, then wait for the user's decision.");
+  }
+  std::string des = st.work_design.empty() ? in.work_design : st.work_design;
+  if (des.empty()) des = "model";
+  if (des == "user") {
+    lines.push_back(zh(in)
+        ? "- **用户选择了「用户指定」**：涉及架构、接口、命名、目录结构、交互形态这类"
+          "设计决定时，先问用户，不要自己定。实现细节（怎么循环、用什么容器）可以自己决定。"
+        : "- **The user chose \"user decides\"**: when a decision is about architecture, "
+          "interfaces, naming, directory layout or interaction shape, ASK the user "
+          "instead of deciding. Implementation detail (loops, containers) is yours.");
+  } else {
+    lines.push_back(zh(in)
+        ? "- **用户选择了「模型设计」**（默认）：设计细节由你自己决定并在汇报里说明理由，"
+          "不要为了设计选择反复询问用户。只在目标本身不明确时才问。"
+        : "- **The user chose \"model designs\"** (default): decide design details "
+          "yourself and explain the reasoning in the report; do not interrupt for "
+          "design choices. Ask only when the GOAL itself is unclear.");
   }
 
   // ONE compact status line above the details. The model repeatedly forgot

@@ -597,14 +597,18 @@ FS_TEST(main_context_recommends_step_delegation) {
   in.max_subagent_parallel = 4;
   in.max_subagent_depth = 3;
   std::string sys = AgentContext::build_system(in);
-  EXPECT_TRUE(sys.find("After planning, delegate") != std::string::npos);
-  EXPECT_TRUE(sys.find("complete-step") != std::string::npos);
+  EXPECT_TRUE(sys.find("Once the checklist exists") != std::string::npos);
+  EXPECT_TRUE(sys.find("complete_step") != std::string::npos);
   EXPECT_TRUE(sys.find("todoId") != std::string::npos);
+  // The anti-pattern rule is what makes the delegation mandatory rather than
+  // optional: without it the model picks the cheapest path (do it inline).
+  EXPECT_TRUE(sys.find("Anti-pattern") != std::string::npos);
   // Chinese variant carries the same instruction.
   ContextInput zh = in;
   zh.lang = ContextLang::kZh;
   std::string zsys = AgentContext::build_system(zh);
-  EXPECT_TRUE(zsys.find("规划完就必须派活") != std::string::npos);
+  EXPECT_TRUE(zsys.find("清单建好后") != std::string::npos);
+  EXPECT_TRUE(zsys.find("反模式") != std::string::npos);
 }
 
 // ---------- 工作偏好写在 runtime block（不重建前缀）----------
@@ -650,14 +654,15 @@ FS_TEST(main_context_explains_the_three_delegation_tools) {
   in.allow_subagents = true;
   std::string sys = AgentContext::build_system(in);
   EXPECT_TRUE(sys.find("research_step") != std::string::npos);
-  EXPECT_TRUE(sys.find("BEFORE the checklist") != std::string::npos);
+  EXPECT_TRUE(sys.find("BEFORE writing the todo") != std::string::npos);
   EXPECT_TRUE(sys.find("complete_step") != std::string::npos);
   EXPECT_TRUE(sys.find("emit_steps") != std::string::npos);
   ContextInput zh = in;
   zh.lang = ContextLang::kZh;
   std::string zsys = AgentContext::build_system(zh);
-  EXPECT_TRUE(zsys.find("三个派活工具") != std::string::npos);
+  EXPECT_TRUE(zsys.find("写 todo **之前**") != std::string::npos);
   EXPECT_TRUE(zsys.find("research_step") != std::string::npos);
+  EXPECT_TRUE(zsys.find("complete_step") != std::string::npos);
 }
 
 // ---------- 会话级可变内容只能出现在 runtime block ----------

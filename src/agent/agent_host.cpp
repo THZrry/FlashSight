@@ -505,6 +505,8 @@ ContextInput AgentHost::build_context(const std::string& sid, bool auto_mode,
     if (wd.is_string()) in.work_delegation = wd.get<std::string>();
     Json wc = deps_.setting("", "work.cadence", Json(""));
     if (wc.is_string()) in.work_cadence = wc.get<std::string>();
+    Json wds = deps_.setting("", "work.design", Json(""));
+    if (wds.is_string()) in.work_design = wds.get<std::string>();
   }
   in.os = platform_name();
   // GIT SUMMARY: CACHED, and never inside the backend lock.
@@ -602,6 +604,7 @@ RuntimeState AgentHost::collect_runtime(const std::string& sid) {
     st.memory = cit->second.memory;
     st.work_delegation = cit->second.work_delegation;
     st.work_cadence = cit->second.work_cadence;
+    st.work_design = cit->second.work_design;
   }
   return st;
 }
