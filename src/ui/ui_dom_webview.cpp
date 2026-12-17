@@ -1221,6 +1221,7 @@ LRESULT CALLBACK frameless_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ::SetFocus(child);
       }
     }
+    if (dbl) {
       g_suppress_toggle_until = ::GetTickCount64() + 400;
       // The exact message a native caption double-click delivers. DefWindowProc
       // performs the maximize/restore (including DWM animation); this keeps the

@@ -3911,3 +3911,10 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **提示词英文同步**：用户重写了中文准则（Agnet工作准则 / 核心概念 round-step-todo-plan / 以 plan 驱动轮次 / 三个派活工具的简洁版），英文段同步成同一结构。旧断言 `more than one tool call`、`Do not use research as a step` 改为新锚点。
   - **验证**：585 用例 5072 检查全过。
   - **未验证**：没有真实中转站断线复现。另外子代理报告 `agent_context.cpp` 期间被另一个进程（用户的编辑）反复改写，它"恢复"过一段工作流段落——我把那句注释改成中性的，保留与否由用户决定，没有替用户做取舍。
+
+<190>(FIX): 标题栏双击分支丢失 `if (dbl) {`，整个 wndproc 编译不过
+  - **现象**：用户贴的构建错误 `ui_dom_webview.cpp:1243: expected unqualified-id before 'if'`，随后 1248/1267/1270 连锁报错、`kResizeInitJs` 找不到（报错把后面的函数体吞进了上一个函数）。
+  - **根因**：`WM_LBUTTONUP` 分支里 `const bool dbl = g_title_dblclick;` 之后直接跟 `g_suppress_toggle_until = ...`，`if (dbl) {` 这一行在上一批编辑中丢了；末尾的 `} else if (...)` 因此多出一个右括号，把 `frameless_wndproc` 提前闭合，后面所有 `if (msg == ...)` 都成了文件作用域的非法语句。`git show HEAD` 确认坏代码已经进了提交（工作区与 HEAD 一致），不是本地未保存状态。
+  - **修法**：补回 `if (dbl) {`。双击路径（`g_suppress_toggle_until` + `WM_NCLBUTTONDBLCLK`）和单击 debug 分支恢复成互斥的两支。
+  - **验证**：`xmake build -r flashsight-web` 链接成功（`flashsight-web.exe`，71.9s）；`xmake build fs_tests` + 跑 `build/mingw/x86_64/release/fs_tests.exe` → 585 用例 5072 检查 0 失败。
+  - **教训**：上一批的“全量测试通过”不含 `flashsight-web` 目标 —— `fs_tests` 不编译 `ui_dom_webview.cpp`（它属于 `fs_ui_host_webview`），所以这个语法错误在测试里完全看不见。改 UI 层文件后必须同时构建 `flashsight-web`。
