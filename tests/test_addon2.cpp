@@ -1065,3 +1065,37 @@ FS_TEST(addon2_emit_steps_and_waitall_are_registered) {
   EXPECT_FALSE(props.contains("todoId"));
   EXPECT_FALSE(props.contains("step"));
 }
+
+// complete_step BLOCKS BY DEFAULT, but an EXPLICIT wait:false must survive.
+//
+// AgentLoop's parallel pre-pass spawns every blocking delegation in a reply with
+// `wait:false` and joins them afterwards. The tool used to overwrite that with
+// `req["wait"] = true` unconditionally, so the pre-pass spawned-and-blocked one
+// at a time and N independent steps cost sum(step) instead of max(step).
+FS_TEST(addon2_complete_step_keeps_an_explicit_wait_false) {
+  AgentHostDeps deps;
+  AgentHost host(std::move(deps));
+  host.register_builtin_tools(nullptr);
+  ToolRegistry& reg = host.tools();
+
+  // Capture what complete_step forwards to the host's subagent op.
+  Json seen = Json::object();
+  ToolContext ctx;
+  ctx.sid = "s_wait";
+  ctx.subagent_op = [&seen](const Json& a, Json*) -> FsResult {
+    seen = a;
+    return FsResult::success(Json{{"id", "sub_x"}});
+  };
+
+  // (1) No wait given -> the default is blocking.
+  FsResult r1 = reg.invoke(ctx, "complete_step", Json{{"task", "do it"}});
+  ASSERT_TRUE(r1.ok());
+  EXPECT_TRUE(jsonutil::get<bool>(seen, "wait", false));
+  EXPECT_EQ(jsonutil::get<std::string>(seen, "kind", ""), std::string("complete-step"));
+
+  // (2) An explicit wait:false is forwarded as-is (the pre-pass case).
+  FsResult r2 = reg.invoke(ctx, "complete_step",
+                           Json{{"task", "do it"}, {"wait", false}});
+  ASSERT_TRUE(r2.ok());
+  EXPECT_FALSE(jsonutil::get<bool>(seen, "wait", true));
+}

@@ -1316,8 +1316,7 @@ class UiApp {
   // answers and not three-second toasts that vanish before they can be read.
   void add_work_notice(const std::string& text);
   void pick_and_open_folder();
-  // 在文件管理器里打开当前会话的项目（侧栏 "+" 旁的文件夹按钮）。
-  void reveal_active_project();
+  void reveal_project(const std::string& pid);
   // The core of a send once the text is decided: optimistic echo, then
   // session.send. Split out because 编辑并重发 has to trim the old turn FIRST and
   // only then send, so its callback needs to run exactly this.

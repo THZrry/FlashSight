@@ -66,7 +66,8 @@ FsResult SubagentManager::spawn(const std::string& parent_sid, const std::string
                                 const std::string& task, const std::string& model,
                                 const std::string& cwd, int depth, int64_t timeout_ms,
                                 std::string* out_id,
-                                const std::function<bool()>& cancel) {
+                                const std::function<bool()>& cancel,
+                                bool wait_for_slot) {
   if (depth > opts_.max_depth) {
     return FsResult::error(ErrCode::kSubagentDepth, "subagent depth exceeded");
   }
@@ -82,6 +83,11 @@ FsResult SubagentManager::spawn(const std::string& parent_sid, const std::string
   // that clock is unreachable - the wait then spins forever. The budget is wall
   // time by definition, so it is measured with wall time.
   if (running_count(parent_sid) >= opts_.max_parallel) {
+    // The caller already waited for a slot outside its own lock: it must not
+    // wait again here (this call is made while that lock is held).
+    if (!wait_for_slot) {
+      return FsResult::error(ErrCode::kBusy, "subagent parallel limit reached");
+    }
     const auto started = std::chrono::steady_clock::now();
     const int64_t budget = opts_.spawn_wait_ms;
     for (;;) {

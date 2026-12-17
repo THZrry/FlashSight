@@ -560,7 +560,20 @@ ContextInput AgentHost::build_context(const std::string& sid, bool auto_mode,
 }
 
 RuntimeState AgentHost::collect_runtime(const std::string& sid) {
-  // *** MUST take the host lock. ***
+  // DISK READS FIRST, WITHOUT THE LOCK.
+  //
+  // The plan document and the saved checklist are files. Reading them while
+  // holding the host lock (which is shared with FsApi) meant every other
+  // session's request - interrupt, loopState, steering - queued behind a
+  // directory scan + JSON parse that happens on EVERY round. That is one of the
+  // "all open sessions freeze" paths.
+  Json plan = Json::object();
+  if (deps_.plan_get) {
+    plan = deps_.plan_get(sid);
+    if (!plan.is_object()) plan = Json::object();
+  }
+  preload_todos(sid);
+  // *** The rest MUST take the host lock. ***
   //
   // This runs on the TURN thread (AgentLoop::runtime_block), while subagent
   // threads concurrently insert into `subagents_.records_` and `todos_`. Reading
@@ -571,11 +584,7 @@ RuntimeState AgentHost::collect_runtime(const std::string& sid) {
   std::lock_guard<std::recursive_mutex> host_lock(lock());
   RuntimeState st;
   st.now_ms = deps_.clock ? deps_.clock->now_ms() : WallClock().now_ms();
-  if (deps_.plan_get) {
-    Json p = deps_.plan_get(sid);
-    if (p.is_object()) st.plan = p;
-  }
-  hydrate_todos(sid);
+  st.plan = plan;
   st.todos = todos_.to_json(sid);
   for (auto& r : subagents_.list_for_sid(sid)) {
     if (r.status != SubagentStatus::kRunning) continue;  // finished ones already reported
@@ -767,11 +776,12 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       // matter what, so "spawn one step, get its answer, then spawn the next"
       // was impossible from the model's side (it had to guess with follow_up).
       bool wait = jsonutil::get<bool>(args, "wait", false);
-      // complete-step IS the current task advancing: it must block and return
-      // its summary. A non-blocking default forced the model to poll/follow-up,
-      // which it rarely did - so it kept doing the steps inline, which is
-      // exactly the context cost delegation exists to avoid.
-      if (kind == "complete-step") wait = true;
+      // complete-step blocks BY DEFAULT - but only when the caller did not say
+      // otherwise. The loop's parallel pre-pass spawns the SAME call with an
+      // explicit wait:false and joins it later; forcing wait here made that
+      // pre-pass a no-op (every spawn blocked), so N independent steps cost
+      // sum(step) instead of max(step).
+      if (kind == "complete-step" && !args.contains("wait")) wait = true;
       std::string id;
       // Already spawned by AgentLoop's parallel pre-pass: do NOT spawn a second
       // one, just wait for the existing subagent. This is what makes several
@@ -916,10 +926,10 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       }
       // Build the TodoItem list the solver consumes, using the todo texts when
       // we have them so a subagent's task is the real task description.
+      preload_todos(sid);  // file IO, outside the lock
       std::vector<TodoItem> items;
       {
         std::lock_guard<std::recursive_mutex> host_lock(lock());
-        hydrate_todos(sid);
         std::vector<TodoItem> all = todos_.list(sid);
         for (Json::const_iterator it = deps.begin(); it != deps.end(); ++it) {
           TodoItem t;
@@ -1139,116 +1149,148 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
 }
 
 // 进程（todo）操作：owner 为会话 sid 或子代理 id（addon2：子代理独立进程树）
+//
+// STATE UNDER THE LOCK, DISK AND EVENTS OUTSIDE IT.
+//
+// Every op used to run save_todos() (a file write) and emit() while holding the
+// host lock - the mutex shared with FsApi. A checklist tweak therefore blocked
+// every other session's interrupt / loopState / steering for the duration of a
+// disk write, and the UI froze on "请求中". The mutation is O(n) in memory; the
+// persistence and the broadcast are not, so they moved out.
 FsResult AgentHost::todo_op(const std::string& owner, const Json& args) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
-  hydrate_todos(owner);
-  std::string op = jsonutil::get<std::string>(args, "op", "");
-  int64_t now = deps_.clock ? deps_.clock->now_ms() : 0;
-  if (op == "add") {
-    std::vector<std::string> tasks;
-    std::string single = jsonutil::get<std::string>(args, "task", "");
-    if (!single.empty()) tasks.push_back(single);
-    if (args.contains("tasks") && args["tasks"].is_array()) {
-      for (auto& t : args["tasks"]) {
-        if (t.is_string() && !t.get<std::string>().empty()) {
-          tasks.push_back(t.get<std::string>());
+  // The saved list is read once per owner, and that read is file IO: do it
+  // before taking the lock.
+  preload_todos(owner);
+  FsResult out = FsResult::success();
+  bool changed = false;  // the persisted list changed -> save + broadcast
+  bool cleared = false;  // the list is gone -> broadcast an empty list
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    std::string op = jsonutil::get<std::string>(args, "op", "");
+    int64_t now = deps_.clock ? deps_.clock->now_ms() : 0;
+    if (op == "add") {
+      std::vector<std::string> tasks;
+      std::string single = jsonutil::get<std::string>(args, "task", "");
+      if (!single.empty()) tasks.push_back(single);
+      if (args.contains("tasks") && args["tasks"].is_array()) {
+        for (auto& t : args["tasks"]) {
+          if (t.is_string() && !t.get<std::string>().empty()) {
+            tasks.push_back(t.get<std::string>());
+          }
         }
       }
-    }
-    if (tasks.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty task");
-    // Dependencies (ids of earlier items). Empty = start immediately. A batch
-    // add shares the same dependency list; per-item deps go through a separate
-    // call when the graph is more than "all of these wait for that one".
-    std::vector<int> deps;
-    if (args.contains("deps") && args["deps"].is_array()) {
-      for (auto& d : args["deps"]) {
-        if (d.is_number()) deps.push_back(static_cast<int>(d.get<int64_t>()));
+      if (tasks.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty task");
+      // Dependencies (ids of earlier items). Empty = start immediately. A batch
+      // add shares the same dependency list; per-item deps go through a separate
+      // call when the graph is more than "all of these wait for that one".
+      std::vector<int> deps;
+      if (args.contains("deps") && args["deps"].is_array()) {
+        for (auto& d : args["deps"]) {
+          if (d.is_number()) deps.push_back(static_cast<int>(d.get<int64_t>()));
+        }
       }
-    }
-    Json ids = Json::array();
-    for (size_t i = 0; i < tasks.size(); ++i) {
-      ids.push_back(todos_.add(owner, tasks[i], deps));
-    }
-    // A checklist does NOT touch the plan: they are different layers now. The
-    // plan is the document that says what the whole job is; the list is this
-    // round's tasks derived from it. (Batch 49 cleared the plan here, which was
-    // the "same thing, newer wins" confusion - the user rejected it.)
-    save_todos(owner);
-    emit("todo.updated", Json{{"owner", owner}, {"items", todos_.to_json(owner)}});
-    // Compact result: the full list was already returned by every add and ate
-    // the context. The model can call todo_list when it actually needs the text.
-    Json res = Json{{"ids", ids},
-                    {"added", static_cast<int64_t>(ids.size())},
-                    {"pending", todos_.pending_count(owner)},
-                    {"total", static_cast<int64_t>(todos_.to_json(owner).size())}};
-    // Backward-compatible single-id field for direct callers and older tests.
-    if (ids.size() > 0) res["id"] = ids[0];
-    return FsResult::success(res);
-  }
-  if (op == "list") {
-    return FsResult::success(
-        Json{{"items", todos_.to_json(owner)}, {"pending", todos_.pending_count(owner)}});
-  }
-  if (op == "check") {
-    int id = static_cast<int>(jsonutil::get_int(args, "id", 0));
-    bool done = jsonutil::get<bool>(args, "done", true);
-    if (!todos_.check(owner, id, done, now)) {
-      // An OLD id (the list was cleared/erased) is a state, not an error: the
-      // model gets done/pending/dismissed instead of "todo item not found".
-      std::string last;
-      if (todos_.last_status(owner, id, &last)) {
-        return FsResult::success(Json{{"id", id},
-                                      {"status", last},
-                                      {"done", last == "done"},
-                                      {"pending", todos_.pending_count(owner)},
-                                      {"total",
-                                       static_cast<int64_t>(todos_.to_json(owner).size())}});
+      Json ids = Json::array();
+      for (size_t i = 0; i < tasks.size(); ++i) {
+        ids.push_back(todos_.add(owner, tasks[i], deps));
       }
-      return FsResult::error(ErrCode::kNotFound, "todo item not found");
+      // A checklist does NOT touch the plan: they are different layers now. The
+      // plan is the document that says what the whole job is; the list is this
+      // round's tasks derived from it. (Batch 49 cleared the plan here, which was
+      // the "same thing, newer wins" confusion - the user rejected it.)
+      changed = true;
+      // Compact result: the full list was already returned by every add and ate
+      // the context. The model can call todo_list when it actually needs the text.
+      Json res = Json{{"ids", ids},
+                      {"added", static_cast<int64_t>(ids.size())},
+                      {"pending", todos_.pending_count(owner)},
+                      {"total", static_cast<int64_t>(todos_.to_json(owner).size())}};
+      // Backward-compatible single-id field for direct callers and older tests.
+      if (ids.size() > 0) res["id"] = ids[0];
+      out = FsResult::success(res);
+    } else if (op == "list") {
+      out = FsResult::success(
+          Json{{"items", todos_.to_json(owner)}, {"pending", todos_.pending_count(owner)}});
+    } else if (op == "check") {
+      int id = static_cast<int>(jsonutil::get_int(args, "id", 0));
+      bool done = jsonutil::get<bool>(args, "done", true);
+      if (!todos_.check(owner, id, done, now)) {
+        // An OLD id (the list was cleared/erased) is a state, not an error: the
+        // model gets done/pending/dismissed instead of "todo item not found".
+        std::string last;
+        if (todos_.last_status(owner, id, &last)) {
+          out = FsResult::success(Json{{"id", id},
+                                       {"status", last},
+                                       {"done", last == "done"},
+                                       {"pending", todos_.pending_count(owner)},
+                                       {"total",
+                                        static_cast<int64_t>(todos_.to_json(owner).size())}});
+        } else {
+          out = FsResult::error(ErrCode::kNotFound, "todo item not found");
+        }
+      } else {
+        // A completed list STAYS: the backend keeps the task list for the whole
+        // task, and the next round starts from it (all-done is still useful
+        // context and the user can see what was done). Only `erase`/`clear`
+        // remove it.
+        changed = true;
+        out = FsResult::success(Json{{"id", id},
+                                     {"status", done ? "done" : "pending"},
+                                     {"done", done},
+                                     {"pending", todos_.pending_count(owner)},
+                                     {"total",
+                                      static_cast<int64_t>(todos_.to_json(owner).size())}});
+      }
+    } else if (op == "erase") {
+      int id = static_cast<int>(jsonutil::get_int(args, "id", 0));
+      if (!todos_.erase(owner, id)) {
+        out = FsResult::error(ErrCode::kNotFound, "todo item not found");
+      } else {
+        // Erasing changes the list too - without the event the panel kept
+        // showing the removed row until something else refreshed it.
+        changed = true;
+        out = FsResult::success(Json{{"removed", id},
+                                     {"pending", todos_.pending_count(owner)},
+                                     {"total",
+                                      static_cast<int64_t>(todos_.to_json(owner).size())}});
+      }
+    } else if (op == "clear") {
+      int dismissed = todos_.pending_count(owner);  // unfinished = dismissed
+      todos_.clear(owner);
+      changed = true;
+      cleared = true;
+      out = FsResult::success(Json{{"pending", 0}, {"total", 0},
+                                   {"dismissed", dismissed}});
+    } else {
+      out = FsResult::error(ErrCode::kInvalidArg, "unknown todo op: " + op);
     }
-    // A completed list STAYS: the backend keeps the task list for the whole
-    // task, and the next round starts from it (all-done is still useful context
-    // and the user can see what was done). It is only removed by `erase`/`clear`.
-    save_todos(owner);
-    emit("todo.updated", Json{{"owner", owner}, {"items", todos_.to_json(owner)}});
-    return FsResult::success(Json{{"id", id},
-                                  {"status", done ? "done" : "pending"},
-                                  {"done", done},
-                                  {"pending", todos_.pending_count(owner)},
-                                  {"total", static_cast<int64_t>(todos_.to_json(owner).size())}});
   }
-  if (op == "erase") {
-    int id = static_cast<int>(jsonutil::get_int(args, "id", 0));
-    if (!todos_.erase(owner, id)) {
-      return FsResult::error(ErrCode::kNotFound, "todo item not found");
+  if (changed) {
+    // Snapshot under the lock, persist and broadcast without it.
+    Json items = Json::array();
+    {
+      std::lock_guard<std::recursive_mutex> host_lock(lock());
+      items = todos_.to_json(owner);
     }
-    // Erasing changes the list too - without this event the panel kept showing
-    // the removed row until something else refreshed it.
-    save_todos(owner);
-    emit("todo.updated", Json{{"owner", owner}, {"items", todos_.to_json(owner)}});
-    return FsResult::success(Json{{"removed", id},
-                                  {"pending", todos_.pending_count(owner)},
-                                  {"total", static_cast<int64_t>(todos_.to_json(owner).size())}});
+    if (deps_.todo_save) deps_.todo_save(owner, items);
+    emit("todo.updated", Json{{"owner", owner}, {"items", cleared ? Json::array() : items}});
   }
-  if (op == "clear") {
-    int dismissed = todos_.pending_count(owner);  // unfinished = dismissed
-    todos_.clear(owner);
-    save_todos(owner);
-    emit("todo.updated", Json{{"owner", owner}, {"items", Json::array()}});
-    return FsResult::success(Json{{"pending", 0}, {"total", 0},
-                                  {"dismissed", dismissed}});
-  }
-  return FsResult::error(ErrCode::kInvalidArg, "unknown todo op: " + op);
+  return out;
 }
 
-void AgentHost::hydrate_todos(const std::string& owner) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
-  if (owner.empty() || todos_hydrated_.count(owner)) return;
-  // Mark first: an owner with no saved list must not re-read on every call.
-  todos_hydrated_.insert(owner);
+void AgentHost::preload_todos(const std::string& owner) {
+  if (owner.empty()) return;
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    if (todos_hydrated_.count(owner)) return;
+    // Mark first: an owner with no saved list must not re-read on every call,
+    // and two threads must not both read the same file.
+    todos_hydrated_.insert(owner);
+  }
   if (!deps_.todo_load) return;
-  Json items = deps_.todo_load(owner);
-  if (items.is_array() && !items.empty()) todos_.restore(owner, items);
+  Json items = deps_.todo_load(owner);  // file IO, deliberately unlocked
+  if (!items.is_array() || items.empty()) return;
+  std::lock_guard<std::recursive_mutex> host_lock(lock());
+  todos_.restore(owner, items);
 }
 
 void AgentHost::save_todos(const std::string& owner) {
@@ -1261,9 +1303,13 @@ int AgentHost::todo_pending(const std::string& owner) const {
 }
 
 FsResult AgentHost::request_compress(const std::string& sid) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
-  AgentLoop& loop = loop_for(sid, false);
-  loop.request_compress();
+  // The flag is host state; the EVENT is a UI callback. Delivering it under the
+  // lock blocked every other session on an arbitrary sink.
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    AgentLoop& loop = loop_for(sid, false);
+    loop.request_compress();
+  }
   emit("context.compressRequested", Json{{"sid", sid}});
   return FsResult::success();
 }
@@ -1713,20 +1759,35 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   // Reap first: finished threads hold their stacks until joined, and the vector
   // below is appended to on every spawn.
   reap_subagent_threads();
-  // WAIT FOR A SLOT OUTSIDE THE HOST LOCK.
+  // WAIT FOR A SLOT OUTSIDE THE HOST LOCK, THEN CLAIM IT.
   //
-  // `spawn()` now waits when the parallel ceiling is reached. Doing that under
-  // the host lock would block every other call (steering, loopState, panel
-  // loads) for the whole wait - the exact freeze this design exists to prevent.
-  // So the wait happens here, unlocked, and the locked section only does the
-  // Wall time, not the injectable Clock: a test can hand us a clock that never
-  // advances, which would make the deadline unreachable and spin forever.
+  // `spawn()` waits when the parallel ceiling is reached. Doing that under the
+  // host lock would block every other call (steering, loopState, panel loads) for
+  // the whole wait - and the slot is freed by a completion thread that needs that
+  // same lock, so it was a real deadlock, not just a stall.
+  //
+  // So the wait happens here, unlocked. spawn() is then called with
+  // wait_for_slot=false: if another thread took the slot in between, it reports
+  // kBusy and this loop goes back to waiting instead of sleeping under the lock.
+  //
+  // The deadline uses WALL time, not the injectable Clock: a test can hand us a
+  // clock that never advances, which would make the deadline unreachable.
   const int64_t wait_ms = subagents_.options().spawn_wait_ms;
   const auto started = std::chrono::steady_clock::now();
+  std::string id;
   for (;;) {
+    bool slot_free = false;
     {
       std::lock_guard<std::recursive_mutex> host_lock(lock());
-      if (subagents_.running_count(sid) < subagents_.options().max_parallel) break;
+      slot_free = subagents_.running_count(sid) < subagents_.options().max_parallel;
+    }
+    if (slot_free) {
+      std::lock_guard<std::recursive_mutex> host_lock(lock());
+      FsResult r = subagents_.spawn(sid, kind, task, model, "", depth, timeout_ms, &id,
+                                    nullptr, /*wait_for_slot=*/false);
+      if (r.ok()) break;
+      if (r.code != ErrCode::kBusy) return r;
+      // Lost the race for the slot: fall through and wait again.
     }
     if (wait_ms > 0) {
       const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1743,10 +1804,6 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
-  std::string id;
-  FsResult r = subagents_.spawn(sid, kind, task, model, "", depth, timeout_ms, &id);
-  if (!r.ok()) return r;
   if (out_id) *out_id = id;
   // `parentId` + `depth` travel with the event so the panel can draw the
   // nesting: a subagent spawned by a subagent has that agent as its parent.
@@ -1759,6 +1816,9 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     const SubagentRecord* self = subagents_.find(id);
     if (self) parent_agent = self->parent_sid;
   }
+  // Emitted WITHOUT the host lock: deps_.event is the UI/event sink, and
+  // delivering it under the lock made every spawn hold the mutex across an
+  // arbitrary callback.
   emit("subagent.started", Json{{"sid", sid}, {"id", id}, {"kind", kind},
                                 {"task", task}, {"parentId", parent_agent},
                                 {"depth", depth}});
@@ -1846,11 +1906,14 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
           subagent_steps_.erase(it);
         }
       }
-      int64_t todo_id = jsonutil::get_int(step_snapshot, "todoId", 0);
-      if (todo_id > 0) {
-        Json targs = Json{{"op", "check"}, {"id", todo_id}, {"done", true}};
-        todo_op(parent, targs);
-      }
+    }
+    // OUTSIDE the lock: todo_op persists the checklist (file write) and emits,
+    // and this thread would otherwise still be holding the host lock while a
+    // disk write and a UI callback run - which blocks every other session.
+    int64_t todo_id = jsonutil::get_int(step_snapshot, "todoId", 0);
+    if (todo_id > 0) {
+      Json targs = Json{{"op", "check"}, {"id", todo_id}, {"done", true}};
+      todo_op(parent, targs);
     }
     Json payload = Json{{"sid", parent}, {"id", sub_id}, {"kind", sub_kind},
                         {"summary", summary}, {"task", sub_task},
@@ -2268,8 +2331,8 @@ std::string AgentHost::loop_state(const std::string& sid) const {
 }
 
 Json AgentHost::todos_for(const std::string& sid) {
+  preload_todos(sid);  // file IO outside the lock
   std::lock_guard<std::recursive_mutex> host_lock(lock());
-  hydrate_todos(sid);
   return todos_.to_json(sid);
 }
 

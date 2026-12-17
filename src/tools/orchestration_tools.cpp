@@ -216,7 +216,11 @@ void register_orchestration_tools(ToolRegistry* registry) {
         Json req = args;
         req["op"] = "spawn";
         req["kind"] = "complete-step";
-        req["wait"] = true;
+        // Blocking is the DEFAULT, not a forced override: AgentLoop's parallel
+        // pre-pass calls this same tool with an explicit wait:false to spawn
+        // several steps up front and join them afterwards. Overriding that here
+        // turned every pre-spawned step back into a blocking one.
+        if (!req.contains("wait")) req["wait"] = true;
         return need(ctx, ctx.subagent_op, req);
       });
   }

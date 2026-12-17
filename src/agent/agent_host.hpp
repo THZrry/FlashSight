@@ -204,7 +204,11 @@ class AgentHost {
   int todo_pending(const std::string& owner) const;
   TodoStore& todos() { return todos_; }
   // Load this owner's persisted checklist once (no-op after that).
-  void hydrate_todos(const std::string& owner);
+  //
+  // The disk read happens WITHOUT the host lock: that mutex is shared with FsApi
+  // and every other session's interrupt / loopState / steering would queue behind
+  // a file read + JSON parse.
+  void preload_todos(const std::string& owner);
   void save_todos(const std::string& owner);
 
   // ----- skill（addon2：中英双语，按需加载）-----

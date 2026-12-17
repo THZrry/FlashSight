@@ -137,7 +137,7 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
   std::vector<std::string> out;
 
   if (zh(in)) {
-    out.push_back("## 【准则】Agnet工作准则");
+    out.push_back("## 【准则】Agent 工作准则");
     out.push_back("- 核心概念：");
     out.push_back(
         "  - round(轮): 一个轮次\n"
@@ -157,7 +157,8 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
         "本轮结束时在最终回复里明确报告这些未决点，让用户决定。只有确实没有任何安全下一步时"
         "才调用 auto_stop（强制停止自动续跑；平常不要用）。");
     out.push_back(
-        "- 自动模式一轮使用research_step调研并根据结果生成todo，并且使用complete_step串行或emi_steps并行实现");
+        "- 自动模式一轮使用 research_step 调研并根据结果生成 todo，"
+        "再用 complete_step 串行或 emit_steps 并行实现");
     out.push_back(
         "- 先调查再动手：不确定的事实用 read_file / find_files / terminal 去确认，"
         "不要用\"应该\"\"通常\"代替验证。");
@@ -896,7 +897,8 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
   return sanitize_utf8(join_lines(lines));
 }
 
-std::string AgentContext::wrap_user_turn(const std::string& runtime,                                         const std::string& text) {
+std::string AgentContext::wrap_user_turn(const std::string& runtime,
+                                        const std::string& text) {
   if (runtime.empty()) return text;
   return "<runtime>\n" + runtime + "\n</runtime>\n\n<user>\n" + text + "\n</user>";
 }

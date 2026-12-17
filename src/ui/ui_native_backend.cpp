@@ -24,6 +24,11 @@ thread_local int g_in_backend_call = 0;
 // call queued behind the turns and the window showed stale state.
 constexpr int kMaxWorkers = 8;
 constexpr int kMaxControlWorkers = 4;
+// Continuations (session.continue / session.resume) run a whole turn, so they
+// get their own lane: sized like control, never shared with it (a continuation
+// must not hold a control slot - 中止 has to stay instant) and never shared with
+// the pool (which is where they used to wait behind other sessions' turns).
+constexpr int kMaxContinuationWorkers = 4;
 // The query lane's cap. Read-only panel loads (model list, a tab switch, the
 // subagent list) run here so a turn cannot block them; four covers a session
 // open, which fires info + turns + terminals + todos at once.
@@ -85,7 +90,21 @@ bool NativeBackend::is_control_method(const std::string& m) {
          m == "steering.edit" || m == "steering.erase" ||
          m == "steering.take" || m == "steering.reorder";
 }
-
+// CONTINUATIONS (session.continue / session.resume) are turns: the call does not
+// return until the whole model round trip is over. That makes them unfit for
+// BOTH other lanes:
+//
+//   * the shared pool is where they used to sit, and it is precisely what they
+//     ended up waiting for - with two sessions running, every worker was inside
+//     a turn and 继续 sat behind them ("点了继续没反应"),
+//   * the control lane would be worse: four continuations would hold all four
+//     control workers for minutes and 中止 itself would queue behind them - the
+//     exact failure that lane exists to prevent.
+//
+// So they get a lane of their own, sized like control and never shared.
+bool NativeBackend::is_continuation_method(const std::string& m) {
+  return m == "session.continue" || m == "session.resume";
+}
 // READ-ONLY QUERIES get their own lane too.
 //
 // A turn holds a worker for MINUTES. Everything the UI reads WHILE a turn runs
@@ -171,6 +190,15 @@ NativeBackend::~NativeBackend() {
   }
   ctrl_workers_.clear();
   {
+    std::lock_guard<std::mutex> lk(cont_mu_);
+    cont_quit_ = true;
+  }
+  cont_cv_.notify_all();
+  for (size_t i = 0; i < cont_workers_.size(); ++i) {
+    if (cont_workers_[i].joinable()) cont_workers_[i].join();
+  }
+  cont_workers_.clear();
+  {
     std::lock_guard<std::mutex> lk(net_mu_);
     net_quit_ = true;
   }
@@ -252,6 +280,10 @@ void NativeBackend::call_async(const std::string& method, const Json& args,
     enqueue_control(std::move(j));
     return;
   }
+  if (is_continuation_method(method)) {
+    enqueue_continuation(std::move(j));
+    return;
+  }
   if (is_net_method(method)) {
     enqueue_net(std::move(j));
     return;
@@ -290,6 +322,18 @@ void NativeBackend::enqueue_control(Job job) {
   ctrl_cv_.notify_all();
 }
 
+void NativeBackend::enqueue_continuation(Job job) {
+  std::lock_guard<std::mutex> lk(cont_mu_);
+  cont_jobs_.push_back(std::move(job));
+  ++active_cont_;
+  // Same growth rule as the other lanes: a continuation for session B must not
+  // wait for the one session A is running.
+  if (static_cast<int>(cont_workers_.size()) < kMaxContinuationWorkers &&
+      static_cast<int>(cont_workers_.size()) < static_cast<int>(cont_jobs_.size())) {
+    cont_workers_.push_back(std::thread([this]() { continuation_main(); }));
+  }
+  cont_cv_.notify_all();
+}
 void NativeBackend::enqueue_query(Job job) {
   std::lock_guard<std::mutex> lk(query_mu_);
   query_jobs_.push_back(std::move(job));
@@ -316,6 +360,21 @@ void NativeBackend::enqueue_net(Job job) {
   net_cv_.notify_all();
 }
 
+// Runs one job and queues its result for poll(). Every lane shares this: the
+// lanes differ only in WHICH queue a job waits in, never in how it is run.
+void NativeBackend::run_job(Job& job) {
+  BackendResult r = call(job.method, job.args);
+  Item item;
+  item.is_event = false;
+  item.name = job.method;
+  item.payload = r.data;
+  item.ok = r.ok;
+  item.code = r.code;
+  item.message = r.message;
+  item.done = job.done;
+  push(std::move(item));
+}
+
 void NativeBackend::query_main() {
   for (;;) {
     Job job;
@@ -326,16 +385,7 @@ void NativeBackend::query_main() {
       job = std::move(query_jobs_.front());
       query_jobs_.pop_front();
     }
-    BackendResult r = call(job.method, job.args);
-    Item item;
-    item.is_event = false;
-    item.name = job.method;
-    item.payload = r.data;
-    item.ok = r.ok;
-    item.code = r.code;
-    item.message = r.message;
-    item.done = job.done;
-    push(std::move(item));
+    run_job(job);
     --active_query_;
   }
 }
@@ -350,16 +400,7 @@ void NativeBackend::net_main() {
       job = std::move(net_jobs_.front());
       net_jobs_.pop_front();
     }
-    BackendResult r = call(job.method, job.args);
-    Item item;
-    item.is_event = false;
-    item.name = job.method;
-    item.payload = r.data;
-    item.ok = r.ok;
-    item.code = r.code;
-    item.message = r.message;
-    item.done = job.done;
-    push(std::move(item));
+    run_job(job);
     --active_net_;
   }
 }
@@ -374,20 +415,25 @@ void NativeBackend::control_main() {
       job = std::move(ctrl_jobs_.front());
       ctrl_jobs_.pop_front();
     }
-    BackendResult r = call(job.method, job.args);
-    Item item;
-    item.is_event = false;
-    item.name = job.method;
-    item.payload = r.data;
-    item.ok = r.ok;
-    item.code = r.code;
-    item.message = r.message;
-    item.done = job.done;
-    push(std::move(item));
+    run_job(job);
     --active_ctrl_;
   }
 }
 
+void NativeBackend::continuation_main() {
+  for (;;) {
+    Job job;
+    {
+      std::unique_lock<std::mutex> lk(cont_mu_);
+      cont_cv_.wait(lk, [this]() { return cont_quit_ || !cont_jobs_.empty(); });
+      if (cont_quit_ && cont_jobs_.empty()) return;
+      job = std::move(cont_jobs_.front());
+      cont_jobs_.pop_front();
+    }
+    run_job(job);
+    --active_cont_;
+  }
+}
 void NativeBackend::spawn_worker() {
   // Spawned under job_mu_ by the caller's bookkeeping; the thread itself only
   // reads the queue.
@@ -408,16 +454,7 @@ void NativeBackend::worker_main() {
       job = std::move(jobs_.front());
       jobs_.pop_front();
     }
-    BackendResult r = call(job.method, job.args);
-    Item item;
-    item.is_event = false;
-    item.name = job.method;
-    item.payload = r.data;
-    item.ok = r.ok;
-    item.code = r.code;
-    item.message = r.message;
-    item.done = job.done;
-    push(std::move(item));
+    run_job(job);
     --active_jobs_;
   }
 }
@@ -456,11 +493,32 @@ void NativeBackend::poll() {
 }
 
 void NativeBackend::wait_idle() {
+  // Every lane, not just the pool: a continuation or a panel load is also
+  // "in flight", and a caller that waits only for jobs_ would join a thread
+  // that is still inside a turn.
   for (;;) {
+    bool busy = false;
     {
       std::lock_guard<std::mutex> lk(job_mu_);
-      if (jobs_.empty() && active_jobs_.load() == 0) break;
+      busy = !jobs_.empty() || active_jobs_.load() != 0;
     }
+    {
+      std::lock_guard<std::mutex> lk(ctrl_mu_);
+      busy = busy || !ctrl_jobs_.empty() || active_ctrl_.load() != 0;
+    }
+    {
+      std::lock_guard<std::mutex> lk(cont_mu_);
+      busy = busy || !cont_jobs_.empty() || active_cont_.load() != 0;
+    }
+    {
+      std::lock_guard<std::mutex> lk(query_mu_);
+      busy = busy || !query_jobs_.empty() || active_query_.load() != 0;
+    }
+    {
+      std::lock_guard<std::mutex> lk(net_mu_);
+      busy = busy || !net_jobs_.empty() || active_net_.load() != 0;
+    }
+    if (!busy) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
 }

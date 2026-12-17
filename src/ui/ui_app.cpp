@@ -7294,9 +7294,6 @@ VNodePtr UiApp::build_nav_rail() {
   head.add(comp::icon_button("square-plus", tr("新建"), [this](const std::string&) {
     open_new_tab();
   }));
-  // 打开项目文件夹：紧跟在“+”后面（用户的位置要求）。
-  head.add(comp::icon_button("folder-open", tr("在资源管理器中打开项目"),
-                             [this](const std::string&) { reveal_active_project(); }));
   head.add(comp::icon_button("magnifying-glass", tr("搜索"), [this](const std::string&) {
     update([&](AppState& s) { s.home_tab = 3; });
     show("home");
@@ -7340,11 +7337,15 @@ VNodePtr UiApp::build_nav_rail() {
   // 排序：导航栏会越来越长，没有排序只能靠肉眼找。搜索不在这里——见上面
   // 放大镜的说明（左栏太窄，输入框会把标题挤没）。
   size_t nav_hits = 0;
+  size_t nav_groups = 0;  // project headers rendered (even with no sessions)
   for (size_t i = 0; i < st_.projects.size(); ++i) {
     const ProjectCard& p = st_.projects[i];
     std::vector<ProjectCard::SessionRow> rows;
     for (size_t k = 0; k < p.sessions.size(); ++k) rows.push_back(p.sessions[k]);
-    if (rows.empty()) continue;
+    // A project with no sessions still gets its header: the header carries the
+    // two actions (新建会话 / 打开文件夹) and a project you just opened has no
+    // sessions yet - skipping it made the project invisible until the first
+    // session existed, and its 打开文件夹 button with it.
     // sort: 最近 (default, already sorted by backend) / 名称 / 状态
     if (st_.session_sort == "title") {
       std::stable_sort(rows.begin(), rows.end(),
@@ -7377,6 +7378,10 @@ VNodePtr UiApp::build_nav_rail() {
     });
     plus.cls("nav-proj-add");
     ph.add(plus);
+    H rev = comp::icon_button("folder-open", tr("在资源管理器中打开") + " " + p.name,
+                              [this, pid](const std::string&) { reveal_project(pid); });
+    rev.cls("nav-proj-reveal");
+    ph.add(rev);
     grp.add(ph);
     // Per-project collapse: the control is the LAST row of the project list
     // (the user asked for 展开/收起 at the list end, not in the header).
@@ -7435,9 +7440,14 @@ VNodePtr UiApp::build_nav_rail() {
       grp.add(tg);
     }
     body.add(grp);
+    ++nav_groups;
   }
-  if (nav_hits == 0 && !st_.projects.empty()) {
-    body.add(el("div", "nav-empty").text(tr("没有匹配的会话")));
+  // Only when NOTHING is listed: a project with no sessions still renders its
+  // header (it carries 新建会话 / 打开文件夹), so "没有匹配的会话" would be wrong
+  // there - the rail is not empty, it just has no sessions yet.
+  if (nav_groups == 0) {
+    body.add(el("div", "nav-empty").text(
+        st_.projects.empty() ? tr("还没有项目") : tr("没有匹配的会话")));
   }
   rail.add(body);
 
@@ -7857,11 +7867,7 @@ VNodePtr UiApp::build_home_projects() {
     actions.add(mk);
     if (!pid.empty()) {
       H reveal = comp::icon_button("folder-open", tr("在资源管理器中打开"),
-                                   [this, pid](const std::string&) {
-        call_async("project.reveal", Json{{"pid", pid}}, [this](const BackendResult& r) {
-          if (!r.ok) toast(tr("无法打开文件管理器"));
-        });
-      });
+                                   [this, pid](const std::string&) { reveal_project(pid); });
       actions.add(reveal);
       H rm = comp::icon_button("trash", tr("移出列表（不删除文件）"),
                                [this, pid](const std::string&) {
@@ -9384,10 +9390,9 @@ VNodePtr UiApp::build_session() {
       wrap.add(dismiss);
       H pop = el("div", "pref-menu");
       pop.key("pref-menu");
-      // One ROW per axis: axis name on the left, the current value as a
-      // left/right switch on the right. The old layout stacked every option of
-      // every axis as a menu item, which read like one long select and hid the
-      // fact that the axes are independent.
+      // 每轴一块：第一行是轴标题，第二行是横向排开的全部选项（RadioButton 形态）。
+      // 旧版一行一个轴、右侧左右箭头切当前值，读起来像下拉框：看不出有几个选项，
+      // 也看不出这些轴是彼此独立的。
       struct AxisRow {
         const char* axis;
         const char* label;
@@ -9413,46 +9418,36 @@ VNodePtr UiApp::build_session() {
             ax.axis[0] == 'd' && ax.axis[1] == 'e' && ax.axis[2] == 'l'
                 ? st_.pref_delegation
                 : (ax.axis[1] == 'a' ? st_.pref_cadence : st_.pref_design);
-        int idx = 0;
-        for (int k = 0; k < ax.count; ++k) {
-          if (cur == ax.values[k]) idx = k;
-        }
-        H row = el("div", "pref-row");
-        row.key(std::string("pref-row:") + ax.axis);
-        H lab = el("div", "pref-row-label");
+        H sec = el("div", "pref-axis");
+        sec.key(std::string("pref-axis:") + ax.axis);
+        // data-axis is the stable hook: the key is diff identity and does not
+        // reach the DOM, so tests (and CSS) could not address an axis block.
+        sec.attr("data-axis", ax.axis);
+        H lab = el("div", "pref-axis-title");
         lab.add(el("i", std::string("fa fa-") + ax.icon));
         lab.add(el("span").text(tr(ax.label)));
-        row.add(lab);
-        H sw = el("div", "pref-switch");
+        sec.add(lab);
+        H opts = el("div", "pref-opts");
         std::string axis = ax.axis;
-        int count = ax.count;
-        // The option lists are static arrays; copy the two neighbour values so the
-        // lambdas do not need to capture the local `rows` array (a local array
-        // cannot be implicitly captured).
-        std::string prev_val = ax.values[(idx - 1 + count) % count];
-        std::string next_val = ax.values[(idx + 1) % count];
-        H prev = el("button", "pref-arrow");
-        prev.attr("type", "button");
-        prev.attr("title", tr("上一个"));
-        prev.add(el("i", "fa fa-chevron-left"));
-        prev.on(EventKind::kClick, [this, axis, prev_val](const std::string&) {
-          apply_work_pref(axis, prev_val);
-        });
-        sw.add(prev);
-        sw.add(el("div", "pref-value").text(tr(ax.titles[idx])));
-        H next = el("button", "pref-arrow");
-        next.attr("type", "button");
-        next.attr("title", tr("下一个"));
-        next.add(el("i", "fa fa-chevron-right"));
-        next.on(EventKind::kClick, [this, axis, next_val](const std::string&) {
-          apply_work_pref(axis, next_val);
-        });
-        sw.add(next);
-        row.add(sw);
-        pop.add(row);
+        for (int k = 0; k < ax.count; ++k) {
+          std::string v = ax.values[k];
+          bool sel = (cur.empty() ? (k == 0) : (cur == v));
+          H opt = el("button", sel ? "pref-opt sel" : "pref-opt");
+          opt.attr("type", "button");
+          // RadioButton: a dot + the label, one per option, all on one line.
+          H dot = el("span", "pref-dot");
+          if (sel) dot.add(el("span", "pref-dot-in"));
+          opt.add(dot);
+          opt.add(el("span", "pref-opt-text").text(tr(ax.titles[k])));
+          opt.on(EventKind::kClick, [this, axis, v](const std::string&) {
+            apply_work_pref(axis, v);
+          });
+          opts.add(opt);
+        }
+        sec.add(opts);
+        pop.add(sec);
       }
-      // One line of context for the value currently shown, so the switch is not
-      // a bare word: what "parallel" or "user decides" MEANS is the question.
+      // One line of context, so the axes are not three bare words.
       pop.add(el("div", "pref-hint dim").text(
           tr("子代理=派活方式；节奏=汇报频率；设计者=设计决定由谁做")));
       wrap.add(pop);
@@ -15348,33 +15343,11 @@ void UiApp::pick_and_open_folder() {
   });
 }
 
-// 在文件管理器里打开当前会话所在的项目（不是选目录）。
-// 侧栏 "+" 旁边那个文件夹按钮要的是这个：用户想看到项目在磁盘上的位置，
-// 而不是再开一个项目。
-void UiApp::reveal_active_project() {
-  std::string sid = active_sid();
-  if (sid.empty()) {
-    toast(tr("还没有打开会话"));
-    return;
-  }
-  // 项目 id 从当前会话的 row 拿（active 会话一定在某个项目的列表里）
-  std::string pid = st_.active_pid;
-  if (pid.empty()) {
-    for (size_t i = 0; i < st_.projects.size() && pid.empty(); ++i) {
-      for (size_t k = 0; k < st_.projects[i].sessions.size(); ++k) {
-        if (st_.projects[i].sessions[k].sid == sid) {
-          pid = st_.projects[i].pid;
-          break;
-        }
-      }
-    }
-  }
-  if (pid.empty()) {
-    toast(tr("找不到这个会话的项目"));
-    return;
-  }
+// 在文件管理器里打开某个项目自身的目录（不是选目录，也不是当前会话的项目）。
+void UiApp::reveal_project(const std::string& pid) {
+  if (pid.empty()) return;
   call_async("project.reveal", Json{{"pid", pid}}, [this](const BackendResult& r) {
-    if (!r.ok) toast(tr("打开失败：") + r.message);
+    if (!r.ok) toast(tr("无法打开文件管理器"));
   });
 }
 

@@ -73,6 +73,12 @@ class SubagentManager {
   //
   // `cancel` is polled while waiting for a free slot at the parallel ceiling.
   // Null = never cancelled.
+  //
+  // `wait_for_slot` = false makes spawn() return kBusy instead of waiting when
+  // the ceiling is reached. AgentHost uses that: it waits for a slot OUTSIDE the
+  // host lock (spawn's own wait under the lock is a deadlock - the slot is freed
+  // by a thread that needs the same lock), then calls spawn() with the slot
+  // already reserved by that wait.
   void set_options(Options opts) { opts_ = opts; }
   const Options& options() const { return opts_; }
 
@@ -80,7 +86,8 @@ class SubagentManager {
                  const std::string& task, const std::string& model,
                  const std::string& cwd, int depth, int64_t timeout_ms,
                  std::string* out_id,
-                 const std::function<bool()>& cancel = nullptr);
+                 const std::function<bool()>& cancel = nullptr,
+                 bool wait_for_slot = true);
 
   // /return：子代理输出结束后自动执行（只给主代理返回摘要）
   FsResult complete_with_summary(const std::string& id, const std::string& summary,

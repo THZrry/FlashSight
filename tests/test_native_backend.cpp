@@ -184,13 +184,31 @@ FS_TEST(native_backend_control_methods_have_their_own_lane) {
   // queue behind that turn either.
   EXPECT_TRUE(NativeBackend::is_control_method("session.approve"));
   EXPECT_TRUE(NativeBackend::is_control_method("tool.askAnswer"));
-  // Turn-LIKE calls must NOT take a control slot: they run a whole model round
-  // trip, and four of those would starve 中止 itself.
   EXPECT_FALSE(NativeBackend::is_control_method("session.send"));
+  EXPECT_FALSE(NativeBackend::is_control_method("tool.invoke"));
+  // continue / resume are TURNS, not control calls: four of them would hold
+  // every control worker for minutes and 中止 would queue behind the very turn
+  // it is supposed to stop. They have their own lane instead (below).
   EXPECT_FALSE(NativeBackend::is_control_method("session.continue"));
   EXPECT_FALSE(NativeBackend::is_control_method("session.resume"));
-  EXPECT_FALSE(NativeBackend::is_control_method("tool.invoke"));
-  EXPECT_FALSE(NativeBackend::is_control_method("tool.invoke"));
+}
+
+// CONTINUATIONS get their own lane. 继续/恢复 run a whole model round trip, so:
+//   * on the shared pool they waited behind the turn that was already running
+//     ("点了继续没反应" with two sessions busy), and
+//   * on the control lane they would block 中止.
+FS_TEST(native_backend_continuations_have_their_own_lane) {
+  EXPECT_TRUE(NativeBackend::is_continuation_method("session.continue"));
+  EXPECT_TRUE(NativeBackend::is_continuation_method("session.resume"));
+  // Not on any of the other lanes - otherwise it would wait behind a turn (pool)
+  // or delay 中止 (control).
+  EXPECT_FALSE(NativeBackend::is_control_method("session.continue"));
+  EXPECT_FALSE(NativeBackend::is_query_method("session.continue"));
+  EXPECT_FALSE(NativeBackend::is_net_method("session.continue"));
+  EXPECT_FALSE(NativeBackend::is_continuation_method("session.send"));
+  EXPECT_FALSE(NativeBackend::is_continuation_method("session.interrupt"));
+  EXPECT_FALSE(NativeBackend::is_continuation_method("session.loopState"));
+  EXPECT_FALSE(NativeBackend::is_continuation_method("tool.invoke"));
 }
 
 // Read-only panel queries get their OWN lane: a turn holds a worker for minutes,

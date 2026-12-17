@@ -54,10 +54,12 @@ class NativeBackend : public IUiBackend {
 
   // Asynchronous: queued for a worker, result delivered by poll().
   //
-  // CONTROL calls (interrupt / loopState / continue / suspend / resume /
-  // liveTurn) are NOT queued behind the shared worker pool: see
-  // is_control_method() in the .cpp. They run on their own lane so a turn that
-  // occupies a worker for an hour can never delay the request that stops it.
+  // CONTROL calls (interrupt / loopState / suspend / liveTurn) are NOT queued
+  // behind the shared worker pool: see is_control_method() in the .cpp. They run
+  // on their own lane so a turn that occupies a worker for an hour can never
+  // delay the request that stops it. session.continue / session.resume are
+  // turn-length calls, so they get a THIRD lane of their own rather than a
+  // control slot - see is_continuation_method().
   void call_async(const std::string& method, const Json& args,
                   BackendDone done) override;
 
@@ -71,6 +73,11 @@ class NativeBackend : public IUiBackend {
   // real round trip). Separate from the query lane: a memory read must never
   // queue behind a 5 s probe.
   static bool is_net_method(const std::string& method);
+  // True for the calls that RUN a whole turn but are not session.send
+  // (session.continue / session.resume). They get their own lane: the shared
+  // pool is what they used to wait behind, and the control lane would let four
+  // of them starve 中止.
+  static bool is_continuation_method(const std::string& method);
 
   std::function<void()> subscribe(BackendEvent fn) override;
 
@@ -106,9 +113,15 @@ class NativeBackend : public IUiBackend {
   void push(Item item);
   void spawn_worker();
   void worker_main();
-  // Control lane: its own queue and threads, never shared with turns.
   void control_main();
   void enqueue_control(Job job);
+  // Continuation lane: whole-turn calls (continue / resume), separate from both
+  // the pool (they must not wait behind another session's turn) and the control
+  // lane (中止 must never wait behind them).
+  void continuation_main();
+  void enqueue_continuation(Job job);
+  // Runs one job and queues the result for poll(). Shared by every lane.
+  void run_job(Job& job);
 
   std::unique_ptr<UiApi> api_;
   // Kept so shutdown can remove the event listener and abort running agents
@@ -138,6 +151,16 @@ class NativeBackend : public IUiBackend {
   std::vector<std::thread> ctrl_workers_;
   bool ctrl_quit_ = false;
   std::atomic<int> active_ctrl_{0};
+
+  // Continuation lane: session.continue / session.resume run a whole turn, so
+  // they belong to neither lane above - the pool is what they used to wait
+  // behind, and control must stay free for 中止.
+  std::deque<Job> cont_jobs_;
+  std::mutex cont_mu_;
+  std::condition_variable cont_cv_;
+  std::vector<std::thread> cont_workers_;
+  bool cont_quit_ = false;
+  std::atomic<int> active_cont_{0};
 
   // Query lane: read-only panel loads. A turn holds a worker for minutes, so a
   // model list / tab switch / subagent list must not queue behind it. Kept

@@ -3464,6 +3464,32 @@ FS_TEST(uiapp_left_tabs_are_a_project_nav_rail) {
   // the project's sessions are listed (navigation), not the open tab id
   EXPECT_TRUE(d.find("UI 框架重构") != std::string::npos);
   EXPECT_TRUE(d.find("sess_open") == std::string::npos);
+  // 每个项目标题行自己带「打开文件夹」（reveal 该项目，不是当前会话的项目）。
+  // tooltip 里带项目名，所以两个项目能分别定位到自己的按钮。
+  {
+    ProjectCard p2;
+    p2.pid = "p2";
+    p2.name = "Other";
+    p2.session_count = 1;
+    ProjectCard::SessionRow r2;
+    r2.sid = "sess_b";
+    r2.title = "另一个会话";
+    p2.sessions.push_back(r2);
+    app.update([&](AppState& s) { s.projects.push_back(p2); });
+  }
+  std::string nav = dump_nav(dom);
+  EXPECT_EQ(static_cast<int>(std::count(nav.begin(), nav.end(), 'n') >= 0 ? 0 : 0), 0);
+  EXPECT_TRUE(nav.find("nav-proj-reveal") != std::string::npos);
+  EXPECT_TRUE(nav.find("在资源管理器中打开 FlashSight") != std::string::npos);
+  EXPECT_TRUE(nav.find("在资源管理器中打开 Other") != std::string::npos);
+  // nav-head 不再有只针对当前项目的文件夹按钮
+  {
+    size_t a = nav.find("nav-head");
+    size_t b = nav.find("nav-tools", a);
+    std::string head = nav.substr(a, b == std::string::npos ? std::string::npos : b - a);
+    EXPECT_TRUE(head.find("folder-open") == std::string::npos);
+    EXPECT_TRUE(head.find("在资源管理器中打开") == std::string::npos);
+  }
   // collapsible to a slim strip
   app.update([](AppState& s) { s.nav_collapsed = true; });
   EXPECT_TRUE(dom.dump().find("nav-mini") != std::string::npos);
@@ -6371,10 +6397,10 @@ FS_TEST(uiapp_work_pref_hidden_in_manual_mode) {
   });
   EXPECT_TRUE(dom.dump().find("工作偏好") != std::string::npos);
 }
-
-// The popup is ONE ROW PER AXIS with a left/right switch, not a flat menu of every
-// option of every axis: the axes are independent, and a stacked list read like one
-// long select. Each row shows only the CURRENT value plus arrows.
+// The popup is ONE BLOCK PER AXIS: a title line, then ALL of that axis's options
+// laid out horizontally as radio buttons. The old version showed only the current
+// value behind left/right arrows, which read like a select box: you could not see
+// how many options existed, nor that the axes are independent.
 FS_TEST(uiapp_work_pref_popup_lists_each_axis_as_a_row) {
   NullDom dom;
   AppState st = AppState::make();
@@ -6389,18 +6415,29 @@ FS_TEST(uiapp_work_pref_popup_lists_each_axis_as_a_row) {
     s.pref_design = "user";
   });
   std::string d = dom.dump();
-  // Axis labels are always present.
+  // Axis titles are always present.
   EXPECT_TRUE(d.find("子代理") != std::string::npos);
   EXPECT_TRUE(d.find("节奏") != std::string::npos);
   EXPECT_TRUE(d.find("设计者") != std::string::npos);
-  // Only the CURRENT value of each axis is rendered (the others appear after a
-  // click, not as menu items).
+  // EVERY option of every axis is rendered (radio buttons, not a select).
+  EXPECT_TRUE(d.find("不用子代理") != std::string::npos);
+  EXPECT_TRUE(d.find("一步步做") != std::string::npos);
   EXPECT_TRUE(d.find("并行高效完成") != std::string::npos);
+  EXPECT_TRUE(d.find("及时汇报") != std::string::npos);
   EXPECT_TRUE(d.find("长时间执行") != std::string::npos);
+  EXPECT_TRUE(d.find("模型设计") != std::string::npos);
   EXPECT_TRUE(d.find("用户指定") != std::string::npos);
-  EXPECT_TRUE(d.find("不用子代理") == std::string::npos);
-  EXPECT_TRUE(d.find("及时汇报") == std::string::npos);
-  EXPECT_TRUE(d.find("模型设计") == std::string::npos);
+  // The current value is MARKED, not merely present: exactly one selected option
+  // per axis (`pref-opt sel`), and the selected text is the configured value.
+  size_t sel = 0;
+  for (size_t at = d.find("pref-opt sel"); at != std::string::npos;
+       at = d.find("pref-opt sel", at + 1)) {
+    ++sel;
+  }
+  EXPECT_EQ(static_cast<int>(sel), 3);
+  EXPECT_TRUE(d.find("data-axis=\"delegation\"") != std::string::npos);
+  EXPECT_TRUE(d.find("data-axis=\"cadence\"") != std::string::npos);
+  EXPECT_TRUE(d.find("data-axis=\"design\"") != std::string::npos);
 }
 // 下一轮备注现在是右侧边栏的一个 PANEL（kind == "note"），不是发送框上方的一条 bar。
 // 备注是“下一轮要做什么”的草稿，和发送框讲的是不同的事。
