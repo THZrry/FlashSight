@@ -2366,9 +2366,35 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .sa-live-tool-sum {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-/* Steering is a typed instruction; the box has to look like one. */
-.sa-steer { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
-.sa-steer .text-input { flex: 1; min-width: 0; font-size: 12px; }
+/* Steering is a typed instruction; the box has to look like one. It is a
+   TEXTAREA now: a steer is usually several sentences, and a single-line input
+   only showed the last one. */
+.sa-steer { display: flex; align-items: flex-end; gap: 4px; margin-top: 8px; }
+.sa-steer .text-area {
+  flex: 1 1 auto; min-width: 0; font-size: 12px;
+  min-height: 56px; max-height: 200px; resize: vertical;
+}
+
+/* A nested subagent card: indent + a guide line, like a nested markdown list.
+   The line runs down the left edge so a child reads as belonging to the card
+   above it instead of as an unrelated sibling that happens to be indented. */
+.subagent-card.nested {
+  position: relative;
+}
+.subagent-card.nested::before {
+  content: "";
+  position: absolute;
+  left: -9px; top: 0; bottom: 0;
+  width: 1px;
+  background: var(--border-strong);
+}
+
+/* 下一轮备注：侧栏面板里的多行输入。 */
+.side-body .next-note-input {
+  width: 100%; min-height: 120px; max-height: 45vh;
+  resize: vertical; font-size: 12.5px; line-height: 1.5;
+}
+.side-body .next-note-input + .sa-actions { margin-top: 8px; }
 
 /* terminal rows in side panel */
 .term-row {
@@ -2769,6 +2795,53 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .mode-opt-text { min-width: 0; }
 .mode-opt-title { font-size: 12.5px; }
 .mode-opt-desc { font-size: 11px; margin-top: 2px; white-space: normal; }
+
+/* 工作偏好：一行一个轴，右侧是左右切换。
+   旧版把每个轴的每个选项都堆成菜单项，读起来像一个长 select，也看不出各轴独立。 */
+.pref-menu {
+  min-width: 320px;
+  padding: 6px;
+  gap: 2px;
+  /* 边框要比 mode-menu 更实：这个弹层里有左右箭头，边框几乎看不见时
+     整个东西读起来就像个下拉框，看不出是可点的开关。 */
+  border: 1px solid var(--border-strong);
+  background: var(--panel-2);
+}
+.pref-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 8px; border-radius: var(--radius);
+}
+.pref-row:hover { background: var(--hover); }
+.pref-row-label {
+  display: flex; align-items: center; gap: 7px;
+  flex: 1 1 auto; min-width: 0;
+  font-size: 12.5px; color: var(--text-dim);
+}
+.pref-row-label > i { width: 14px; text-align: center; }
+.pref-switch {
+  display: flex; align-items: center; gap: 2px;
+  flex: none;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.pref-arrow {
+  display: flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px;
+  border: 0; background: transparent; color: var(--text-dim);
+  cursor: pointer; font-size: 10px;
+}
+.pref-arrow:hover { background: var(--hover); color: var(--text); }
+.pref-value {
+  min-width: 96px; text-align: center;
+  font-size: 12px; color: var(--text);
+  padding: 0 2px;
+}
+.pref-hint {
+  font-size: 11px; padding: 6px 8px 2px;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+}
 
 /* 思考档位: ONE icon button that owns its own list. The wrapper is the anchor,
    so the list opens directly ABOVE THE BUTTON - it used to be a child of the

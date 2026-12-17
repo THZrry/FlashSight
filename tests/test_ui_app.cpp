@@ -1041,8 +1041,8 @@ FS_TEST(uiapp_panel_tabs_are_keyed) {
   walk(tree);
   ASSERT_TRUE(strip != nullptr);
   std::vector<std::string> keys = keys_of(strip);
-  // two panels + "+" + the folder button (opening the project folder)
-  EXPECT_EQ(keys.size(), size_t(4));
+  // two panels + "+" (the folder button moved to the LEFT nav rail)
+  EXPECT_EQ(keys.size(), size_t(3));
   for (size_t i = 0; i < keys.size(); ++i) EXPECT_FALSE(keys[i].empty());
 
   // closing the active panel leaves the strip intact and does NOT open the
@@ -6349,11 +6349,10 @@ FS_TEST(uiapp_normal_stop_reason_is_silent) {
   EXPECT_TRUE(dom.dump().find("turn-stop") == std::string::npos);
 }
 
-// 工作偏好：自动/半自动显示，手动模式不显示。
-//
-// A manual round is one exchange the user drives and watches, so "use subagents"
-// and "report each round" have nothing to act on - the control must be absent,
-// not merely disabled.
+// The button is FIXED: "工作偏好" with a sliders icon. It used to name the current
+// delegation choice, which made one control look like a different button every
+// time a preference changed - and a preference set is several independent axes,
+// so no single word can stand for its state.
 FS_TEST(uiapp_work_pref_hidden_in_manual_mode) {
   NullDom dom;
   AppState st = AppState::make();
@@ -6364,20 +6363,19 @@ FS_TEST(uiapp_work_pref_hidden_in_manual_mode) {
     s.auto_mode = false;
     s.permission = "approve";  // manual
   });
-  // Keys are NOT in dump(): assert on the visible label of the current choice
-  // ("一步步做" is the default delegation label, and the popup is closed here).
-  EXPECT_TRUE(dom.dump().find("一步步做") == std::string::npos);
+  EXPECT_TRUE(dom.dump().find("工作偏好") == std::string::npos);
   // Semi-auto (no prompts, rounds triggered by hand) DOES show it.
   app.update([](AppState& s) {
     s.auto_mode = false;
     s.permission = "full";
   });
-  EXPECT_TRUE(dom.dump().find("一步步做") != std::string::npos);
+  EXPECT_TRUE(dom.dump().find("工作偏好") != std::string::npos);
 }
 
-// The popup carries BOTH axes and marks the current choice. The label shows the
-// current delegation mode so the setting is readable without opening it.
-FS_TEST(uiapp_work_pref_popup_lists_both_axes) {
+// The popup is ONE ROW PER AXIS with a left/right switch, not a flat menu of every
+// option of every axis: the axes are independent, and a stacked list read like one
+// long select. Each row shows only the CURRENT value plus arrows.
+FS_TEST(uiapp_work_pref_popup_lists_each_axis_as_a_row) {
   NullDom dom;
   AppState st = AppState::make();
   UiApp app(dom, st, nullptr);
@@ -6388,20 +6386,25 @@ FS_TEST(uiapp_work_pref_popup_lists_both_axes) {
     s.pref_menu_open = true;
     s.pref_delegation = "parallel";
     s.pref_cadence = "long";
+    s.pref_design = "user";
   });
   std::string d = dom.dump();
-  EXPECT_TRUE(d.find("不用子代理") != std::string::npos);
-  EXPECT_TRUE(d.find("一步步做") != std::string::npos);
+  // Axis labels are always present.
+  EXPECT_TRUE(d.find("子代理") != std::string::npos);
+  EXPECT_TRUE(d.find("节奏") != std::string::npos);
+  EXPECT_TRUE(d.find("设计者") != std::string::npos);
+  // Only the CURRENT value of each axis is rendered (the others appear after a
+  // click, not as menu items).
   EXPECT_TRUE(d.find("并行高效完成") != std::string::npos);
-  EXPECT_TRUE(d.find("及时汇报") != std::string::npos);
   EXPECT_TRUE(d.find("长时间执行") != std::string::npos);
-  // The button names the CURRENT delegation choice.
-  EXPECT_TRUE(d.find("并行高效完成") != std::string::npos);
+  EXPECT_TRUE(d.find("用户指定") != std::string::npos);
+  EXPECT_TRUE(d.find("不用子代理") == std::string::npos);
+  EXPECT_TRUE(d.find("及时汇报") == std::string::npos);
+  EXPECT_TRUE(d.find("模型设计") == std::string::npos);
 }
-
-// 下一轮备注: an auto-mode input that belongs to the NEXT round, rendered as an
-// auto-triggered message (not a user bubble) and cleared on submit.
-FS_TEST(uiapp_next_round_note_is_auto_triggered) {
+// 下一轮备注现在是右侧边栏的一个 PANEL（kind == "note"），不是发送框上方的一条 bar。
+// 备注是“下一轮要做什么”的草稿，和发送框讲的是不同的事。
+FS_TEST(uiapp_next_round_note_is_a_side_panel) {
   NullDom dom;
   AppState st = AppState::make();
   UiApp app(dom, st, nullptr);
@@ -6410,10 +6413,20 @@ FS_TEST(uiapp_next_round_note_is_auto_triggered) {
     seed_session(s, "sess_a");
     s.auto_mode = true;
   });
-  EXPECT_TRUE(dom.dump().find("next-note-bar") != std::string::npos);
-  // Manual mode has no "next round" to feed.
-  app.update([](AppState& s) { s.auto_mode = false; });
+  // The composer no longer carries it.
   EXPECT_TRUE(dom.dump().find("next-note-bar") == std::string::npos);
+  // It exists as a panel kind that can be opened from the "+" picker.
+  app.update([](AppState& s) { s.side_menu_open = true; });
+  EXPECT_TRUE(dom.dump().find("下一轮备注") != std::string::npos);
+  // Opening it shows a MULTI-LINE field (a note is usually several sentences).
+  app.update([](AppState& s) {
+    s.side_menu_open = false;
+    s.side_tabs.push_back(SideTab{"note1", "下一轮备注", "note"});
+    s.active_side = "note1";
+    s.side_collapsed = false;
+  });
+  std::string d = dom.dump();
+  EXPECT_TRUE(d.find("next-note-input") != std::string::npos);
 }
 
 // 输入过长折叠：超过 10 行时 textarea 带 long-input（滚动 + 可见提示），

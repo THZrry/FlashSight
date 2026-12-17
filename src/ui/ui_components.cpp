@@ -314,8 +314,7 @@ H title_tabs(const std::vector<std::string>& items, int active, EventFn on_selec
 }
 
 H panel_tabs(const std::vector<TabSpec>& tabs, const std::string& active_key,
-             EventFn on_select, EventFn on_close, EventFn on_add,
-             EventFn on_open_folder) {
+             EventFn on_select, EventFn on_close, EventFn on_add) {
   H bar = el("div", "panel-tabs");
   for (size_t i = 0; i < tabs.size(); ++i) {
     const TabSpec& t = tabs[i];
@@ -348,15 +347,6 @@ H panel_tabs(const std::vector<TabSpec>& tabs, const std::string& active_key,
   add.on(EventKind::kClick, on_add);
   add.text("+");
   bar.add(add);
-  // 打开项目文件夹：紧跟在 "+" 后面（用户的位置要求），而不是塞进某个面板里。
-  if (on_open_folder) {
-    H folder = el("div", "ptab folder");
-    folder.key("panel-folder");
-    folder.attr("title", tr("在资源管理器中打开项目"));
-    folder.on(EventKind::kClick, on_open_folder);
-    folder.add(el("i", "fa fa-folder-open"));
-    bar.add(folder);
-  }
   return bar;
 }
 

@@ -474,6 +474,10 @@ const SideKind kSideKinds[] = {
     // inline block pushed the tree out of view.
     {"preview", "预览", "文件内容（可多开）", true},
     {"git", "Git", "Git 状态与变更（可多开）", true},
+    // 下一轮备注：自动模式下留给下一轮的输入。它是个 PANEL，不是输入框上方
+    // 的一条 bar —— 备注是“下一轮要做什么”的草稿，和发送框讲的是不同的事，
+    // 挤在发送框上方会让它看起来像本条消息的一部分。
+    {"note", "下一轮备注", "自动模式下给下一轮的输入", false},
 };
 const size_t kSideKindCount = sizeof(kSideKinds) / sizeof(kSideKinds[0]);
 
@@ -7290,6 +7294,9 @@ VNodePtr UiApp::build_nav_rail() {
   head.add(comp::icon_button("square-plus", tr("新建"), [this](const std::string&) {
     open_new_tab();
   }));
+  // 打开项目文件夹：紧跟在“+”后面（用户的位置要求）。
+  head.add(comp::icon_button("folder-open", tr("在资源管理器中打开项目"),
+                             [this](const std::string&) { reveal_active_project(); }));
   head.add(comp::icon_button("magnifying-glass", tr("搜索"), [this](const std::string&) {
     update([&](AppState& s) { s.home_tab = 3; });
     show("home");
@@ -8882,52 +8889,10 @@ VNodePtr UiApp::build_session() {
       comp_box.add(bar);
     }
   }
-  // 下一轮备注：自动模式下给下一轮的输入。
+  // 下一轮备注：已经从输入框上方搬到右侧边栏（kind == "note"）。
   //
-  // It lives in the SAME slot as the wake/interrupt bars because it answers the
-  // same question ("what will happen next?"), and it is rendered as an
-  // auto-triggered message rather than a composer draft: what the user types here
-  // never becomes a message they sent, it becomes the instruction the NEXT auto
-  // round starts with. Submitting clears the field (the note is consumed once).
-  if (st_.auto_mode && !active_sid().empty()) {
-    // Its OWN class, not `interrupt-bar`: this bar is present whenever auto mode
-    // is on, and borrowing the interrupt class made "is there an interrupt?"
-    // untestable (and made an idle session look interrupted).
-    H bar = el("div", "next-note-bar");
-    bar.key("next-note-bar");
-    bar.add(el("i", "fa fa-forward"));
-    bar.add(el("span", "ib-text").text(tr("下一轮备注")));
-    H inp = comp::text_input(st_.next_note, tr("给下一轮的输入（自动触发，不计入对话）…"),
-                             [this](const std::string& v) { st_.next_note = v; });
-    inp.key("next-note-input");
-    inp.cls("next-note-input");
-    bar.add(inp);
-    H submit = comp::button(tr("留到下一轮"), [this](const std::string&) {
-      std::string sid = active_sid();
-      std::string note = st_.next_note;
-      if (sid.empty() || note.empty()) return;
-      update([&](AppState& s) { s.next_note.clear(); });
-      call_async("session.nextNote", Json{{"sid", sid}, {"note", note}},
-                 [this](const BackendResult& r) {
-        if (!r.ok) toast(tr("备注失败：") + r.message);
-      });
-      // Show it in the transcript right away, marked as auto-triggered: the note
-      // is not a user message, and pretending it was one would put words in the
-      // user's mouth (the same rule as the auto-round divider).
-      update([&](AppState& s) {
-        comp::ChatMsg m;
-        m.role = "system";
-        m.text = tr("下一轮备注（自动触发）：") + note;
-        m.rev = next_msg_rev_++;
-        m.uid = next_live_uid_++;
-        s.messages.push_back(m);
-      });
-      render();
-    }, "ghost");
-    submit.key("next-note-submit");
-    bar.add(submit);
-    comp_box.add(bar);
-  }
+  // 它和发送框讲的是两件事：发送框是本条消息，备注是下一轮的指令。挤在发送框
+  // 上方会让它看起来像本条消息的一部分，而且占用了本就很窄的输入区。
   // A complete-step subagent is doing the CURRENT step. Make the send target
   // explicit: the composer still talks to the MAIN session (its message becomes
   // steering for the next main round), while "引导" for the step belongs to the
@@ -9397,42 +9362,19 @@ VNodePtr UiApp::build_session() {
   // decides HOW the round is worked. Manual mode hides it entirely - a manual
   // round is one exchange the user drives, so "use subagents" and "report each
   // round" have nothing to act on.
+  //
+  // The button shows a FIXED icon and a FIXED label. It used to name the current
+  // choice, which made the control look like a different button every time a
+  // preference changed - and a preference set is several independent axes, so no
+  // single icon or word can stand for its state.
   if (current_mode() != "manual") {
-    struct PrefOpt {
-      const char* value;
-      const char* icon;
-      const char* title;
-      const char* desc;
-    };
-    // Delegation axis.
-    const PrefOpt del_opts[] = {
-        {"none", "user", "不用子代理", "全部在主会话里做，工具过程留在当前对话"},
-        {"step", "cube", "一步步做", "每项用 complete_step 打包，主会话只留结论"},
-        {"parallel", "diagram-project", "并行高效完成", "用 emit_steps 把互不依赖的项同时派出去"},
-    };
-    // Cadence axis.
-    const PrefOpt cad_opts[] = {
-        {"report", "bullhorn", "及时汇报", "每完成一轮就汇报，等你决定下一步"},
-        {"long", "clock", "长时间执行", "把下一步写进 plan，plan 完成后直接开新 plan 继续"},
-    };
-    const std::string del = st_.pref_delegation.empty() ? "step" : st_.pref_delegation;
-    const std::string cad = st_.pref_cadence.empty() ? "report" : st_.pref_cadence;
-    // The button label names the CURRENT choice, so the setting is visible
-    // without opening the popup (a bare icon hid which of three was active).
-    std::string del_title = "一步步做", del_icon = "cube";
-    for (size_t i = 0; i < sizeof(del_opts) / sizeof(del_opts[0]); ++i) {
-      if (del == del_opts[i].value) {
-        del_title = tr(del_opts[i].title);
-        del_icon = del_opts[i].icon;
-      }
-    }
     H wrap = el("div", "mode-wrap");
     wrap.key("pref-wrap");
-    H btn = comp::icon_text_button(del_icon, del_title, [this](const std::string&) {
+    H btn = comp::icon_text_button("sliders", tr("工作偏好"), [this](const std::string&) {
       update([&](AppState& s) { s.pref_menu_open = !s.pref_menu_open; });
     }, "ghost");
     btn.key("pref-btn");
-    btn.attr("title", tr("工作偏好：子代理用法与汇报节奏"));
+    btn.attr("title", tr("工作偏好：子代理用法、汇报节奏与设计者"));
     wrap.add(btn);
     if (st_.pref_menu_open) {
       H dismiss = el("div", "skill-menu-backdrop");
@@ -9440,36 +9382,79 @@ VNodePtr UiApp::build_session() {
         update([&](AppState& s) { s.pref_menu_open = false; });
       });
       wrap.add(dismiss);
-      H pop = el("div", "mode-menu pref-menu");
+      H pop = el("div", "pref-menu");
       pop.key("pref-menu");
-      pop.add(el("div", "mode-opt-title").text(tr("子代理")));
-      for (size_t i = 0; i < sizeof(del_opts) / sizeof(del_opts[0]); ++i) {
-        std::string v = del_opts[i].value;
-        H row = el("div", v == del ? "mode-menu-item sel" : "mode-menu-item");
-        row.on(EventKind::kClick, [this, v](const std::string&) {
-          apply_work_pref("delegation", v);
+      // One ROW per axis: axis name on the left, the current value as a
+      // left/right switch on the right. The old layout stacked every option of
+      // every axis as a menu item, which read like one long select and hid the
+      // fact that the axes are independent.
+      struct AxisRow {
+        const char* axis;
+        const char* label;
+        const char* icon;
+        const char* const* values;
+        const char* const* titles;
+        int count;
+      };
+      static const char* del_vals[] = {"none", "step", "parallel"};
+      static const char* del_titles[] = {"不用子代理", "一步步做", "并行高效完成"};
+      static const char* cad_vals[] = {"report", "long"};
+      static const char* cad_titles[] = {"及时汇报", "长时间执行"};
+      static const char* des_vals[] = {"model", "user"};
+      static const char* des_titles[] = {"模型设计", "用户指定"};
+      const AxisRow rows[] = {
+          {"delegation", "子代理", "cube", del_vals, del_titles, 3},
+          {"cadence", "节奏", "bullhorn", cad_vals, cad_titles, 2},
+          {"design", "设计者", "pen-ruler", des_vals, des_titles, 2},
+      };
+      for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        const AxisRow& ax = rows[i];
+        const std::string cur =
+            ax.axis[0] == 'd' && ax.axis[1] == 'e' && ax.axis[2] == 'l'
+                ? st_.pref_delegation
+                : (ax.axis[1] == 'a' ? st_.pref_cadence : st_.pref_design);
+        int idx = 0;
+        for (int k = 0; k < ax.count; ++k) {
+          if (cur == ax.values[k]) idx = k;
+        }
+        H row = el("div", "pref-row");
+        row.key(std::string("pref-row:") + ax.axis);
+        H lab = el("div", "pref-row-label");
+        lab.add(el("i", std::string("fa fa-") + ax.icon));
+        lab.add(el("span").text(tr(ax.label)));
+        row.add(lab);
+        H sw = el("div", "pref-switch");
+        std::string axis = ax.axis;
+        int count = ax.count;
+        // The option lists are static arrays; copy the two neighbour values so the
+        // lambdas do not need to capture the local `rows` array (a local array
+        // cannot be implicitly captured).
+        std::string prev_val = ax.values[(idx - 1 + count) % count];
+        std::string next_val = ax.values[(idx + 1) % count];
+        H prev = el("button", "pref-arrow");
+        prev.attr("type", "button");
+        prev.attr("title", tr("上一个"));
+        prev.add(el("i", "fa fa-chevron-left"));
+        prev.on(EventKind::kClick, [this, axis, prev_val](const std::string&) {
+          apply_work_pref(axis, prev_val);
         });
-        row.add(el("i", std::string("fa fa-") + del_opts[i].icon));
-        H txt = el("div", "mode-opt-text");
-        txt.add(el("div", "mode-opt-title").text(tr(del_opts[i].title)));
-        txt.add(el("div", "mode-opt-desc dim").text(tr(del_opts[i].desc)));
-        row.add(txt);
+        sw.add(prev);
+        sw.add(el("div", "pref-value").text(tr(ax.titles[idx])));
+        H next = el("button", "pref-arrow");
+        next.attr("type", "button");
+        next.attr("title", tr("下一个"));
+        next.add(el("i", "fa fa-chevron-right"));
+        next.on(EventKind::kClick, [this, axis, next_val](const std::string&) {
+          apply_work_pref(axis, next_val);
+        });
+        sw.add(next);
+        row.add(sw);
         pop.add(row);
       }
-      pop.add(el("div", "mode-opt-title").text(tr("节奏")));
-      for (size_t i = 0; i < sizeof(cad_opts) / sizeof(cad_opts[0]); ++i) {
-        std::string v = cad_opts[i].value;
-        H row = el("div", v == cad ? "mode-menu-item sel" : "mode-menu-item");
-        row.on(EventKind::kClick, [this, v](const std::string&) {
-          apply_work_pref("cadence", v);
-        });
-        row.add(el("i", std::string("fa fa-") + cad_opts[i].icon));
-        H txt = el("div", "mode-opt-text");
-        txt.add(el("div", "mode-opt-title").text(tr(cad_opts[i].title)));
-        txt.add(el("div", "mode-opt-desc dim").text(tr(cad_opts[i].desc)));
-        row.add(txt);
-        pop.add(row);
-      }
+      // One line of context for the value currently shown, so the switch is not
+      // a bare word: what "parallel" or "user decides" MEANS is the question.
+      pop.add(el("div", "pref-hint dim").text(
+          tr("子代理=派活方式；节奏=汇报频率；设计者=设计决定由谁做")));
       wrap.add(pop);
     }
     left_tools.add(wrap);
@@ -9923,8 +9908,7 @@ VNodePtr UiApp::build_side_panel() {
       s.side_collapsed = false;
       s.side_menu_open = !s.side_menu_open;
     });
-  },
-                            [this](const std::string&) { reveal_active_project(); }));
+  }));
   // 侧栏标签也可以拖着排序：顺序是用户的工作区安排，和顶栏标签同一套交互。
   {
     VNodePtr strip = side.get();
@@ -9942,7 +9926,6 @@ VNodePtr UiApp::build_side_panel() {
       }
     }
   }
-
   // ---- the "+" page: pick a panel to add ----
   // A page rather than a popup menu: there are enough kinds that each needs a
   // one-line explanation, and a menu cannot carry that. Picking one adds the
@@ -10200,7 +10183,9 @@ VNodePtr UiApp::build_side_panel() {
       {
         bool running = row.status == "running";
         H steer = el("div", "sa-steer");
-        H input = comp::text_input(
+        // 多行：引导/追加任务常常是几句要求，单行输入框只能看到一行，
+        // 写完一句就看不见前面的内容了。
+        H input = comp::textarea(
             det->steer_draft,
             running ? tr("给这个子代理的引导…") : tr("追加任务，让它继续…"),
             [this, sub_id](const std::string& v) {
@@ -10393,20 +10378,72 @@ VNodePtr UiApp::build_side_panel() {
     if (visible == 0) {
       body.add(comp::empty_state(tr("没有子代理在运行。"), "", nullptr));
     }
-    for (size_t i = 0; i < st_.subagents.size(); ++i) {
+    // TREE ORDER, not the order the backend happened to return.
+    //
+    // `margin-left` alone was not a tree: a nested agent appeared indented but in
+    // an arbitrary position, so a child could sit above its parent or between
+    // unrelated siblings. A markdown nested list reads parent-first, then its
+    // children, then the next sibling - so the list is reordered here (depth-first
+    // over the parent chain) and each level gets an indent plus a guide line.
+    struct TreeRow {
+      size_t index;
+      int level;
+    };
+    std::vector<TreeRow> order;
+    {
+      std::map<std::string, std::vector<size_t>> kids;
+      std::vector<size_t> roots;
+      for (size_t i = 0; i < st_.subagents.size(); ++i) {
+        if (st_.subagents[i].pending) continue;
+        std::string pid = st_.subagents[i].parent_id;
+        // A top-level agent's parent is the SESSION id (or empty), so it is a
+        // root. A parent that is no longer in the list also makes this a root:
+        // otherwise the child would be unreachable and vanish from the panel.
+        bool known = false;
+        for (size_t k = 0; k < st_.subagents.size(); ++k) {
+          if (!st_.subagents[k].pending && st_.subagents[k].id == pid) known = true;
+        }
+        if (!known) {
+          roots.push_back(i);
+          continue;
+        }
+        kids[pid].push_back(i);
+      }
+      std::function<void(size_t, int)> walk = [&](size_t idx, int level) {
+        std::string id = st_.subagents[idx].id;
+        std::map<std::string, std::vector<size_t>>::iterator it = kids.find(id);
+        std::vector<size_t> ch = it == kids.end() ? std::vector<size_t>() : it->second;
+        order.push_back(TreeRow{idx, level});
+        for (size_t k = 0; k < ch.size(); ++k) {
+          walk(ch[k], level + 1);
+        }
+      };
+      for (size_t i = 0; i < roots.size(); ++i) walk(roots[i], 0);
+      // Anything unreachable (a cycle, or a parent that is no longer listed) is
+      // appended flat so it can never vanish from the panel.
+      std::set<size_t> seen;
+      for (size_t i = 0; i < order.size(); ++i) seen.insert(order[i].index);
+      for (size_t i = 0; i < st_.subagents.size(); ++i) {
+        if (st_.subagents[i].pending || seen.count(i)) continue;
+        order.push_back(TreeRow{i, 0});
+      }
+    }
+    for (size_t oi = 0; oi < order.size(); ++oi) {
+      const size_t i = order[oi].index;
+      const int level = order[oi].level;
       const AppState::SubagentRow& a = st_.subagents[i];
-      // A running complete-step is inline in the conversation; the panel gets
-      // its card only after it finishes.
-      if (a.pending) continue;
       const bool a_running = a.status == "running";
       const bool a_failed = a.status == "failed";
       H card = el("div", a_running ? "subagent-card running"
                                    : (a_failed ? "subagent-card failed"
                                                : "subagent-card"));
-      // NESTING: a subagent spawned by another subagent is drawn INDENTED under
-      // its parent, like a nested markdown list - the panel used to flatten the
-      // whole tree, so a nested agent looked like an unrelated sibling.
-      if (a.depth > 1) card.style("margin-left", itos((a.depth - 1) * 14) + "px");
+      // NESTING: the indent comes from the TREE LEVEL computed above, not from
+      // `depth` (which is the backend's spawn depth and can disagree with what is
+      // actually listed). The guide line draws the parent-child relation.
+      if (level > 0) {
+        card.style("margin-left", itos(level * 16) + "px");
+        card.cls("nested");
+      }
       if (!a.parent_id.empty() && a.parent_id != st_.active_tab) {
         card.attr("title", tr("父代理：") + a.parent_id);
       }
@@ -10567,6 +10604,49 @@ VNodePtr UiApp::build_side_panel() {
       }, "ghost"));
       card.add(acts);
       body.add(card);
+    }
+  } else if (kind == "note") {
+    // 下一轮备注：自动模式下给下一轮的输入。多行（备注常常是几句要求），
+    // 提交后清空，并在对话里以 SYSTEM 消息显示（自动触发，不是用户发言）。
+    if (!st_.auto_mode) {
+      body.add(comp::empty_state(
+          tr("下一轮备注只在自动模式下使用。"),
+          tr("切到自动模式后，这里写的内容会成为下一轮的开头指令。"), nullptr));
+    } else {
+      H ta = comp::textarea(st_.next_note,
+                            tr("给下一轮的输入（自动触发，不计入对话）…"),
+                            [this](const std::string& v) {
+        update([&](AppState& s) { s.next_note = v; });
+      }, nullptr);
+      ta.key("next-note-input");
+      ta.cls("next-note-input");
+      body.add(ta);
+      H acts = el("div", "sa-actions");
+      H submit = comp::button(tr("留到下一轮"), [this](const std::string&) {
+        std::string sid = active_sid();
+        std::string note = st_.next_note;
+        if (sid.empty() || note.empty()) return;
+        update([&](AppState& s) { s.next_note.clear(); });
+        call_async("session.nextNote", Json{{"sid", sid}, {"note", note}},
+                   [this](const BackendResult& r) {
+          if (!r.ok) toast(tr("备注失败：") + r.message);
+        });
+        // Show it in the transcript right away, marked as auto-triggered: the note
+        // is not a user message, and pretending it was one would put words in the
+        // user's mouth (the same rule as the auto-round divider).
+        update([&](AppState& s) {
+          comp::ChatMsg m;
+          m.role = "system";
+          m.text = tr("下一轮备注（自动触发）：") + note;
+          m.rev = next_msg_rev_++;
+          m.uid = next_live_uid_++;
+          s.messages.push_back(m);
+        });
+        render();
+      }, "ghost");
+      submit.key("next-note-submit");
+      acts.add(submit);
+      body.add(acts);
     }
   } else if (kind == "files") {
     if (st_.active_pid.empty()) {
@@ -11776,6 +11856,8 @@ void UiApp::apply_settings(const Json& values) {
         (wd == "none" || wd == "parallel" || wd == "step") ? wd : "step";
     std::string wc = sv_str(st_.settings_values, "work.cadence", "");
     st_.pref_cadence = (wc == "long" || wc == "report") ? wc : "report";
+    std::string wds = sv_str(st_.settings_values, "work.design", "");
+    st_.pref_design = (wds == "user" || wds == "model") ? wds : "model";
   }
   // ui.language drives this process's own i18n table (the backend persists it
   // and pushes it back on every dump, so a reload keeps the choice)
@@ -16178,15 +16260,7 @@ void UiApp::apply_enter_binding(const std::string& mode) {
     call_async("session.setEnterSend",
                Json{{"sid", sid}, {"enterSend", ctrl ? "ctrlEnter" : "enter"}});
   }
-  render();
 }
-
-std::string UiApp::current_mode() const {
-  if (st_.auto_mode) return "auto";
-  if (st_.permission == "approve") return "manual";
-  return "semi";
-}
-
 // 工作偏好：写设置并让下一轮把“改变成为 xxx”追加进上下文。
 //
 // Append-only is the point. Rebuilding the system prompt on every preference
@@ -16196,12 +16270,14 @@ std::string UiApp::current_mode() const {
 // rebuilt prompt - so the note is never needed twice.
 void UiApp::apply_work_pref(const std::string& axis, const std::string& value) {
   const std::string sid = active_sid();
-  const std::string key =
-      axis == "cadence" ? "work.cadence" : "work.delegation";
+  const std::string key = axis == "cadence" ? "work.cadence"
+                          : axis == "design" ? "work.design"
+                                              : "work.delegation";
   update([&](AppState& s) {
     if (axis == "cadence") s.pref_cadence = value;
+    else if (axis == "design") s.pref_design = value;
     else s.pref_delegation = value;
-    // Keep the popup open: the two axes are picked in one visit.
+    // Keep the popup open: the axes are picked in one visit.
   });
   set_setting(key, value);
   if (!sid.empty()) {
@@ -16213,6 +16289,11 @@ void UiApp::apply_work_pref(const std::string& axis, const std::string& value) {
   render();
 }
 
+std::string UiApp::current_mode() const {
+  if (st_.auto_mode) return "auto";
+  if (st_.permission == "approve") return "manual";
+  return "semi";
+}
 void UiApp::apply_mode(const std::string& mode) {
   // The THREE modes are the whole permission model now:
   //   manual = ask every write/terminal/network action

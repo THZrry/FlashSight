@@ -410,11 +410,12 @@ struct AppState {
   // 工作偏好: how this session wants the work done. Two independent axes, each
   // stored as a setting so the prompt can be appended with "改变成为 xxx" instead
   // of being rebuilt (the context is append-only until the next compaction).
-  //   delegation: none | step | parallel   (不用子代理 / 一步步做 / 并行高效完成)
   //   cadence:    report | long          (及时汇报 / 长时间执行)
+  //   design:     model | user           (模型设计 / 用户指定)
   bool pref_menu_open = false;
   std::string pref_delegation = "step";
   std::string pref_cadence = "report";
+  std::string pref_design = "model";
   // 下一轮备注：自动模式下给下一轮的输入。提交后清空（备注只用一次）。
   std::string next_note;
   // The 思考档位 list opened by the composer's thinking button. It is the ONLY
