@@ -587,8 +587,22 @@ RuntimeState AgentHost::collect_runtime(const std::string& sid) {
   auto lit = loops_.find(sid);
   if (lit != loops_.end() && lit->second) {
     st.work_pref_note = lit->second->take_work_pref_note();
+    // 权限 / 模式是 LOOP 上的当前值（set_permission / set_auto_mode 立即生效），
+    // 比上一次 send 的上下文快。
+    st.permission = lit->second->context().permission;
+    st.auto_mode = lit->second->context().auto_mode;
   }
-  return st;
+  // 标题 / 长期记忆 / 工作偏好：直接用 build_context 刚算好的那份上下文。
+  // 不在这里读会话文件或设置：collect_runtime 持着 host lock，而 build_context
+  // 正是因为这个锁才被挪到锁外的。session_ctx_ 缺失（极少：本会话还没 send 过）
+  // 就留空，build_runtime 会退回 ContextInput 的同名字段。
+  auto cit = session_ctx_.find(sid);
+  if (cit != session_ctx_.end()) {
+    st.session_title = cit->second.session_title;
+    st.memory = cit->second.memory;
+    st.work_delegation = cit->second.work_delegation;
+    st.work_cadence = cit->second.work_cadence;
+  }
   return st;
 }
 

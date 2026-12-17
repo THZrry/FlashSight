@@ -137,55 +137,39 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
   std::vector<std::string> out;
 
   if (zh(in)) {
-    out.push_back("## 【准则】任务列表 · 规划 · 工作流");
+    out.push_back("## 【准则】Agnet工作准则");
+    out.push_back("- 核心概念：");
     out.push_back(
-        "- 任何需要动手、或预计超过 1 次工具调用的任务，先把步骤写进 todo"
-        "（todo_add），每完成一项就 todo_check。**尽量让清单一直存在**：不要因为"
-        "任务看起来小就跳过；纯问答可以没有清单。清单对用户可见，是进度条而不是形式。");
+        "  - round(轮): 一个轮次\n"
+        "  - step(步): 每一步todo规划的要做的事\n"
+        "  - todo(待办): 一轮要做的事情清单\n"
+        "  - plan(规划): 可跨轮的当前任务与具体规划，每一轮根据plan和用户反馈生成todo\n");
+    out.push_back(
+        "- 以plan驱动轮次，以todo规划每一轮"
+        "（todo_add），每完成一项就 todo_check。**尽量让清单一直存在**");
     out.push_back(
         "- 步骤会变：发现新信息就增删/重排 todo，不要为了让旧清单成立而绕路。"
-        "开始一个**新任务**前先 todo_clear（或用 todo_erase 删掉过时项），不要把上一任务的"
+        "新的一轮先 todo_clear（或用 todo_erase 删掉过时项），不要把上一任务的"
         "已完成/无关条目留在新清单里；只有明确是同一任务的延续时才复用旧清单。");
-    out.push_back(
-        "- 只有纯问答（不读文件、不改文件、不跑命令）可以没有清单；只要动手，"
-        "就先 todo_add 一条再开始。清单本身也是 token。todo_add 支持一次传 tasks 数组。");
-    out.push_back(
-        "- 每轮先看运行时的 `状态: todo x/y, plan: ...`：有未完成项就继续做下一项，"
-        "**不要提前总结收尾**；全部完成就 todo_clear 清空已完成项；plan 仍为 active "
-        "时也不能以总结结束。");
-    out.push_back(
-        "- 三层任务，不要混：① 任务列表（todo_add/todo_check）是**本轮**的活；"
-        "② 规划（plan_update）是一篇你负责的文档 `.flashsight/sessions/<sid>/plans/`："
-        "整个任务需要多轮时，先把目标/做法/验收写进文档，然后**每轮从文档里拆出"
-        "当轮 todo**；做法变了就更新文档。新任务用 plan_update(new=true) 开下一篇"
-        "（编号递增，旧文档保留）；文档没标记完成（status=done）"
-        "就是工作没完，自动模式会继续；全部做完必须显式标记 done。"
-        "③ 工作流（workflow_plan）是真正的大型流水线，要用户批准。"
-        "规划不是另一个进度窗口，不要把它拆成 todo 之外的一套状态。");
     out.push_back(
         "- 自动模式中遇到拿不准、需要用户确认或有风险的步骤：**不要把它写成 todo 项去执行**，"
         "也不要猜。把问题、原因和可选项留在当前上下文/工作记录里，先做其他安全且独立的步骤；"
         "本轮结束时在最终回复里明确报告这些未决点，让用户决定。只有确实没有任何安全下一步时"
         "才调用 auto_stop（强制停止自动续跑；平常不要用）。");
     out.push_back(
+        "- 自动模式一轮使用research_step调研并根据结果生成todo，并且使用complete_step串行或emi_steps并行实现");
+    out.push_back(
         "- 先调查再动手：不确定的事实用 read_file / find_files / terminal 去确认，"
         "不要用\"应该\"\"通常\"代替验证。");
     out.push_back(
-        "- **正确性优先**：宁可多验证一次，也不要交付一个没有验证过的结果；"
-        "速度和“看起来做完了”都不如正确。");
+        "- **正确性优先**，不要为了省事而只进行局部修复，修复BUG优先从全局角度出发，避免局部patch");
     out.push_back(
-        "- **交付前检查**：读回改动、跑测试/构建、查看 diff，确认改动和结论真的成立，"
-        "再宣布完成；不要只因为工具返回 ok 就说已完成。");
+        "- **时刻注意工作方向是否正确**在动手前确认是否符合用户的需求");
     out.push_back(
-        "- **时刻注意工作方向是否正确**：每次调用工具前先确认它仍服务于当前目标；"
-        "发现方向错了就停下修正，不要用更多动作去掩盖上一个错误。");
-    out.push_back(
-        "- **以一次精准的思考代替十次无用的思考**：先想清楚再动手，避免试探性地"
-        "反复刷命令、重复读同一文件、或用大量小编辑代替一次完整修改。");
+        "- **以一次精准的思考代替十次无用的思考**简洁精准的思考优于多次无用思考");
     out.push_back(
         "- **修改文件只用 edit_file / write_file**（有 hash/行号校验和 diff 可查）；"
-        "terminal 只用于运行命令、测试和查看状态。不要用 sed/awk/python 重定向或 "
-        "heredoc 改文件，否则会绕过校验、破坏文件，而且没有 diff 可检查。");
+        "terminal 只用于运行命令、测试和查看状态，禁止用它绕过文件工具，除非在工作区以外工作");
     if (in.allow_subagents) {
       // The core of the "delegate each step" pattern: the main conversation
       // keeps the plan and the summaries; each step's working context lives in
@@ -210,19 +194,10 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
       // behaviour was learned in conversation, and other sessions call them at
       // random. The distinction is what has to be in the prompt.
       out.push_back(
-          "- **三个派活工具，分工不能混**："
-          "① `research_step` 用在**写 todo 之前**：要弄清用户到底要什么、某个东西怎么工作的、"
-          "某个 API 长什么样时，派只读子代理去读，只拿回答案。它**不改 todo、不写代码**，"
-          "清单和方案仍由你写。把这类阅读放在主会话里用 read_file/find_files 做，"
-          "就是把只用一次的材料永久留在上下文里。"
-          "② `complete_step` 用在**清单建好之后**：一项 = 一次调用，task 写清该项的验收标准。"
-          "③ `emit_steps` 用在**多项互不依赖**时：把依赖图交给宿主并行发射。"
-          "判断顺序永远是：先 research_step 弄清需求 → 写 plan 与 todo → 再 complete_step / emit_steps。");
-      out.push_back(
-          "- **别把 research 当成 complete_step 用**：research_step 的返回是**信息**，"
-          "不是完成了一步。它不会勾选任何 todo，也不代表任务推进了。"
-          "反过来，需要改文件的一步必须用 complete_step，用 research_step 只会拿回"
-          "\"我没有写权限\"。");
+          "- 三个派活工具："
+          "① `research_step` 用在**写 todo 之前**，分析本轮需求，准备todo list"
+          "② `complete_step` 用于完成每一项todo"
+          "③ `emit_steps` 用于并行处理，提供todo之间的依赖，由宿主并行发射。");
       out.push_back(
           "- **要并行就用 `emit_steps`**：把本轮 todo 的依赖关系按 "
           "`{todoId: [依赖 id...]}` 传给它（这是 **emit_steps 自己的参数**，"
@@ -240,71 +215,26 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "并行的步骤必须碰**不同的文件**；会改同一个文件的步骤必须串行（用 "
           "`emit_steps` 的依赖映射表达顺序，不要同时派出）。工具报 hash 不匹配就是在告诉你文件"
           "被别人改了——重新读一遍再改，不要绕过校验。");
-      // 工作偏好：这是用户的显式选择，优先级高于上面的默认建议。
-      // 写在子代理段落末尾，因为它改变的是“怎么派活”本身。
-      //
-      // 空值 = 从未设置过 = 默认值。不把空值归一到 "step" 的话，默认偏好
-      // 根本不会出现在提示词里，模型就看不到它（测试发现的缺口）。
-      const std::string del = in.work_delegation.empty() ? "step" : in.work_delegation;
-      if (del == "none") {
-        out.push_back(
-            "- **用户选择了「不用子代理」**：不要调用 `complete_step`、`emit_steps`、"
-            "`research_step` 或 `subagent_spawn`。所有工作都在主会话里做，"
-            "工具过程就留在当前对话。这是用户的明确选择，不要自作主张派子代理。");
-      } else if (del == "parallel") {
-        out.push_back(
-            "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` "
-            "一次发射，不要逐项 `complete_step` 串行做完。只有真正有依赖关系的项才串行。");
-      } else if (del == "step") {
-        out.push_back(
-            "- **用户选择了「一步步做」**（默认）：逐项 `complete_step`，"
-            "不要为了快而把互不依赖的项拆成并行。");
-      }
-      // 空值 = 默认「及时汇报」（同上，不归一则默认值不会出现）。
-      const std::string cad = in.work_cadence.empty() ? "report" : in.work_cadence;
-      if (cad == "long") {
-        out.push_back(
-            "- **用户选择了「长时间执行」**：把下一步写进 plan，plan 完成后如果目标还没达成，"
-            "直接开一篇新 plan 继续，不要停下来等用户。只在确实需要用户决定时才停。");
-      } else if (cad == "report") {
-        out.push_back(
-            "- **用户选择了「及时汇报」**（默认）：每完成一轮就汇报，然后等用户决定下一步。");
-      }
+      // 工作偏好（delegation/cadence）不写进前缀：用户一改，前缀就变，provider 的
+      // prompt 缓存从这一行开始失效。它和 git 状态一样是易变状态，渲染在 runtime block。
     }
   } else {
-    out.push_back("## [RULES] task list · plan · workflow");
+    out.push_back("## [RULES] Agent working rules");
+    out.push_back("- Core concepts:");
     out.push_back(
-        "- For any task that requires action or more than one tool call, put the "
-        "steps into todo (todo_add) and tick them off (todo_check) as you go. "
-        "**Keep a checklist present** - do not skip it because the task looks "
-        "small; only pure Q&A may have no list. The list is visible to the user: "
-        "it is a progress bar, not paperwork.");
+        "  - round: one turn of the conversation\n"
+        "  - step: one item the todo list planned for this round\n"
+        "  - todo: the checklist of what THIS round does\n"
+        "  - plan: the task and its concrete approach, spanning rounds; each round\n"
+        "    derives its todo from the plan and the user's feedback\n");
+    out.push_back(
+        "- Drive rounds from the plan, plan each round with todo"
+        "(todo_add), and tick items off with todo_check. **Keep a checklist present**");
     out.push_back(
         "- The list is allowed to change. When you learn something new, add, remove "
-        "or reorder steps instead of contorting the work to fit a stale list. Before "
-        "starting a NEW task, clear the old list (todo_clear) or erase stale items; "
+        "or reorder steps instead of contorting the work to fit a stale list. A NEW "
+        "round starts by clearing the old list (todo_clear) or erasing stale items; "
         "only reuse it when this really is a continuation of the same task.");
-    out.push_back(
-        "- Only pure Q&A (no file reads, writes or commands) may have no list. As "
-        "soon as you act, add one todo_add item before starting; todo_add accepts a "
-        "`tasks` array for a batch; the list itself also costs tokens.");
-    out.push_back(
-        "- Every round starts from the runtime line `status: todo x/y, plan: ...`: "
-        "if items are open, do the next one and do NOT summarize the turn yet; when "
-        "all are done, todo_clear the finished list; an active plan also prevents a "
-        "summary ending.");
-    out.push_back(
-        "- Three layers, never mixed: (1) the TASK LIST (todo_add/todo_check) is "
-        "the work of THIS round; (2) the PLAN (plan_update) is a DOCUMENT you own "
-        "at `.flashsight/sessions/<sid>/plans/`: for a job that needs several rounds, "
-        "write goal/approach/acceptance into it once, then derive each round's "
-        "todo list from it; update the document when the approach changes. Start a "
-        "new task plan with plan_update(new=true); old plans stay numbered. While "
-        "it is not marked done (plan_update status=done) the job is unfinished and "
-        "auto mode continues - so mark it done explicitly when everything is "
-        "complete; (3) a WORKFLOW (workflow_plan) is a large pipeline and needs "
-        "user approval. The plan is not a second progress widget: do not keep a "
-        "step tree beside the checklist.");
     out.push_back(
         "- In auto mode, when a step is uncertain, risky, or needs the user's "
         "decision: do NOT write it as a todo item to execute and do not guess. "
@@ -314,28 +244,26 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
         "safe next step exists, call auto_stop (the emergency brake for auto "
         "rounds; do not use it normally).");
     out.push_back(
+        "- An auto round uses research_step to investigate and writes the todo from "
+        "its answer, then implements with complete_step (serial) or emit_steps "
+        "(parallel).");
+    out.push_back(
         "- Investigate before acting. Confirm facts with read_file / find_files / "
         "terminal instead of substituting \"should be\" or \"usually\" for evidence.");
     out.push_back(
-        "- **Correctness first**: a result that has not been verified is not done. "
-        "Prefer one more check over shipping a wrong answer.");
+        "- **Correctness first**: do not settle for a local fix to save effort. When "
+        "fixing a bug, start from the whole picture instead of patching the symptom.");
     out.push_back(
-        "- **Verify before delivery**: read the change back, run tests/build, inspect "
-        "the diff, and confirm the conclusion really holds before declaring it "
-        "complete. A tool returning ok is not proof.");
+        "- **Continuously check the direction of the work**: before acting, confirm "
+        "it is what the user actually asked for.");
     out.push_back(
-        "- **Continuously check the direction of the work**: before every tool call, "
-        "confirm it still serves the current goal. If the direction is wrong, stop "
-        "and correct it instead of burying the mistake under more actions.");
-    out.push_back(
-        "- **One precise thought beats ten blind attempts**: think first, then act. "
-        "Do not probe with a flood of commands, reread the same file, or replace one "
-        "real edit with many small ones.");
+        "- **One precise thought beats ten blind attempts**: a short accurate thought "
+        "is worth more than repeated useless ones.");
     out.push_back(
         "- **Edit files only with edit_file / write_file** (hash/line checks and a "
-        "reviewable diff). terminal is for commands, tests and status. Do NOT rewrite "
-        "files with sed/awk/python redirection or heredocs: that bypasses validation, "
-        "can corrupt the file, and leaves no diff to check.");
+        "reviewable diff). terminal is for commands, tests and status; using it to "
+        "bypass the file tools is forbidden unless you are working outside the "
+        "workspace.");
     if (in.allow_subagents) {
       out.push_back(
           "- **After planning, delegate.** Once the checklist exists, call "
@@ -350,25 +278,12 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "summary before spawning the next; independent steps can go out in "
           "parallel in one go.");
       out.push_back(
-          "- **THREE delegation tools, and the split is not optional.** "
-          "(1) `research_step` BEFORE the checklist exists: to find out what the "
-          "user actually wants, how something works, or what an API looks like, "
-          "send a READ-ONLY subagent and get back only the answer. It never "
-          "writes todos or code - the plan and the checklist are still YOURS. "
-          "Reading that material inline with read_file/find_files keeps it in the "
-          "main context forever for a single use. "
-          "(2) `complete_step` AFTER the checklist exists: one call per item, "
-          "task = that item's acceptance criteria. "
-          "(3) `emit_steps` when several items are independent: hand the "
-          "dependency graph to the host. "
-          "The order is always: research_step to understand -> write plan and "
-          "todo -> complete_step / emit_steps to execute.");
-      out.push_back(
-          "- **Do not use research as a step.** A research_step result is "
-          "INFORMATION, not a finished item: it ticks no todo and does not mean "
-          "the task advanced. Conversely, a step that changes files MUST use "
-          "complete_step - research_step will only answer \"I have no write "
-          "permission\".");
+          "- **THREE delegation tools.** "
+          "(1) `research_step` BEFORE the checklist exists: analyse what this round "
+          "needs and prepare the todo list. "
+          "(2) `complete_step` to finish each todo item. "
+          "(3) `emit_steps` for parallel work: give it the dependencies between "
+          "todos and the host fires them in parallel.");
       out.push_back(
           "- **Parallel writers collide**: file writes/deletes/regex replaces "
           "share one process-wide lock (one mutation at a time), but a "
@@ -400,41 +315,9 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "payload into the context and makes the whole session slower. Keep only "
           "one or two read-only/simple edits inline. Do not use "
           "`subagent_spawn(kind=complete-step)` in its place.");
-      // The user's explicit 工作偏好 outranks the defaults above.
-      // Empty = never set = the default (see the zh branch for why it is
-      // normalized here instead of at the call site).
-      const std::string del =
-          in.work_delegation.empty() ? "step" : in.work_delegation;
-      if (del == "none") {
-        out.push_back(
-            "- **The user chose \"no subagents\"**: do NOT call `complete_step`, "
-            "`emit_steps`, `research_step` or `subagent_spawn`. Do all the work in "
-            "the main conversation; the tool process stays in this transcript. "
-            "This is an explicit choice - do not delegate anyway.");
-      } else if (del == "parallel") {
-        out.push_back(
-            "- **The user chose \"parallel\"**: fire independent checklist items "
-            "with `emit_steps` in one go instead of running `complete_step` one "
-            "after another. Only genuinely dependent items are serialized.");
-      } else if (del == "step") {
-        out.push_back(
-            "- **The user chose \"one step at a time\"** (default): one "
-            "`complete_step` per item; do not split independent items into a "
-            "parallel fan-out just to be fast.");
-      }
-      // 空值 = 默认「及时汇报」（同上）。
-      const std::string cad = in.work_cadence.empty() ? "report" : in.work_cadence;
-      if (cad == "long") {
-        out.push_back(
-            "- **The user chose \"long run\"**: write the next step into the plan, "
-            "and when the plan completes while the goal is unmet, start a NEW "
-            "plan and keep going instead of stopping for the user. Stop only when "
-            "a decision really is theirs.");
-      } else if (cad == "report") {
-        out.push_back(
-            "- **The user chose \"report promptly\"** (default): report at the end "
-            "of each round, then wait for the user's decision.");
-      }
+      // Work preferences (delegation/cadence) are NOT part of the prefix: the user
+      // changes them mid-session, and a changed prefix drops the provider's prompt
+      // cache from that line on. They are volatile, so they live in the runtime block.
     }
   }
 
@@ -474,6 +357,9 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
     }
   }
 
+  // 工作流段落：ContextInput 仍暴露 allow_workflow，测试也要求提示词给出
+  // “什么时候不该用工作流”的判据。保留与否由用户决定（rules/workflows.md 里
+  // 工作流尚未实现）。
   if (in.allow_workflow) {
     if (zh(in)) {
       out.push_back("## 工作流：可复用的流水线");
@@ -522,11 +408,11 @@ std::string AgentContext::build_system(const ContextInput& in) {
   // 1. Identity -------------------------------------------------------------
   if (in.role == "subagent") {
     std::string kind = in.subagent_kind.empty() ? "subagent" : in.subagent_kind;
-    s.push_back(zh(in) ? ("You are " + in.agent_name + " 的子代理（" + kind + "）。")
+    s.push_back(zh(in) ? ("你是 " + in.agent_name + " 的子代理（" + kind + "）。")
                        : ("You are a subagent of " + in.agent_name + " (" + kind + ")."));
     s.push_back(zh(in)
         ? "你只负责交给你的那一步：完成后只返回摘要（结论 + 关键文件:行号 + 风险），"
-          "不要复述过程，不要建议下一步，也不要向用户提问。"
+          "不要复述过程，也不要向用户提问。"
         : "You own exactly one step. When done, return only a summary (conclusion + "
           "file:line evidence + risks). Do not narrate the process, do not propose "
           "next steps, and do not ask the user anything.");
@@ -562,7 +448,7 @@ std::string AgentContext::build_system(const ContextInput& in) {
     s.push_back("- 不谄媚：用户方案有问题就直接说，并给出替代方案。");
     s.push_back("- 不编造：没读过的文件不描述其内容，没跑过的命令不说它通过了。"
                 "验证失败就如实报错并贴输出。");
-    s.push_back("- 改代码要像周围的代码：同样的命名、缩进、注释密度。");
+    s.push_back("- 改代码要遵循项目习惯。");
     s.push_back("- 注释只写代码本身表达不了的约束，不写\"这里做了什么\"。");
     s.push_back("- 工具调用之间不要空转：每次调用都要能推进任务，否则先想清楚再调。");
     s.push_back("- 结束时给一段能独立读懂的总结：做了什么、验证了什么、还剩什么。");
@@ -685,26 +571,8 @@ std::string AgentContext::build_system(const ContextInput& in) {
       env.push_back(kv(zh(in) ? "环境变量（仅名字）" : "env vars (names only)", line));
     }
   }
-  if (!in.permission.empty()) {
-    std::string perm_text;
-    if (in.permission == "approve") {
-      perm_text = zh(in) ? "每次写/删/联网/终端都要用户批准"
-                         : "every write/delete/network/terminal call asks the user";
-    } else if (in.permission == "full") {
-      perm_text = zh(in) ? "可读写整个文件系统，不再询问" : "full filesystem access, no prompts";
-    } else {
-      perm_text = zh(in) ? "项目内直接改，项目外和系统操作要批准"
-                         : "project writes are allowed; outside the project and "
-                           "system operations ask the user";
-    }
-    env.push_back(kv(zh(in) ? "文件权限" : "file permission", perm_text));
-  }
-  env.push_back(kv(zh(in) ? "模式" : "mode",
-                   in.auto_mode ? (zh(in) ? "自动（一轮结束后若规划未闭合会继续）" : "auto (continues while the plan is open)")
-                                : (zh(in) ? "手动（一轮结束即停）" : "manual (stops after each turn)")));
-  if (!in.session_title.empty()) {
-    env.push_back(kv(zh(in) ? "会话" : "session", in.session_title));
-  }
+  // 文件权限 / 模式 / 会话标题不在这里：切模式或改标题都会改前缀，prompt 缓存
+  // 从这一行开始失效。它们渲染在 runtime block 里（见 build_runtime）。
   if (!env.empty()) {
     s.push_back(zh(in) ? "## 环境" : "## Environment");
     s.push_back(join_lines(env));
@@ -723,16 +591,8 @@ std::string AgentContext::build_system(const ContextInput& in) {
     s.push_back("");
   }
 
-  // 8. Long-term memory ----------------------------------------------------
-  if (in.memory.is_object() && !in.memory.empty()) {
-    s.push_back(zh(in) ? "## 长期偏好（用户已确认）" : "## Long-term preferences (confirmed by the user)");
-    for (auto it = in.memory.begin(); it != in.memory.end(); ++it) {
-      std::string v = it.value().is_string() ? it.value().get<std::string>()
-                                             : it.value().dump();
-      s.push_back("- " + it.key() + ": " + v);
-    }
-    s.push_back("");
-  }
+  // 长期记忆不在这里：用户在设置里改一条偏好，前缀就变一次，provider 的 prompt
+  // 缓存从这里失效。它是易变状态，和 git 状态一样渲染在 runtime block 里。
 
   // 9. Thinking language ---------------------------------------------------
   // Only when the user explicitly configured one (doc: thinking language is not
@@ -799,6 +659,88 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
       if (!op.empty()) line += " [" + op + " in progress]";
       lines.push_back("git: " + line);
     }
+  }
+
+  // 会话级配置：权限 / 模式 / 标题 / 长期记忆 / 工作偏好。用户在会话中途就会改
+  // 它们，放在前缀里等于每改一次就丢一次 provider 的 prompt 缓存。st 里的空值
+  // 退回 ContextInput（子代理的 loop 没有 runtime_state，走的就是这条）。
+  std::string perm = st.permission.empty() ? in.permission : st.permission;
+  if (!perm.empty()) {
+    std::string perm_text;
+    if (perm == "approve") {
+      perm_text = zh(in) ? "每次写/删/联网/终端都要用户批准"
+                         : "every write/delete/network/terminal call asks the user";
+    } else if (perm == "full") {
+      perm_text = zh(in) ? "可读写整个文件系统，不再询问" : "full filesystem access, no prompts";
+    } else {
+      perm_text = zh(in) ? "项目内直接改，项目外和系统操作要批准"
+                         : "project writes are allowed; outside the project and "
+                           "system operations ask the user";
+    }
+    lines.push_back(kv(zh(in) ? "文件权限" : "file permission", perm_text));
+  }
+  // 任一来源说自动就是自动：st 是宿主每轮填的当前值，in 是建上下文时的值。
+  const bool auto_mode = st.auto_mode || in.auto_mode;
+  lines.push_back(kv(zh(in) ? "模式" : "mode",
+                     auto_mode ? (zh(in) ? "自动（一轮结束后若规划未闭合会继续）"
+                                         : "auto (continues while the plan is open)")
+                               : (zh(in) ? "手动（一轮结束即停）"
+                                         : "manual (stops after each turn)")));
+  std::string title = st.session_title.empty() ? in.session_title : st.session_title;
+  if (!title.empty()) lines.push_back(kv(zh(in) ? "会话" : "session", title));
+  Json mem = (st.memory.is_object() && !st.memory.empty()) ? st.memory : in.memory;
+  if (mem.is_object() && !mem.empty()) {
+    lines.push_back(zh(in) ? "## 长期偏好（用户已确认）"
+                           : "## Long-term preferences (confirmed by the user)");
+    for (auto it = mem.begin(); it != mem.end(); ++it) {
+      std::string v = it.value().is_string() ? it.value().get<std::string>()
+                                             : it.value().dump();
+      lines.push_back("- " + it.key() + ": " + v);
+    }
+  }
+  // 工作偏好：用户的显式选择，优先级高于提示词里的默认建议。空值归一到默认，
+  // 否则“从未设置过”和“选了默认项”在提示词里就区分不出来。
+  std::string del = st.work_delegation.empty() ? in.work_delegation : st.work_delegation;
+  if (del.empty()) del = "step";
+  if (del == "none") {
+    lines.push_back(zh(in)
+        ? "- **用户选择了「不用子代理」**：不要调用 `complete_step`、`emit_steps`、"
+          "`research_step` 或 `subagent_spawn`。所有工作都在主会话里做，"
+          "工具过程就留在当前对话。这是用户的明确选择，不要自作主张派子代理。"
+        : "- **The user chose \"no subagents\"**: do NOT call `complete_step`, "
+          "`emit_steps`, `research_step` or `subagent_spawn`. Do all the work in "
+          "the main conversation; the tool process stays in this transcript. "
+          "This is an explicit choice - do not delegate anyway.");
+  } else if (del == "parallel") {
+    lines.push_back(zh(in)
+        ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` "
+          "一次发射，不要逐项 `complete_step` 串行做完。只有真正有依赖关系的项才串行。"
+        : "- **The user chose \"parallel\"**: fire independent checklist items "
+          "with `emit_steps` in one go instead of running `complete_step` one "
+          "after another. Only genuinely dependent items are serialized.");
+  } else {
+    lines.push_back(zh(in)
+        ? "- **用户选择了「一步步做」**（默认）：逐项 `complete_step`，"
+          "不要为了快而把互不依赖的项拆成并行。"
+        : "- **The user chose \"one step at a time\"** (default): one "
+          "`complete_step` per item; do not split independent items into a "
+          "parallel fan-out just to be fast.");
+  }
+  std::string cad = st.work_cadence.empty() ? in.work_cadence : st.work_cadence;
+  if (cad.empty()) cad = "report";
+  if (cad == "long") {
+    lines.push_back(zh(in)
+        ? "- **用户选择了「长时间执行」**：把下一步写进 plan，plan 完成后如果目标还没达成，"
+          "直接开一篇新 plan 继续，不要停下来等用户。只在确实需要用户决定时才停。"
+        : "- **The user chose \"long run\"**: write the next step into the plan, "
+          "and when the plan completes while the goal is unmet, start a NEW "
+          "plan and keep going instead of stopping for the user. Stop only when "
+          "a decision really is theirs.");
+  } else {
+    lines.push_back(zh(in)
+        ? "- **用户选择了「及时汇报」**（默认）：每完成一轮就汇报，然后等用户决定下一步。"
+        : "- **The user chose \"report promptly\"** (default): report at the end "
+          "of each round, then wait for the user's decision.");
   }
 
   // ONE compact status line above the details. The model repeatedly forgot

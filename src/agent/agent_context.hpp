@@ -108,6 +108,17 @@ struct RuntimeState {
   // 工作偏好的变更通知（“改变成为 xxx”）。只在设置改动后的下一轮带一次：
   // 上下文仅追加，不重建；下一次压缩后由系统提示词里的当前值接管。
   std::string work_pref_note;
+
+  // 会话级配置：切模式 / 改标题 / 改长期记忆 / 改工作偏好都会变，所以只能出现在
+  // 这里——系统提示词前缀必须字节稳定，否则 provider 的 prompt 缓存从改动处失效。
+  // 空值 = 宿主没填，build_runtime 退回 ContextInput 的同名字段（子代理的 loop
+  // 没有 runtime_state，走的就是这条）。
+  std::string permission;
+  bool auto_mode = false;
+  std::string session_title;
+  Json memory = Json::object();
+  std::string work_delegation;
+  std::string work_cadence;
 };
 
 class AgentContext {

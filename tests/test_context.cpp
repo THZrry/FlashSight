@@ -51,7 +51,9 @@ FS_TEST(context_planning_and_workflow_guidance_present) {
   // stable marker the runtime nudge can refer to ("Remember the [RULES] above").
   EXPECT_TRUE(sys.find("[RULES]") != std::string::npos);
   EXPECT_TRUE(sys.find("todo_add") != std::string::npos);
-  EXPECT_TRUE(sys.find("more than one tool call") != std::string::npos);
+  // 核心概念段（round/step/todo/plan）与“以 plan 驱动轮次”是用户重写后的锚点。
+  EXPECT_TRUE(sys.find("Core concepts") != std::string::npos);
+  EXPECT_TRUE(sys.find("Drive rounds from the plan") != std::string::npos);
   // Workflow advice: when NOT to use it (the important half).
   EXPECT_TRUE(sys.find("Workflows") != std::string::npos);
   EXPECT_TRUE(sys.find("one-off") != std::string::npos);
@@ -149,14 +151,16 @@ FS_TEST(context_project_and_env_sections) {
   std::string sys = AgentContext::build_system(in);
   EXPECT_TRUE(sys.find("Use tabs") != std::string::npos);
   EXPECT_TRUE(sys.find("AGENTS.md") != std::string::npos);
-  EXPECT_TRUE(sys.find("concise") != std::string::npos);
   EXPECT_TRUE(sys.find("C:/git/git.exe") != std::string::npos);
   EXPECT_TRUE(sys.find("NODE_ENV") != std::string::npos);
-  // Git state is volatile: it belongs in the runtime tail, not the cached prefix.
+  // Git state and long-term memory are volatile: they belong in the runtime tail,
+  // not the cached prefix (a changed prefix drops the provider's prompt cache).
   EXPECT_TRUE(sys.find("main (dirty)") == std::string::npos);
+  EXPECT_TRUE(sys.find("concise") == std::string::npos);
   RuntimeState st;
   std::string rt = AgentContext::build_runtime(in, st);
   EXPECT_TRUE(rt.find("main (dirty)") != std::string::npos);
+  EXPECT_TRUE(rt.find("concise") != std::string::npos);
 }
 
 // ---------- 子代理上下文：角色/任务，且不要求思考语言 ----------

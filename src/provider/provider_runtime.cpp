@@ -198,14 +198,48 @@ FsResult ProviderRuntime::call(const ChatRequest& req, ChatResponse* out,
       // The visible half is already on screen; replaying would duplicate it.
       //
       // But a mid-stream drop is NOT a finished answer, and in an unattended
-      // run reporting it as a failure ends the turn AND the whole run. When the
-      // relay died after some text and before any tool call, hand the partial
-      // answer back as a RESUMABLE stop: the loop pushes it into the context and
-      // asks the model to continue from there (the same path a server-side
-      // truncation takes). With tool calls in flight that is not safe - a
-      // half-built argument cannot be resumed - so those still fail.
-      const bool resumable = attempt_out.tool_calls.empty() &&
-                             !attempt_out.text.empty() &&
+      // run reporting it as a failure ends the turn AND the whole run. So the
+      // partial answer goes back as a RESUMABLE stop: the loop pushes it into
+      // the context and asks the model to continue from there (the same path a
+      // server-side truncation takes).
+      //
+      // TOOL CALLS DO NOT MAKE THIS UNSAFE. They used to: a half-built argument
+      // cannot be executed, so a drop during a tool call failed the whole turn -
+      // which is why LONG tasks (the ones that always have tool calls in flight)
+      // died on every "Network io failed". The fix is to DROP the incomplete
+      // calls and resume from the text: the model re-emits them on the
+      // continuation, and an unexecutable fragment is never worth losing the run.
+      // A call is complete only when it has a name AND parseable arguments.
+      if (!attempt_out.tool_calls.empty()) {
+        Json complete = Json::array();
+        for (size_t i = 0; i < attempt_out.tool_calls.size(); ++i) {
+          const Json& c = attempt_out.tool_calls[i];
+          std::string name = jsonutil::get<std::string>(c, "name", "");
+          if (name.empty() && c.contains("function")) {
+            name = jsonutil::get<std::string>(c["function"], "name", "");
+          }
+          if (name.empty()) continue;
+          std::string args = jsonutil::get<std::string>(c, "arguments", "");
+          if (args.empty() && c.contains("function")) {
+            args = jsonutil::get<std::string>(c["function"], "arguments", "");
+          }
+          // An empty argument string is legitimate (a no-arg tool); anything
+          // else must parse, or it is a fragment of a stream that was cut.
+          if (!args.empty()) {
+            bool ok_args = false;
+            try {
+              Json::parse(args);
+              ok_args = true;
+            } catch (...) {
+              ok_args = false;
+            }
+            if (!ok_args) continue;
+          }
+          complete.push_back(c);
+        }
+        attempt_out.tool_calls = complete;
+      }
+      const bool resumable = !attempt_out.text.empty() &&
                              should_retry(r, attempt_out, attempt);
       if (resumable) {
         *out = std::move(attempt_out);

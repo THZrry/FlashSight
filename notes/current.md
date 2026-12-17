@@ -3903,3 +3903,11 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **并行上限 4 → 16**（UI 设置默认值和后端 build_context 默认值一起改，上限放到 32）。
   - **验证**：584 用例 5050 检查全过。新增 uiapp_sticky_interrupt_flag_does_not_hide_a_running_turn、uiapp_work_pref_hidden_in_manual_mode、uiapp_work_pref_popup_lists_both_axes、uiapp_next_round_note_is_auto_triggered、uiapp_long_input_is_marked_for_folding、main_context_carries_work_preferences、main_context_explains_the_three_delegation_tools；更新 uiapp_side_add_page_lists_kinds（触发式入口不在选择器里）、uiapp_panel_tabs_are_keyed（4 个 key：2 面板 + "+" + 文件夹）、uiapp_auto_round_reason_is_a_work_note（现在是 system 分隔条）、uiapp_stored_tool_rows_are_kept_and_windowed（步骤输出不在 notices）。
   - **未验证**：没有 GUI 手动验证。标题栏焦点恢复依赖 WebView2 子窗口是 GW_CHILD，多实例/多窗口场景未测。
+
+<189>(ROOT CAUSE/FIX): 长任务断线 + 上下文仅追加审计
+  - **长任务断线真根因**：`ProviderRuntime::call` 里 `emitted`（流式已输出过 token）为真时，`resumable` 要求 `tool_calls.empty()`。长任务几乎总在带 tool_calls 的轮次里断线，于是直接整轮失败、无人值守下整个 run 结束 —— 这就是"又是 network io error 导致长任务中断"。修法：断流时**丢弃不完整的 tool_calls**（只保留 name 非空且 arguments 可解析的调用），把已有文字作为可续写的 `stop_reason="interrupted"` 交回 loop，走服务端截断同一条续写路径。半截参数不可执行，但不该因此丢掉整轮。
+  - **上下文仅追加审计**（用户要求"审计其他可能影响上下文的内容是否也是如此"）：`build_system` 里 5 类会变的内容全部移到 `build_runtime` —— permission / auto_mode / session_title / memory / work_delegation+work_cadence。它们每轮追加到最新 user 消息，系统前缀保持字节稳定，provider 的 prompt 缓存不会因为用户中途切模式/改标题/改偏好而失效（代码里 git 状态早就因为同样原因在 runtime，这次把规则推广到全部可变项）。`RuntimeState` 新增对应字段，`collect_runtime` 从 `loop->context()` 和 `session_ctx_[sid]` 填充（不在持锁路径上重读会话文件/设置）。
+  - **新增测试**：`system_prefix_is_stable_across_session_changes`（不同 permission/auto_mode/title/work_* 下 `build_system` 输出字节相等，`build_runtime` 不同）；`provider_midstream_drop_with_tool_calls_is_resumable`（原 `..._is_not_resumable` 断言的行为已被推翻：现在断言文字保留、半截调用被丢弃、stop_reason=interrupted、不重放）。
+  - **提示词英文同步**：用户重写了中文准则（Agnet工作准则 / 核心概念 round-step-todo-plan / 以 plan 驱动轮次 / 三个派活工具的简洁版），英文段同步成同一结构。旧断言 `more than one tool call`、`Do not use research as a step` 改为新锚点。
+  - **验证**：585 用例 5072 检查全过。
+  - **未验证**：没有真实中转站断线复现。另外子代理报告 `agent_context.cpp` 期间被另一个进程（用户的编辑）反复改写，它"恢复"过一段工作流段落——我把那句注释改成中性的，保留与否由用户决定，没有替用户做取舍。

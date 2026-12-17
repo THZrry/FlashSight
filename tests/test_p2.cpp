@@ -1178,12 +1178,12 @@ FS_TEST(provider_midstream_drop_returns_a_resumable_partial) {
   EXPECT_EQ(net.calls, 1);
 }
 
-// A half-built tool call cannot be resumed - the arguments are incomplete and
-// there is no way to ask the model to continue an argument list. With visible
-// text on screen AND a tool call in flight, neither path works: replaying would
-// duplicate the text, resuming would hand the loop a broken call. That case must
-// still fail.
-FS_TEST(provider_midstream_drop_with_tool_calls_is_not_resumable) {
+// A drop in the middle of a TOOL CALL used to fail the whole turn. That is what
+// killed long tasks: they always have tool calls in flight, so every "Network io
+// failed" ended the run. The incomplete call is now DROPPED and the text is
+// handed back as a resumable stop - the model re-emits the call on the
+// continuation, and an unexecutable fragment is never worth losing the run.
+FS_TEST(provider_midstream_drop_with_tool_calls_is_resumable) {
   FakeClock2 clock(1000);
   ScriptNet net;
   ScriptNet::Step s;
@@ -1200,8 +1200,13 @@ FS_TEST(provider_midstream_drop_with_tool_calls_is_not_resumable) {
   rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
   ChatResponse out;
   FsResult r = rt.call(plain_request(true), &out, [](const std::string&) {});
-  EXPECT_FALSE(r.ok());
-  EXPECT_FALSE(out.error.empty());
+  ASSERT_TRUE(r.ok());
+  EXPECT_TRUE(out.error.empty());
+  EXPECT_EQ(out.stop_reason, std::string("interrupted"));
+  // The visible text survives; the half-built call does not.
+  EXPECT_EQ(out.text, std::string("let me look"));
+  EXPECT_TRUE(out.tool_calls.empty());
+  // Not replayed: the text is already on screen.
   EXPECT_EQ(net.calls, 1);
 }
 

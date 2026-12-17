@@ -607,33 +607,36 @@ FS_TEST(main_context_recommends_step_delegation) {
   EXPECT_TRUE(zsys.find("规划完就必须派活") != std::string::npos);
 }
 
-// ---------- 工作偏好写进系统提示词（压缩后由它接管）----------
+// ---------- 工作偏好写在 runtime block（不重建前缀）----------
 //
-// The preference is a SETTING, so a rebuilt prompt (i.e. after a compaction) has
-// to carry the current value - otherwise the "改变成为 xxx" note would have to be
-// re-sent forever.
+// The preference is a SETTING the user flips mid-session. Putting it in the system
+// prefix would drop the provider's prompt cache on every change, so it is rendered
+// as a volatile line instead - and it still has to be there, or the model never
+// learns the choice.
 FS_TEST(main_context_carries_work_preferences) {
   ContextInput in;
   in.lang = ContextLang::kEn;
   in.allow_subagents = true;
+  RuntimeState st;
   // Default: one step at a time + report each round.
-  std::string def = AgentContext::build_system(in);
+  std::string def = AgentContext::build_runtime(in, st);
   EXPECT_TRUE(def.find("one step at a time") != std::string::npos);
   EXPECT_TRUE(def.find("report promptly") != std::string::npos);
   // "No subagents" must be an explicit prohibition, not a soft hint: the model
   // delegates by default, so the opt-out has to say so.
-  ContextInput none = in;
-  none.work_delegation = "none";
-  std::string s1 = AgentContext::build_system(none);
+  st.work_delegation = "none";
+  std::string s1 = AgentContext::build_runtime(in, st);
   EXPECT_TRUE(s1.find("no subagents") != std::string::npos);
   EXPECT_TRUE(s1.find("do NOT call") != std::string::npos);
   // Parallel + long run.
-  ContextInput par = in;
-  par.work_delegation = "parallel";
-  par.work_cadence = "long";
-  std::string s2 = AgentContext::build_system(par);
+  st.work_delegation = "parallel";
+  st.work_cadence = "long";
+  std::string s2 = AgentContext::build_runtime(in, st);
   EXPECT_TRUE(s2.find("emit_steps") != std::string::npos);
-  EXPECT_TRUE(s2.find("start a NEW plan") != std::string::npos);
+  EXPECT_TRUE(s2.find("long run") != std::string::npos);
+  // And the prefix stays free of it.
+  std::string sys = AgentContext::build_system(in);
+  EXPECT_TRUE(sys.find("one step at a time") == std::string::npos);
 }
 
 // ---------- research_step 的分工必须写进提示词 ----------
@@ -650,11 +653,64 @@ FS_TEST(main_context_explains_the_three_delegation_tools) {
   EXPECT_TRUE(sys.find("BEFORE the checklist") != std::string::npos);
   EXPECT_TRUE(sys.find("complete_step") != std::string::npos);
   EXPECT_TRUE(sys.find("emit_steps") != std::string::npos);
-  // And the anti-pattern: research is not a step.
-  EXPECT_TRUE(sys.find("Do not use research as a step") != std::string::npos);
   ContextInput zh = in;
   zh.lang = ContextLang::kZh;
   std::string zsys = AgentContext::build_system(zh);
   EXPECT_TRUE(zsys.find("三个派活工具") != std::string::npos);
-  EXPECT_TRUE(zsys.find("别把 research 当成 complete_step 用") != std::string::npos);
+  EXPECT_TRUE(zsys.find("research_step") != std::string::npos);
+}
+
+// ---------- 会话级可变内容只能出现在 runtime block ----------
+//
+// 权限 / 模式 / 标题 / 长期记忆 / 工作偏好都会在会话中途变。它们一旦进入系统前缀，
+// provider 的 prompt 缓存就从那一行失效（git 状态曾经就是这样丢掉 48% 缓存的）。
+FS_TEST(system_prefix_is_stable_across_session_changes) {
+  ContextInput base;
+  base.lang = ContextLang::kEn;
+  base.allow_subagents = true;
+  base.permission = "permissive";
+  base.session_title = "first title";
+  base.memory = Json{{"tone", "concise"}};
+  std::string sys = AgentContext::build_system(base);
+
+  ContextInput changed = base;
+  changed.permission = "full";
+  changed.auto_mode = true;
+  changed.session_title = "renamed";
+  changed.memory = Json{{"tone", "verbose"}, {"lang", "zh"}};
+  changed.work_delegation = "parallel";
+  changed.work_cadence = "long";
+  // Byte-identical: the cached prefix survives every one of those changes.
+  EXPECT_EQ(AgentContext::build_system(changed), sys);
+  EXPECT_TRUE(sys.find("concise") == std::string::npos);
+  EXPECT_TRUE(sys.find("first title") == std::string::npos);
+  EXPECT_TRUE(sys.find("file permission") == std::string::npos);
+  EXPECT_TRUE(sys.find("one step at a time") == std::string::npos);
+
+  // The runtime block is where they belong, and it does change.
+  RuntimeState st;
+  st.permission = "full";
+  st.auto_mode = true;
+  st.session_title = "renamed";
+  st.memory = changed.memory;
+  st.work_delegation = "parallel";
+  st.work_cadence = "long";
+  std::string rt = AgentContext::build_runtime(changed, st);
+  EXPECT_TRUE(rt.find("file permission") != std::string::npos);
+  EXPECT_TRUE(rt.find("full filesystem access") != std::string::npos);
+  EXPECT_TRUE(rt.find("auto (continues") != std::string::npos);
+  EXPECT_TRUE(rt.find("session: renamed") != std::string::npos);
+  EXPECT_TRUE(rt.find("verbose") != std::string::npos);
+  EXPECT_TRUE(rt.find("The user chose \"parallel\"") != std::string::npos);
+  EXPECT_TRUE(rt.find("long run") != std::string::npos);
+
+  // Empty RuntimeState falls back to the ContextInput values (a subagent loop has
+  // no runtime_state at all, and must still see its permission).
+  RuntimeState empty;
+  std::string rt2 = AgentContext::build_runtime(base, empty);
+  EXPECT_TRUE(rt2.find("project writes are allowed") != std::string::npos);
+  EXPECT_TRUE(rt2.find("session: first title") != std::string::npos);
+  EXPECT_TRUE(rt2.find("concise") != std::string::npos);
+  EXPECT_TRUE(rt2.find("one step at a time") != std::string::npos);
+  EXPECT_TRUE(rt2.find("report promptly") != std::string::npos);
 }
