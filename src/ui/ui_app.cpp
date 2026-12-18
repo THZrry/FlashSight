@@ -5825,7 +5825,6 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     }
     std::vector<comp::ChatMsg>& m = is_active ? st_.messages : vp->messages;
     {
-      int& total = is_active ? st_.history_total : vp->history_total;
       // Same rule as tool.start: a tool.update can arrive for a turn whose
       // assistant message was never created (pure tool-call round), and the block
       // must still be recorded.
@@ -10376,11 +10375,21 @@ VNodePtr UiApp::build_side_panel() {
       }));
 
       body.add(hd);
+      body.add(hd);
       if (!row.task.empty()) {
-        H t = el("div", "sap-task");
-        t.add(el("span", "sap-label").text(tr("任务")));
-        t.add(el("div", "sap-task-text").text(row.task));
-        body.add(t);
+        // THE TASK IS A USER BUBBLE, exactly like the main conversation.
+        //
+        // It used to be a bespoke `sap-task` block: a small label plus a <pre>.
+        // Same data, different shape - which is what made the page feel like a
+        // different app from the main transcript. Rendering it through the same
+        // component means the bubble, the markdown and the fold behave
+        // identically.
+        comp::ChatMsg tm;
+        tm.role = "user";
+        tm.text = row.task;
+        tm.uid = next_live_uid_++;
+        tm.rev = next_msg_rev_++;
+        body.add(comp::chat_message(tm, nullptr, nullptr));
       }
       // 引导 lives HERE, on the detail page: a running agent takes it between
       // tool calls, a finished one gets a follow-up that continues with the same

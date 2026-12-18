@@ -733,19 +733,33 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
           "This is an explicit choice - do not delegate anyway.");
   } else if (del == "parallel") {
     lines.push_back(zh(in)
-        ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成"
-          "你的责任是**调度**：使用 `research_step` 建立todo，用 `emit_steps` 完成每一步"
+        ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成。"
+          "只有真正有依赖关系的项才串行。"
         : "- **The user chose \"parallel\"**: fire independent checklist items "
           "with `emit_steps` in one go instead of running `complete_step` one "
           "after another. Only genuinely dependent items are serialized.");
   } else {
     lines.push_back(zh(in)
-        ? "- **用户选择了「一步步做」**（默认）：逐项 `complete_step` 一步步完成"
-          "你的责任是**调度**：使用 `research_step` 建立todo，用 `emit_steps` 完成每一步"
+        ? "- **用户选择了「一步步做」**（默认）：逐项 `complete_step` 一步步完成，"
+          "不要为了快把互不依赖的项拆成并行发射。"
         : "- **The user chose \"one step at a time\"** (default): one "
           "`complete_step` per item; do not split independent items into a "
           "parallel fan-out just to be fast.");
   }
+  // 派出去的子代理继承本会话的权限档；只有 research_step 被压成只读。
+  //
+  // 这条不写，模型会以为 "写文件要用户批准" 只约束它自己，于是把越界的写
+  // 推给子代理去干——而 complete_step / emit_steps 派出的子代理拿的是同一个
+  // 权限档，越界照样会被拒。写清楚，它就不会绕这一圈。
+  lines.push_back(zh(in)
+      ? "- **子代理的权限**：`complete_step` / `emit_steps` 派出的子代理继承本会话的"
+        "文件权限档（上面那一行），写操作受同一个 deny-list 约束；`research_step` "
+        "额外被压成只读，它改不了任何文件。子代理没有用户可问，所以批准门不由它触发。"
+      : "- **Subagent permissions**: agents spawned by `complete_step` / "
+        "`emit_steps` INHERIT this session's file permission level (the line "
+        "above) and are bound by the same deny list; `research_step` is "
+        "additionally clamped to read-only and cannot modify any file. A "
+        "subagent has no user to ask, so it never raises an approval gate."); 
   std::string cad = st.work_cadence.empty() ? in.work_cadence : st.work_cadence;
   if (cad.empty()) cad = "report";
   if (cad == "long") {
