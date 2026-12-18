@@ -54,9 +54,9 @@ FS_TEST(context_planning_and_workflow_guidance_present) {
   // 核心概念段（round/step/todo/plan）与“以 plan 驱动轮次”是用户重写后的锚点。
   EXPECT_TRUE(sys.find("Core concepts") != std::string::npos);
   EXPECT_TRUE(sys.find("Drive rounds from the plan") != std::string::npos);
-  // Workflow advice: when NOT to use it (the important half).
-  EXPECT_TRUE(sys.find("Workflows") != std::string::npos);
-  EXPECT_TRUE(sys.find("one-off") != std::string::npos);
+  // 工作流段落已删除（用户要求）：工作流没有实现，提示词里不能再宣传它。
+  // 这里只验证它不再出现 —— 之前它一边写着“未实现”一边给模型使用建议。
+  EXPECT_TRUE(sys.find("Workflows") == std::string::npos);
   // Subagent advice: the context-cost test, not just "you can spawn".
   EXPECT_TRUE(sys.find("Subagents") != std::string::npos);
   EXPECT_TRUE(sys.find("context cost") != std::string::npos);
@@ -65,7 +65,7 @@ FS_TEST(context_planning_and_workflow_guidance_present) {
   ContextInput zh = make_ctx(ContextLang::kZh);
   std::string zsys = AgentContext::build_system(zh);
   EXPECT_TRUE(zsys.find("规划") != std::string::npos);
-  EXPECT_TRUE(zsys.find("工作流") != std::string::npos);
+  EXPECT_TRUE(zsys.find("工作流") == std::string::npos);
   EXPECT_TRUE(zsys.find("子代理") != std::string::npos);
 }
 

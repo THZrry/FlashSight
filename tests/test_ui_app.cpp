@@ -3492,7 +3492,30 @@ FS_TEST(uiapp_left_tabs_are_a_project_nav_rail) {
   }
   // collapsible to a slim strip
   app.update([](AppState& s) { s.nav_collapsed = true; });
-  EXPECT_TRUE(dom.dump().find("nav-mini") != std::string::npos);
+  {
+    std::string d = dom.dump();
+    EXPECT_TRUE(d.find("nav-mini") != std::string::npos);
+    // 用户指定的顺序：顶部只有一个「展开」，底部三个从下往上是
+    // 设置 - 打开文件夹 - 新建。DOM 是自上而下的，所以它在串里出现的
+    // 顺序得是：展开、grow、新建、文件夹、设置。
+    size_t expand = d.find("展开项目栏");
+    size_t grow = d.find("nav-mini-grow");
+    size_t make = d.find("nav-mini", grow);
+    ASSERT_TRUE(expand != std::string::npos);
+    ASSERT_TRUE(grow != std::string::npos);
+    // 撑开块必须在展开按钮之后：它是把底部那组推到底的东西。
+    EXPECT_TRUE(expand < grow);
+    std::string tail = d.substr(grow);
+    size_t ix_new = tail.find("新建");
+    size_t ix_rev = tail.find("打开项目文件夹");
+    size_t ix_set = tail.find("设置");
+    ASSERT_TRUE(ix_new != std::string::npos);
+    ASSERT_TRUE(ix_rev != std::string::npos);
+    ASSERT_TRUE(ix_set != std::string::npos);
+    EXPECT_TRUE(ix_new < ix_rev);
+    EXPECT_TRUE(ix_rev < ix_set);
+    (void)make;
+  }
   app.update([](AppState& s) { s.nav_collapsed = false; });
   // its own splitter, so the side panel keeps its width when the rail moves
   EXPECT_TRUE(dom.count_of("bind_nav_splitter") >= 1);

@@ -361,29 +361,6 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
     }
   }
 
-  // 工作流段落：ContextInput 仍暴露 allow_workflow，测试也要求提示词给出
-  // “什么时候不该用工作流”的判据。保留与否由用户决定（rules/workflows.md 里
-  // 工作流尚未实现）。
-  if (in.allow_workflow) {
-    if (zh(in)) {
-      out.push_back("## 工作流：可复用的流水线");
-      out.push_back(
-          "- 一次性的多步任务用 todo；同一条流水线要反复跑（或每步都要单独重试/"
-          "跳过/定向引导）时才用工作流。");
-      out.push_back(
-          "- 工作流的每一步是一组子代理，可并行；失败只影响那一步，"
-          "可以重试或跳过，不会整体中断。");
-    } else {
-      out.push_back("## Workflows: reusable pipelines");
-      out.push_back(
-          "- Use todo for a one-off multi-step task. Use a workflow only when the "
-          "same pipeline runs repeatedly, or when each step needs its own retry / "
-          "skip / targeted steering.");
-      out.push_back(
-          "- A workflow step is a group of subagents and may run in parallel. A "
-          "failure is contained to that step: retry or skip it, the run continues.");
-    }
-  }
 
   if (in.allow_ask) {
     out.push_back(zh(in)
@@ -733,18 +710,16 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
           "This is an explicit choice - do not delegate anyway.");
   } else if (del == "parallel") {
     lines.push_back(zh(in)
-        ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成。"
-          "只有真正有依赖关系的项才串行。"
+        ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成"
+          "你的责任是**调度**：使用 `research_step` 建立todo，用 `emit_steps` 完成每一步"
         : "- **The user chose \"parallel\"**: fire independent checklist items "
-          "with `emit_steps` in one go instead of running `complete_step` one "
-          "after another. Only genuinely dependent items are serialized.");
+          "with `emit_steps` in one go. Your job is SCHEDULING: build the todo "
+          "list with `research_step`, then complete every step with `emit_steps`.");
   } else {
     lines.push_back(zh(in)
-        ? "- **用户选择了「一步步做」**（默认）：逐项 `complete_step` 一步步完成，"
-          "不要为了快把互不依赖的项拆成并行发射。"
+        ? "- **用户选择了「一步步做」**（默认）：逐项 `complete_step` 一步步完成"
         : "- **The user chose \"one step at a time\"** (default): one "
-          "`complete_step` per item; do not split independent items into a "
-          "parallel fan-out just to be fast.");
+          "`complete_step` per item.");
   }
   // 派出去的子代理继承本会话的权限档；只有 research_step 被压成只读。
   //

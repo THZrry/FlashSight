@@ -7116,13 +7116,22 @@ void UiApp::build_shell_into(H& win) {
       navsplit.key("nav-splitter");
       row.add(navsplit);
     } else {
-      // 最小化：只留一条窄条。展开按钮之外，还要三个高频动作：新建会话、
-      // 打开项目文件夹、设置。收起侧栏是为了腾地方，不是为了丢掉入口——没有
-      // 这三个图标就只能先展开再点，收起的意义就剩一半。
+      // 最小化：只留一条窄条。
+      // 顶部只有一个：展开。底部三个从下往上是 设置 - 打开文件夹 - 新建
+      // （DOM 顺序反过来：新建、文件夹、设置，因为 flex 列是从上往下排）。
+      // 它们是一组，散在两头会让“收起”看起来丢了一半入口；靠底也让展开
+      // 按钮独占顶部，不和它们抢位置。
       H mini = el("div", "nav-mini");
       mini.key("nav-mini");
       mini.add(comp::icon_button("chevron-right", tr("展开项目栏"), [this](const std::string&) {
         update([&](AppState& s) { s.nav_collapsed = false; });
+      }));
+      // 撑开中间，把下面三个推到条底。
+      mini.add(el("div", "nav-mini-grow"));
+      // 自上而下：新建 → 打开文件夹 → 设置。
+      // 于是从下往上看（用户的原话）就是 设置 - 打开文件夹 - 新建。
+      mini.add(comp::icon_button("square-plus", tr("新建"), [this](const std::string&) {
+        open_new_tab();
       }));
       {
         // 文件夹属于"当前会话的项目"；没有会话时按钮仍然在，只是禁用（把入口
@@ -7148,12 +7157,6 @@ void UiApp::build_shell_into(H& win) {
       }
       mini.add(comp::icon_button("gear", tr("设置"), [this](const std::string&) {
         open_modal_page("settings");
-      }));
-      // 新增放最底下。它是「往列表里加东西」，和上面三个「看/改」不是一类；
-      // 夹在中间还会和展开按钮抢同一个视觉位置。
-      mini.add(el("div", "nav-mini-grow"));
-      mini.add(comp::icon_button("square-plus", tr("新建"), [this](const std::string&) {
-        open_new_tab();
       }));
       row.add(mini);
     }
