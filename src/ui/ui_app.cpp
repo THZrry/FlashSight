@@ -5131,7 +5131,9 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         }
         std::map<std::string, AppState::SubagentDetail>::iterator dit =
             st_.subagent_details.find(sub_id);
-        if (dit != st_.subagent_details.end() && dit->second.loaded) {
+        if (dit != st_.subagent_details.end()) {
+          // Same rule as stream.delta: live rows accumulate even before the
+          // record request lands, or a running agent's page renders empty.
           apply_live(&dit->second.row.live_tools);
           if (dit->second.row.live_tools.size() > 240) {
             dit->second.row.live_tools.erase(
@@ -5185,9 +5187,16 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           break;
         }
         // The detail tab is a SEPARATE copy of the row (fetched when it opened).
+        //
+        // NOT GATED ON `loaded`: the record request is in flight for as long as the
+        // backend takes, and every delta that arrives meanwhile used to be dropped
+        // into nothing. Opening the page on a RUNNING agent therefore showed no
+        // live process at all - the text only appeared once the agent finished and
+        // the record arrived ("跑完才渲染"). Accumulating unconditionally is safe:
+        // the load path merges the row's live fields when it lands.
         std::map<std::string, AppState::SubagentDetail>::iterator dit =
             st_.subagent_details.find(sub_id);
-        if (dit != st_.subagent_details.end() && dit->second.loaded) {
+        if (dit != st_.subagent_details.end()) {
           dit->second.row.live_text += piece;
           if (dit->second.row.live_text.size() > 2000) {
             dit->second.row.live_text.erase(
@@ -5710,7 +5719,6 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // gluing it on made the reply look like it repeated itself.
     std::string text = jsonutil::get<std::string>(payload, "text", "");
     std::vector<comp::ChatMsg>& m = is_active ? st_.messages : vp->messages;
-    int& total = is_active ? st_.history_total : vp->history_total;
     if (!text.empty()) {
       comp::ChatMsg& msg = ensure_turn_message(m, &next_live_uid_, &next_msg_rev_, now_ms());
       // The same round text ALREADY reached the answer through stream.delta: the
@@ -5755,7 +5763,6 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // and why the live timer never appeared for those turns.
     std::string name = jsonutil::get<std::string>(payload, "name", "");
     std::vector<comp::ChatMsg>& m = is_active ? st_.messages : vp->messages;
-    int& total = is_active ? st_.history_total : vp->history_total;
     if (!name.empty()) {
       comp::ChatMsg& msg = ensure_turn_message(m, &next_live_uid_, &next_msg_rev_, now_ms());
       // A tool starts: the reasoning segment that led to it is over.
@@ -5781,7 +5788,21 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // Identity for tool_block_cached: an unchanged row yields the same VNode
       // on later renders instead of copying its strings again.
       tb.rev = next_msg_rev_++;
-      msg.tools.push_back(tb);
+      // THE PARENT ROW GOES ABOVE ITS CHILDREN.
+      //
+      // The parallel pre-pass spawns every delegation FIRST, so a subagent's
+      // tool rows reach the UI before the `complete_step` row that started them.
+      // Appending here put the parent AFTER those children: the log showed an
+      // indented run with no visible call above it ("发起的调用的框怎么没了").
+      // A trailing run of nested rows therefore belongs to the row being added,
+      // and it is inserted before them.
+      size_t at = msg.tools.size();
+      while (at > 0 && msg.tools[at - 1].indent > 0) --at;
+      if (at >= msg.tools.size()) {
+        msg.tools.push_back(tb);
+      } else {
+        msg.tools.insert(msg.tools.begin() + static_cast<long>(at), tb);
+      }
       msg.rev = next_msg_rev_++;
       if (is_active) render();
     }
@@ -5821,8 +5842,13 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         }
       }
       if (!slot) {
-        msg.tools.push_back(comp::ToolBlock());
-        slot = &msg.tools.back();
+        // A delegation's row goes ABOVE the children the parallel pre-pass has
+        // already created for it (see the same rule in tool.start).
+        size_t at = msg.tools.size();
+        while (at > 0 && msg.tools[at - 1].indent > 0) --at;
+        msg.tools.insert(msg.tools.begin() + static_cast<long>(at),
+                         comp::ToolBlock());
+        slot = &msg.tools[at];
       }
       slot->name = name;
       slot->ok = ok;
