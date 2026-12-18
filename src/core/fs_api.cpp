@@ -100,6 +100,13 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
   deps.load_full = [sm](const std::string& sid, Json* out) -> FsResult {
     return sm->load_full(sid, out);
   };
+  // META ONLY: full.json without the turns. `loop_for` / `build_context` need
+  // cwd/pid/settings on EVERY send, and load_full parses the whole transcript
+  // (every turns/*.json shard) to get them - the per-send cost that made the
+  // first token arrive tens of seconds after the model had already answered.
+  deps.load_head = [sm](const std::string& sid, Json* out) -> FsResult {
+    return sm->load_head(sid, out);
+  };
   deps.append_turn = [sm](const std::string& sid, const Json& turn) -> FsResult {
     return sm->append_turn(sid, turn);
   };

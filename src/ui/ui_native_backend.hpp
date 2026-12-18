@@ -15,9 +15,29 @@
 // genuinely async.
 //
 // So calls run on worker threads and results are delivered by poll() on the UI
-// thread. FsApi is not thread-safe, so UiApi::call takes FsApi's shared
-// recursive mutex around every route; the turn releases it for the model call
-// so control calls (suspend / approve / panel loads) still get through.
+// thread.
+//
+// ---------------------------------------------------------------------------
+// ONE QUEUE, GROW ON DEMAND - NO LANES, NO WHITELISTS
+//
+// This used to be five queues with a hand-maintained list of methods per queue:
+// control (interrupt/loopState/...), continuation (continue/resume), query
+// (panel reads), net (vendor probes), and the shared pool. Every freeze was
+// followed by a new name on one of those lists, and every list was wrong the
+// moment a new method appeared: a method that was not on the "must not wait"
+// list waited behind a ten-minute turn, and the fix was always "add it to the
+// whitelist" - which is a maintenance treadmill, not a design.
+//
+// The real property is simply: NO CALL MAY WAIT FOR ANOTHER CALL. So there is
+// one queue and the pool GROWS whenever every worker is busy. A turn occupies
+// its own thread for its whole round trip; 中止, a panel read, a model listing
+// and another session's turn each get their own thread the moment they arrive.
+// Nothing is ordered against anything else, so there is nothing to classify and
+// nothing to keep in sync.
+//
+// The cap only exists so a pathological burst cannot spawn unbounded threads;
+// with 32 slots it is never reached in practice (the UI issues a handful of
+// calls per interaction).
 //
 // RE-ENTRANCY: a turn callback can call back into the backend (a tool asking for
 // settings). That must NOT be queued behind the turn's own worker, or it would
@@ -54,30 +74,14 @@ class NativeBackend : public IUiBackend {
 
   // Asynchronous: queued for a worker, result delivered by poll().
   //
-  // CONTROL calls (interrupt / loopState / suspend / liveTurn) are NOT queued
-  // behind the shared worker pool: see is_control_method() in the .cpp. They run
-  // on their own lane so a turn that occupies a worker for an hour can never
-  // delay the request that stops it. session.continue / session.resume are
-  // turn-length calls, so they get a THIRD lane of their own rather than a
-  // control slot - see is_continuation_method().
+  // The pool grows on demand (see the header comment): a call never waits for a
+  // running turn, whatever method it is. There is no per-method lane.
   void call_async(const std::string& method, const Json& args,
                   BackendDone done) override;
 
-  // True for the methods that must never wait for a turn (exposed for tests:
-  // the property is "stopping is not queued behind what it stops", which is
-  // otherwise only observable by timing out a real turn).
-  static bool is_control_method(const std::string& method);
-  static bool is_query_method(const std::string& method);
-  // True for the read-only calls that talk to a VENDOR over the network
-  // (provider.balances probes every endpoint, listModels/testConnection do a
-  // real round trip). Separate from the query lane: a memory read must never
-  // queue behind a 5 s probe.
-  static bool is_net_method(const std::string& method);
-  // True for the calls that RUN a whole turn but are not session.send
-  // (session.continue / session.resume). They get their own lane: the shared
-  // pool is what they used to wait behind, and the control lane would let four
-  // of them starve 中止.
-  static bool is_continuation_method(const std::string& method);
+  // Hard ceiling on worker threads. Growth is per queued call, so this is only
+  // a guard against a pathological burst.
+  static int max_workers() { return 32; }
 
   std::function<void()> subscribe(BackendEvent fn) override;
 
@@ -111,16 +115,8 @@ class NativeBackend : public IUiBackend {
   };
 
   void push(Item item);
-  void spawn_worker();
+  void spawn_worker_locked();  // caller holds job_mu_
   void worker_main();
-  void control_main();
-  void enqueue_control(Job job);
-  // Continuation lane: whole-turn calls (continue / resume), separate from both
-  // the pool (they must not wait behind another session's turn) and the control
-  // lane (中止 must never wait behind them).
-  void continuation_main();
-  void enqueue_continuation(Job job);
-  // Runs one job and queues the result for poll(). Shared by every lane.
   void run_job(Job& job);
 
   std::unique_ptr<UiApi> api_;
@@ -135,62 +131,15 @@ class NativeBackend : public IUiBackend {
   std::deque<Item> queue_;
   std::mutex mu_;
 
-  // Work queue + worker pool (turns and panel loads).
+  // The ONE work queue. Every method goes through it; the pool grows when no
+  // worker is idle, so a queued call never waits for a running one.
   std::deque<Job> jobs_;
   std::mutex job_mu_;
   std::condition_variable job_cv_;
   std::vector<std::thread> workers_;
   int idle_workers_ = 0;  // guarded by job_mu_
-  bool quit_ = false;
+  bool quit_ = false;     // guarded by job_mu_
   std::atomic<int> active_jobs_{0};
-
-  // Control lane. Deliberately NOT part of the pool above: the whole point is
-  std::deque<Job> ctrl_jobs_;
-  std::mutex ctrl_mu_;
-  std::condition_variable ctrl_cv_;
-  std::vector<std::thread> ctrl_workers_;
-  bool ctrl_quit_ = false;
-  std::atomic<int> active_ctrl_{0};
-
-  // Continuation lane: session.continue / session.resume run a whole turn, so
-  // they belong to neither lane above - the pool is what they used to wait
-  // behind, and control must stay free for 中止.
-  std::deque<Job> cont_jobs_;
-  std::mutex cont_mu_;
-  std::condition_variable cont_cv_;
-  std::vector<std::thread> cont_workers_;
-  bool cont_quit_ = false;
-  std::atomic<int> active_cont_{0};
-
-  // Query lane: read-only panel loads. A turn holds a worker for minutes, so a
-  // model list / tab switch / subagent list must not queue behind it. Kept
-  // SEPARATE from the control lane so a slow read (git.status spawns a process)
-  // can never delay 中止.
-  void query_main();
-  void enqueue_query(Job job);
-  std::deque<Job> query_jobs_;
-  std::mutex query_mu_;
-  std::condition_variable query_cv_;
-  std::vector<std::thread> query_workers_;
-  bool query_quit_ = false;
-  std::atomic<int> active_query_{0};
-
-  // NETWORK lane: read-only calls that talk to a vendor (provider.balances
-  // probes every configured endpoint, up to 5 s each; provider.listModels and
-  // provider.testConnection do a real round trip).
-  //
-  // They used to share the query lane with pure-memory reads, and with enough
-  // providers the probes occupied every query worker - the model picker then sat
-  // on "加载中…" behind them ("模型列表要等极为夸张的延迟"). A memory read must
-  // never queue behind a network probe.
-  void net_main();
-  void enqueue_net(Job job);
-  std::deque<Job> net_jobs_;
-  std::mutex net_mu_;
-  std::condition_variable net_cv_;
-  std::vector<std::thread> net_workers_;
-  bool net_quit_ = false;
-  std::atomic<int> active_net_{0};
 };
 
 }  // namespace ui

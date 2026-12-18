@@ -308,6 +308,10 @@ std::vector<PresetAgent> builtin_preset_agents() {
                           true, false, false, true, ""});
   v.push_back(PresetAgent{"research", "通用研究（预置）", true, false, false, true, ""});
   v.push_back(PresetAgent{"explore", "通用探索（预置）", true, false, false, true, ""});
+  // emit_steps 的并行工：一个 todo 项的实现工作。可写（不是只读预置），
+  // 也不是 complete-step（那个是主代理内联用的单项）。
+  v.push_back(PresetAgent{"step", "并行发射的一个清单项（emit_steps）",
+                          false, false, false, true, ""});
   return v;
 }
 

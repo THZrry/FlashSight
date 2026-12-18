@@ -717,15 +717,15 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
           "This is an explicit choice - do not delegate anyway.");
   } else if (del == "parallel") {
     lines.push_back(zh(in)
-        ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` "
-          "一次发射，不要逐项 `complete_step` 串行做完。只有真正有依赖关系的项才串行。"
+        ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成"
+          "你的责任是**调度**：使用 `research_step` 建立todo，用 `emit_steps` 完成每一步"
         : "- **The user chose \"parallel\"**: fire independent checklist items "
           "with `emit_steps` in one go instead of running `complete_step` one "
           "after another. Only genuinely dependent items are serialized.");
   } else {
     lines.push_back(zh(in)
-        ? "- **用户选择了「一步步做」**（默认）：逐项 `complete_step`，"
-          "不要为了快而把互不依赖的项拆成并行。"
+        ? "- **用户选择了「一步步做」**（默认）：逐项 `complete_step` 一步步完成"
+          "你的责任是**调度**：使用 `research_step` 建立todo，用 `emit_steps` 完成每一步"
         : "- **The user chose \"one step at a time\"** (default): one "
           "`complete_step` per item; do not split independent items into a "
           "parallel fan-out just to be fast.");

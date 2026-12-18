@@ -3,11 +3,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "httplib.h"
 
@@ -61,27 +65,44 @@ void ensure_mbedtls_threading() {
 // Closes the socket when the caller cancels. `on_chunk` is not invoked while a
 // read is blocked, so without this an idle/hung SSE stream could only be
 // stopped by the per-read timeout (minutes); 中止 looked dead for that long.
+//
+// The wait is a CONDITION VARIABLE, not a 50 ms poll. The old version slept in
+// 50 ms slices, and because the destructor JOINS the thread, EVERY request paid
+// up to 50 ms of pure latency on the way out - on a fast relay that is a
+// visible delay per round trip, and a turn makes many of them. notify() makes
+// cancellation instant in both directions: the watcher wakes the moment cancel
+// becomes true, and the destructor wakes it the moment the request is done.
 class CancelWatch {
  public:
   CancelWatch(const std::function<bool()>& cancel, std::function<void()> stop) {
     if (!cancel) return;
     thread_ = std::thread([this, cancel, stop]() {
-      while (!done_.load()) {
+      std::unique_lock<std::mutex> lk(mu_);
+      for (;;) {
+        cv_.wait_for(lk, std::chrono::milliseconds(20),
+                     [this]() { return done_.load(); });
+        if (done_) return;
         if (cancel()) {
+          lk.unlock();
           stop();
           return;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
       }
     });
   }
   ~CancelWatch() {
-    done_.store(true);
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      done_.store(true);
+    }
+    cv_.notify_all();
     if (thread_.joinable()) thread_.join();
   }
 
  private:
   std::atomic<bool> done_{false};
+  std::mutex mu_;
+  std::condition_variable cv_;
   std::thread thread_;
 };
 
@@ -198,6 +219,156 @@ FsResult execute_stream(Cli& cli, const HttpRequest& req, const std::string& pat
   return FsResult::success();
 }
 
+// ---------------------------------------------------------------------------
+// CONNECTION REUSE
+//
+// Every request used to construct a fresh httplib::SSLClient, which means a
+// fresh TCP handshake AND a fresh TLS handshake before the first byte of the
+// request goes out. On a relay that is 100-300 ms of pure overhead per round
+// trip, and a turn makes several (the model call, then every tool round). That
+// is the "每次请求都有延时" the user reported - not the app's own scheduling.
+//
+// One connection per (scheme, host, port, proxy, cert-mode) is kept alive and
+// handed out exclusively: httplib clients are NOT safe for concurrent use, so a
+// connection is leased to one request at a time and returned afterwards. A
+// connection that failed is DISCARDED (a dead keep-alive socket must not be
+// reused - that would turn every later request into a spurious failure).
+// ---------------------------------------------------------------------------
+
+struct Conn {
+  std::unique_ptr<httplib::Client> plain;
+  std::unique_ptr<httplib::SSLClient> tls;
+  bool busy = false;
+};
+
+std::string conn_key(bool tls, const std::string& host, int port,
+                     const std::string& proxy_host, int proxy_port,
+                     bool verify_cert) {
+  return std::string(tls ? "https://" : "http://") + host + ":" +
+         std::to_string(port) + "|proxy=" + proxy_host + ":" +
+         std::to_string(proxy_port) + "|verify=" + (verify_cert ? "1" : "0");
+}
+
+// Each key holds at most kMaxPerKey connections, so a burst of parallel requests
+// still works (a leased connection is busy, the next request opens another).
+constexpr size_t kMaxPerKey = 4;
+
+class ConnPool {
+ public:
+  struct Lease {
+    Conn* conn = nullptr;
+    std::string key;
+  };
+
+  // Returns a free connection for `key`, or an empty lease when all of them are
+  // busy and the per-key cap is reached (the caller then runs unpooled).
+  Lease acquire(const std::string& key) {
+    std::lock_guard<std::mutex> lk(mu_);
+    std::vector<std::unique_ptr<Conn> >& v = map_[key];
+    for (size_t i = 0; i < v.size(); ++i) {
+      if (v[i] && !v[i]->busy) {
+        v[i]->busy = true;
+        Lease l;
+        l.conn = v[i].get();
+        l.key = key;
+        return l;
+      }
+    }
+    if (v.size() >= kMaxPerKey) return Lease();
+    std::unique_ptr<Conn> c(new Conn());
+    c->busy = true;
+    Conn* raw = c.get();
+    v.push_back(std::move(c));
+    Lease l;
+    l.conn = raw;
+    l.key = key;
+    return l;
+  }
+
+  // `ok == false` drops the connection: a failed transfer leaves the socket in
+  // an unknown state, and reusing it would make the NEXT request fail for a
+  // reason that has nothing to do with it.
+  void release(const Lease& l, bool ok) {
+    if (!l.conn) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    std::vector<std::unique_ptr<Conn> >& v = map_[l.key];
+    for (size_t i = 0; i < v.size(); ++i) {
+      if (v[i].get() != l.conn) continue;
+      if (!ok) {
+        v.erase(v.begin() + static_cast<long>(i));
+        return;
+      }
+      v[i]->busy = false;
+      return;
+    }
+  }
+
+ private:
+  std::mutex mu_;
+  std::map<std::string, std::vector<std::unique_ptr<Conn> > > map_;
+};
+
+ConnPool& conn_pool() {
+  // Function-local static: created on first use, destroyed at exit.
+  static ConnPool pool;
+  return pool;
+}
+
+// `keep_alive(true)` is what makes the socket survive between requests - without
+// it httplib closes the connection after every response and the pool would hold
+// nothing but dead handles.
+template <typename Cli>
+void configure(Cli& cli, const HttpRequest& req, const std::string& proxy_host,
+               int proxy_port) {
+  cli.set_keep_alive(true);
+  cli.set_connection_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
+  cli.set_read_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
+  cli.set_write_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
+  if (!proxy_host.empty() && proxy_port > 0) cli.set_proxy(proxy_host, proxy_port);
+}
+
+// Run `fn(cli)` on a pooled connection when one is free, else on a fresh one.
+template <typename Fn>
+FsResult with_client(bool tls, const std::string& host, int port,
+                     const HttpRequest& req, const std::string& proxy_host,
+                     int proxy_port, Fn fn) {
+  const std::string key =
+      conn_key(tls, host, port, proxy_host, proxy_port, req.verify_cert);
+  ConnPool::Lease lease = conn_pool().acquire(key);
+  if (lease.conn) {
+    Conn* c = lease.conn;
+    FsResult r;
+    if (tls) {
+      if (!c->tls) {
+        c->tls.reset(new httplib::SSLClient(host, port));
+        c->tls->enable_server_certificate_verification(req.verify_cert);
+      }
+      configure(*c->tls, req, proxy_host, proxy_port);
+      CancelWatch watch(req.cancel, [c]() { c->tls->stop(); });
+      r = fn(*c->tls);
+    } else {
+      if (!c->plain) c->plain.reset(new httplib::Client(host, port));
+      configure(*c->plain, req, proxy_host, proxy_port);
+      CancelWatch watch(req.cancel, [c]() { c->plain->stop(); });
+      r = fn(*c->plain);
+    }
+    conn_pool().release(lease, r.ok());
+    return r;
+  }
+  // Pool exhausted for this key: run on a throwaway client rather than queueing.
+  if (tls) {
+    httplib::SSLClient cli(host, port);
+    cli.enable_server_certificate_verification(req.verify_cert);
+    configure(cli, req, proxy_host, proxy_port);
+    CancelWatch watch(req.cancel, [&cli]() { cli.stop(); });
+    return fn(cli);
+  }
+  httplib::Client cli(host, port);
+  configure(cli, req, proxy_host, proxy_port);
+  CancelWatch watch(req.cancel, [&cli]() { cli.stop(); });
+  return fn(cli);
+}
+
 }  // namespace
 
 HttplibNetClient::HttplibNetClient(const HttpRequest&) {
@@ -215,26 +386,10 @@ FsResult HttplibNetClient::request(const HttpRequest& req, HttpResponse* out) co
   // 请求级代理优先；否则用设置的默认代理（permissions.network.proxy*）
   std::string ph = req.proxy_host.empty() ? proxy_host_ : req.proxy_host;
   int pp = req.proxy_host.empty() ? proxy_port_ : req.proxy_port;
-  bool tls = (scheme == "https");
-  FsResult r;
-  if (tls) {
-    httplib::SSLClient cli(host, port);
-    cli.enable_server_certificate_verification(req.verify_cert);
-    cli.set_connection_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    cli.set_read_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    cli.set_write_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    if (!ph.empty() && pp > 0) cli.set_proxy(ph, pp);
-    CancelWatch watch(req.cancel, [&cli]() { cli.stop(); });
-    r = execute(cli, req, path, out);
-  } else {
-    httplib::Client cli(host, port);
-    cli.set_connection_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    cli.set_read_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    cli.set_write_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    if (!ph.empty() && pp > 0) cli.set_proxy(ph, pp);
-    CancelWatch watch(req.cancel, [&cli]() { cli.stop(); });
-    r = execute(cli, req, path, out);
-  }
+  const bool tls = (scheme == "https");
+  FsResult r = with_client(tls, host, port, req, ph, pp, [&](auto& cli) {
+    return execute(cli, req, path, out);
+  });
   // FS_NET_DEBUG=1 traces every request. A network failure reported by the UI
   // is otherwise impossible to attribute: the error code alone does not say
   // which host, proxy or scheme was attempted.
@@ -259,26 +414,10 @@ FsResult HttplibNetClient::request_stream(
   }
   std::string ph = req.proxy_host.empty() ? proxy_host_ : req.proxy_host;
   int pp = req.proxy_host.empty() ? proxy_port_ : req.proxy_port;
-  bool tls = (scheme == "https");
-  FsResult r;
-  if (tls) {
-    httplib::SSLClient cli(host, port);
-    cli.enable_server_certificate_verification(req.verify_cert);
-    cli.set_connection_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    cli.set_read_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    cli.set_write_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    if (!ph.empty() && pp > 0) cli.set_proxy(ph, pp);
-    CancelWatch watch(req.cancel, [&cli]() { cli.stop(); });
-    r = execute_stream(cli, req, path, on_chunk, out);
-  } else {
-    httplib::Client cli(host, port);
-    cli.set_connection_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    cli.set_read_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    cli.set_write_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
-    if (!ph.empty() && pp > 0) cli.set_proxy(ph, pp);
-    CancelWatch watch(req.cancel, [&cli]() { cli.stop(); });
-    r = execute_stream(cli, req, path, on_chunk, out);
-  }
+  const bool tls = (scheme == "https");
+  FsResult r = with_client(tls, host, port, req, ph, pp, [&](auto& cli) {
+    return execute_stream(cli, req, path, on_chunk, out);
+  });
   if (std::getenv("FS_NET_DEBUG")) {
     std::fprintf(stderr, "[net] (stream) %s %s%s -> ok=%d code=%d status=%d %s\n",
                  req.method.c_str(), host.c_str(), path.c_str(), (int)r.ok(),

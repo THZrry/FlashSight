@@ -289,15 +289,17 @@ void register_orchestration_tools(ToolRegistry* registry) {
     ToolDef def;
     def.name = "emit_steps";
     def.description =
+    def.description =
         "\u5e76\u884c\u53d1\u5c04\u672c\u8f6e todo \u7684\u5b50\u4ee3\u7406\uff08\u6709\u5411\u56fe\u6c42\u89e3\u540e\u6309\u4f9d\u8d56\u5206\u6279\u5e76\u884c\uff09. Hand the whole checklist to the host "
-        "as a dependency graph and it runs every step in a normal subagent, in "
-        "PARALLEL where the graph allows it. `deps` maps a todo id to the ids it "
-        "waits for: {\"3\":[1,2]} means 3 starts only after 1 and 2 finish; an "
+        "as a dependency graph and it launches every step in a normal subagent, "
+        "in PARALLEL where the graph allows it. `deps` maps a todo id to the ids "
+        "it waits for: {\"3\":[1,2]} means 3 starts only after 1 and 2 finish; an "
         "empty list means it can start immediately. Only the ids listed here are "
-        "emitted - do not edit the todo list while it runs. The host waits for "
-        "every subagent and returns their summaries; if the user steers you "
-        "mid-wait the wait is interrupted - handle the steer, then call "
-        "`subagent_waitall` to keep waiting.";
+        "emitted - do not edit the todo list while it runs.\n\n"
+        "RETURNS IMMEDIATELY with the ids it started: the steps keep running in "
+        "the background (they appear nested in the subagent panel), and the "
+        "remaining waves are launched as their dependencies finish. Call "
+        "`subagent_waitall` right after to collect the summaries.";
     Json params = Json::object();
     params["type"] = "object";
     Json props = Json::object();

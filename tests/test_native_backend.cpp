@@ -166,89 +166,49 @@ FS_TEST(native_backend_nested_call_does_not_deadlock) {
   EXPECT_TRUE(inner_done.load());
 }
 
-// ---------- 控制通道：中止/状态查询不被整轮 turn 挡住 ----------
-// The pool above exists so a turn (minutes) does not freeze the window. But the
-// CONTROL calls shared the same queue: with two sessions running, `session.send`
-// occupied workers and `session.interrupt` sat BEHIND them - 中止 printed
-// 正在停止… and then waited for the very turn it was supposed to stop, up to the
-// HTTP read timeout. `session.loopState` queued the same way, so turn_running
-// never refreshed and the composer kept claiming 请求中 on a dead turn.
-FS_TEST(native_backend_control_methods_have_their_own_lane) {
-  // Everything the UI needs WHILE a turn is in flight must be control-laned.
-  EXPECT_TRUE(NativeBackend::is_control_method("session.interrupt"));
-  EXPECT_TRUE(NativeBackend::is_control_method("session.loopState"));
-  EXPECT_TRUE(NativeBackend::is_control_method("session.suspend"));
-  EXPECT_TRUE(NativeBackend::is_control_method("session.liveTurn"));
-  EXPECT_TRUE(NativeBackend::is_control_method("session.todos"));
-  // A gate/ask answer unblocks the turn that holds the worker, so it must not
-  // queue behind that turn either.
-  EXPECT_TRUE(NativeBackend::is_control_method("session.approve"));
-  EXPECT_TRUE(NativeBackend::is_control_method("tool.askAnswer"));
-  EXPECT_FALSE(NativeBackend::is_control_method("session.send"));
-  EXPECT_FALSE(NativeBackend::is_control_method("tool.invoke"));
-  // continue / resume are TURNS, not control calls: four of them would hold
-  // every control worker for minutes and 中止 would queue behind the very turn
-  // it is supposed to stop. They have their own lane instead (below).
-  EXPECT_FALSE(NativeBackend::is_control_method("session.continue"));
-  EXPECT_FALSE(NativeBackend::is_control_method("session.resume"));
+// ---------─ 调度：一个队列 + 按需扩线程 ----------
+//
+// 这里曾经是四条 lane 加四张手写的方法名单（control / continuation / query /
+// net）。每一次卡死都换来名单上多一个名字，而名单永远是错的：新方法不在
+// “不能等”的名单上，就会排在一个十分钟的 turn 后面。
+//
+// 真正要保证的性质只有一条：任何调用都不等另一个调用。所以只有一个队列，
+// 只要没有空闲 worker 就开新线程。没有分类，也就没有名单要保持同步。
+FS_TEST(native_backend_grows_instead_of_classifying_methods) {
+  // 池的上限只是一个防爆闸，不是调度策略。
+  EXPECT_TRUE(NativeBackend::max_workers() >= 16);
 }
 
-// CONTINUATIONS get their own lane. 继续/恢复 run a whole model round trip, so:
-//   * on the shared pool they waited behind the turn that was already running
-//     ("点了继续没反应" with two sessions busy), and
-//   * on the control lane they would block 中止.
-FS_TEST(native_backend_continuations_have_their_own_lane) {
-  EXPECT_TRUE(NativeBackend::is_continuation_method("session.continue"));
-  EXPECT_TRUE(NativeBackend::is_continuation_method("session.resume"));
-  // Not on any of the other lanes - otherwise it would wait behind a turn (pool)
-  // or delay 中止 (control).
-  EXPECT_FALSE(NativeBackend::is_control_method("session.continue"));
-  EXPECT_FALSE(NativeBackend::is_query_method("session.continue"));
-  EXPECT_FALSE(NativeBackend::is_net_method("session.continue"));
-  EXPECT_FALSE(NativeBackend::is_continuation_method("session.send"));
-  EXPECT_FALSE(NativeBackend::is_continuation_method("session.interrupt"));
-  EXPECT_FALSE(NativeBackend::is_continuation_method("session.loopState"));
-  EXPECT_FALSE(NativeBackend::is_continuation_method("tool.invoke"));
-}
+// A call completes even while the pool is saturated by calls that never return:
+// it gets its own thread instead of waiting in line.
+FS_TEST(native_backend_call_runs_while_pool_is_saturated) {
+  fstest::TempDir td("nbackend5");
+  ghc::filesystem::path root = ghc::filesystem::path(td.path());
+  FsApi api(root, nullptr, nullptr);
+  NativeBackend backend(&api);
 
-// Read-only panel queries get their OWN lane: a turn holds a worker for minutes,
-// so the model picker / a tab switch / the subagent list must not queue behind
-// it. This was the "模型列表不加载" and "子代理很久才加载出来，感觉要等一轮完成"
-// report.
-FS_TEST(native_backend_read_queries_have_their_own_lane) {
-  EXPECT_TRUE(NativeBackend::is_query_method("model.allEnabled"));
-  EXPECT_TRUE(NativeBackend::is_query_method("provider.listProviders"));
-  EXPECT_TRUE(NativeBackend::is_query_method("subagent.list"));
-  EXPECT_TRUE(NativeBackend::is_query_method("session.info"));
-  EXPECT_TRUE(NativeBackend::is_query_method("session.turns"));
-  EXPECT_TRUE(NativeBackend::is_query_method("terminal.list"));
-  // A query is NOT a control call: a slow read (git.status spawns a process)
-  // must never delay 中止, so the two lanes stay separate.
-  EXPECT_FALSE(NativeBackend::is_control_method("model.allEnabled"));
-  EXPECT_FALSE(NativeBackend::is_control_method("session.turns"));
-  // And a turn-like call is neither.
-  EXPECT_FALSE(NativeBackend::is_query_method("session.send"));
-  EXPECT_FALSE(NativeBackend::is_query_method("session.continue"));
-  EXPECT_FALSE(NativeBackend::is_query_method("tool.invoke"));
-}
-
-// Calls that talk to a vendor get a THIRD lane. provider.balances probes every
-// configured endpoint (up to 5 s each) and provider.listModels waits for a model
-// listing; on the query lane with pure-memory reads they occupied every query
-// worker and the model picker sat on 加载中… behind them ("模型列表要等极为夸张的
-// 延迟"). A memory read must never queue behind a network probe.
-FS_TEST(native_backend_network_probes_have_their_own_lane) {
-  EXPECT_TRUE(NativeBackend::is_net_method("provider.balances"));
-  EXPECT_TRUE(NativeBackend::is_net_method("provider.listModels"));
-  EXPECT_TRUE(NativeBackend::is_net_method("provider.testConnection"));
-  // The three lanes are disjoint: a probe must not hold a query worker, and it
-  // must never delay 中止.
-  EXPECT_FALSE(NativeBackend::is_query_method("provider.balances"));
-  EXPECT_FALSE(NativeBackend::is_query_method("provider.listModels"));
-  EXPECT_FALSE(NativeBackend::is_control_method("provider.balances"));
-  EXPECT_FALSE(NativeBackend::is_net_method("provider.listProviders"));
-  EXPECT_FALSE(NativeBackend::is_net_method("session.turns"));
-  EXPECT_FALSE(NativeBackend::is_net_method("session.interrupt"));
+  // Saturate the pool with panel loads - the assertion is that the LAST reply
+  // still arrives, because the pool grew rather than queueing behind them.
+  std::atomic<int> panels{0};
+  for (int i = 0; i < 40; ++i) {
+    backend.call_async("project.list", Json::object(),
+                       [&panels](const BackendResult&) { ++panels; });
+  }
+  std::atomic<bool> state_reply{false};
+  backend.call_async("session.loopState", Json{{"sid", "s_none"}}, [&](const BackendResult&) {
+    state_reply.store(true);
+  });
+  ASSERT_TRUE(wait_for([&]() {
+    backend.poll();
+    return state_reply.load();
+  }, 5000));
+  EXPECT_TRUE(state_reply.load());
+  // Nothing was lost either.
+  ASSERT_TRUE(wait_for([&]() {
+    backend.poll();
+    return panels.load() == 40;
+  }, 10000));
+  EXPECT_EQ(panels.load(), 40);
 }
 
 // A control call completes even while the worker pool is saturated by calls that

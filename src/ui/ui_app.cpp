@@ -474,10 +474,8 @@ const SideKind kSideKinds[] = {
     // inline block pushed the tree out of view.
     {"preview", "预览", "文件内容（可多开）", true},
     {"git", "Git", "Git 状态与变更（可多开）", true},
-    // 下一轮备注：自动模式下留给下一轮的输入。它是个 PANEL，不是输入框上方
-    // 的一条 bar —— 备注是“下一轮要做什么”的草稿，和发送框讲的是不同的事，
-    // 挤在发送框上方会让它看起来像本条消息的一部分。
-    {"note", "下一轮备注", "自动模式下给下一轮的输入", false},
+    // 「下一轮备注」不在这里：它是自动模式的一个输入口，不是一块可开的侧栏
+    // 面板。做成面板等于把“输入”藏进一个需要先点开的标签里。
 };
 const size_t kSideKindCount = sizeof(kSideKinds) / sizeof(kSideKinds[0]);
 
@@ -1957,7 +1955,7 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
       // the same way (the id is also written as a first-class field for turns
       // saved after this change).
       if (tb.name == "subagent_spawn" || tb.name == "subagent_follow_up" ||
-          tb.name == "complete_step") {
+          tb.name == "complete_step" || tb.name == "research_step") {
         tb.subagent_id = jsonutil::get<std::string>(tc[k], "subagentId", "");
         if (tb.subagent_id.empty()) {
           try {
@@ -3951,9 +3949,13 @@ void UiApp::load_subagents(const std::string& sid) {
       row.kind = jsonutil::get<std::string>(a, "kind", "");
       row.status = jsonutil::get<std::string>(a, "status", "");
       if (jsonutil::get<bool>(a, "failed", false)) row.status = "failed";
-      // A running complete-step is inline in the conversation; the panel only
-      // gets it after it reports. Keep that rule across list refreshes.
-      row.pending = row.kind == "complete-step" && row.status == "running";
+      // EVERY agent is listed, running ones included. `pending` used to hide a
+      // running complete-step from the panel ("it is inline in the chat"), which
+      // made the panel look empty exactly while work was happening - "子代理还是
+      // 没能直接加载出来". A panel that lists only finished agents answers
+      // nothing; the inline copy in the transcript is a second view, not a
+      // replacement.
+      row.pending = false;
       row.task = jsonutil::get<std::string>(a, "task", "");
       row.model = jsonutil::get<std::string>(a, "model", "");
       row.summary = jsonutil::get<std::string>(a, "summary", "");
@@ -4947,7 +4949,16 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // subagent event ever touches the main answer, tools, or loop state.
     std::string sub_id = jsonutil::get<std::string>(payload, "subagentId", "");
     std::string skind = jsonutil::get<std::string>(payload, "subagentKind", "");
-    const bool inline_step = (skind == "complete-step");
+    const bool inline_step =
+        (skind == "complete-step" || skind == "local-research");
+    // WHY these two and not `research`:
+    //
+    // complete_step IS the current task and research_step is the reading that
+    // precedes it - both are the main agent's own work, just executed in an
+    // isolated context, so they render exactly like a main-agent tool row. An
+    // `emit_steps` worker is one of N parallel fan-out branches; inlining all of
+    // them would interleave 16 streams into one transcript and bury the answer.
+    // Those stay in the panel, which is what the panel is for.
     // Real tool rows, not just "[调用 read_file]" text. The subagent's record is
     // fetched only when it finishes, so the detail page used to sit empty while
     // it worked; and a complete-step is supposed to look like normal work in the
@@ -5667,7 +5678,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // offer "打开记录". Without it the row only proved a subagent had run.
     std::string subagent_id;
     if (name == "subagent_spawn" || name == "subagent_follow_up" ||
-        name == "complete_step") {
+        name == "complete_step" || name == "research_step") {
       try {
         Json d = Json::parse(detail);
         subagent_id = jsonutil::get<std::string>(d, "id", "");
@@ -5815,9 +5826,9 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         row.task = jsonutil::get<std::string>(payload, "task", "");
         row.model = jsonutil::get<std::string>(payload, "model", "");
         row.status = "running";
-        // complete-step is the CURRENT task, not side work: it runs inline in
-        // the conversation and is packaged into this panel only when done.
-        row.pending = jsonutil::get<std::string>(payload, "kind", "") == "complete-step";
+        // Listed immediately: the panel is where you watch work happen, and a
+        // running agent that is missing from it is the "子代理加载不出来" report.
+        row.pending = false;
         row.started_at = now_ms();
         // Nesting: a subagent spawned BY a subagent records that parent, so the
         // panel can indent it under its owner.
@@ -7372,16 +7383,18 @@ VNodePtr UiApp::build_nav_rail() {
         p.name.empty() ? "?" : p.name.substr(0, p.name.size() > 1 ? 2 : 1)));
     ph.add(el("span", "nav-proj-name").text(p.name));
     std::string pid = p.pid;
+    // 顺序是 [打开文件夹][+]，和用户要求一致：文件夹是“打开这个项目”，
+    // 新建是“在这个项目里做新东西”，先定位再新建。
+    H rev = comp::icon_button("folder-open", tr("在资源管理器中打开") + " " + p.name,
+                              [this, pid](const std::string&) { reveal_project(pid); });
+    rev.cls("nav-proj-reveal");
+    ph.add(rev);
     H plus = comp::icon_button("square-plus", tr("在这个项目里新建会话"),
                                [this, pid](const std::string&) {
       new_session_in_project(pid);
     });
     plus.cls("nav-proj-add");
     ph.add(plus);
-    H rev = comp::icon_button("folder-open", tr("在资源管理器中打开") + " " + p.name,
-                              [this, pid](const std::string&) { reveal_project(pid); });
-    rev.cls("nav-proj-reveal");
-    ph.add(rev);
     grp.add(ph);
     // Per-project collapse: the control is the LAST row of the project list
     // (the user asked for 展开/收起 at the list end, not in the header).
@@ -8895,38 +8908,15 @@ VNodePtr UiApp::build_session() {
       comp_box.add(bar);
     }
   }
-  // 下一轮备注：已经从输入框上方搬到右侧边栏（kind == "note"）。
+  // NO "打开记录" bar above the composer.
   //
-  // 它和发送框讲的是两件事：发送框是本条消息，备注是下一轮的指令。挤在发送框
-  // 上方会让它看起来像本条消息的一部分，而且占用了本就很窄的输入区。
-  // A complete-step subagent is doing the CURRENT step. Make the send target
-  // explicit: the composer still talks to the MAIN session (its message becomes
-  // steering for the next main round), while "引导" for the step belongs to the
-  // subagent's own panel. Silently sending to the wrong agent was the report.
-  {
-    const AppState::SubagentRow* step_agent = nullptr;
-    for (size_t i = 0; i < st_.subagents.size(); ++i) {
-      if (st_.subagents[i].status == "running" &&
-          st_.subagents[i].kind == "complete-step") {
-        step_agent = &st_.subagents[i];
-        break;
-      }
-    }
-    if (step_agent) {
-      std::string id = step_agent->id;
-      std::string title = step_agent->kind + " · " + id;
-      H bar = el("div", "interrupt-bar subagent-bar");
-      bar.add(el("i", "fa fa-diagram-project"));
-      bar.add(el("span", "ib-text").text(tr("当前步骤在主界面内联执行")));
-      bar.add(el("span", "ib-reason dim").text(
-          tr("完成后进入子代理记录；这里的输入发给主会话")));
-      bar.add(el("span", "grow"));
-      bar.add(comp::button(tr("打开记录"), [this, id, title](const std::string&) {
-        open_subagent_tab(id, title);
-      }, "ghost"));
-      comp_box.add(bar);
-    }
-  }
+  // It was a full-width strip saying "当前步骤在主界面内联执行" plus a button, and
+  // it appeared for the whole duration of every step - noise above the input for
+  // a link that already exists. The tool row that spawned the step carries the
+  // id, so 打开记录 lives THERE, on the call it belongs to.
+  //
+  // The send target is unchanged: the composer still talks to the MAIN session
+  // (its message becomes steering for the next main round).
   // Interrupted task: informational only. Continuing is the normal composer
   // send (the host resumes a parked loop); a separate 继续 button was redundant
   // and competed with the send the user actually wants.
@@ -9388,7 +9378,10 @@ VNodePtr UiApp::build_session() {
         update([&](AppState& s) { s.pref_menu_open = false; });
       });
       wrap.add(dismiss);
-      H pop = el("div", "pref-menu");
+      // 弹层基底直接复用 .mode-menu（同一边框/圆角/阴影/动画/padding），
+      // 只叠加 pref-* 的布局。之前 .pref-menu 自己写了一套，于是它和旁边
+      // 的模式菜单看起来像两个不同产品里的东西。
+      H pop = el("div", "mode-menu pref-menu");
       pop.key("pref-menu");
       // 每轴一块：第一行是轴标题，第二行是横向排开的全部选项（RadioButton 形态）。
       // 旧版一行一个轴、右侧左右箭头切当前值，读起来像下拉框：看不出有几个选项，
@@ -9399,18 +9392,22 @@ VNodePtr UiApp::build_session() {
         const char* icon;
         const char* const* values;
         const char* const* titles;
+        const char* const* icons;
         int count;
       };
       static const char* del_vals[] = {"none", "step", "parallel"};
       static const char* del_titles[] = {"不用子代理", "一步步做", "并行高效完成"};
+      static const char* del_icons[] = {"ban", "shoe-prints", "bolt"};
       static const char* cad_vals[] = {"report", "long"};
       static const char* cad_titles[] = {"及时汇报", "长时间执行"};
+      static const char* cad_icons[] = {"bullhorn", "hourglass-half"};
       static const char* des_vals[] = {"model", "user"};
       static const char* des_titles[] = {"模型设计", "用户指定"};
+      static const char* des_icons[] = {"wand-magic-sparkles", "user-pen"};
       const AxisRow rows[] = {
-          {"delegation", "子代理", "cube", del_vals, del_titles, 3},
-          {"cadence", "节奏", "bullhorn", cad_vals, cad_titles, 2},
-          {"design", "设计者", "pen-ruler", des_vals, des_titles, 2},
+          {"delegation", "子代理", "cube", del_vals, del_titles, del_icons, 3},
+          {"cadence", "节奏", "bullhorn", cad_vals, cad_titles, cad_icons, 2},
+          {"design", "设计者", "pen-ruler", des_vals, des_titles, des_icons, 2},
       };
       for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
         const AxisRow& ax = rows[i];
@@ -9434,10 +9431,11 @@ VNodePtr UiApp::build_session() {
           bool sel = (cur.empty() ? (k == 0) : (cur == v));
           H opt = el("button", sel ? "pref-opt sel" : "pref-opt");
           opt.attr("type", "button");
-          // RadioButton: a dot + the label, one per option, all on one line.
+          // RadioButton: a dot + an icon + the label, all on one line.
           H dot = el("span", "pref-dot");
           if (sel) dot.add(el("span", "pref-dot-in"));
           opt.add(dot);
+          opt.add(el("i", std::string("fa fa-") + ax.icons[k]));
           opt.add(el("span", "pref-opt-text").text(tr(ax.titles[k])));
           opt.on(EventKind::kClick, [this, axis, v](const std::string&) {
             apply_work_pref(axis, v);
@@ -13924,6 +13922,72 @@ VNodePtr UiApp::build_settings() {
         set_setting("session.default.filePerm", perm);
         set_setting("session.default.autoMode", v == "auto");
       }));
+    }
+    // 工作偏好：三个轴的默认值。
+    //
+    // 输入框上的那个 popup 是“现在就改”的快捷入口，这里是“以后都这样”——
+    // 两者写同一组 work.* 键，所以改这里等于改默认，改 popup 等于改当前选择。
+    // 与上面的模型/模式不同，这三个键是全局读的（build_context 每轮读一次），
+    // 所以改完对现有会话的下一轮也生效，不只是新会话。
+    body.add(comp::section_title(tr("工作偏好")));
+    body.add(comp::hint(tr("输入框旁的 popup 是临时改；这里改的是默认，对所有会话的下一轮生效。")));
+    {
+      struct PrefAxis {
+        std::string key;
+        std::string title;
+        std::string def;
+        std::vector<comp::ChoiceOption> opts;
+      };
+      std::vector<PrefAxis> axes;
+      {
+        PrefAxis a;
+        a.key = "work.delegation";
+        a.title = tr("子代理");
+        a.def = "step";
+        comp::ChoiceOption o;
+        o.value = "none"; o.icon = "ban"; o.title = tr("不用子代理");
+        o.desc = tr("所有工作都在主会话里做"); a.opts.push_back(o);
+        o.value = "step"; o.icon = "shoe-prints"; o.title = tr("一步步做");
+        o.desc = tr("逐项 complete_step，主代理调度"); a.opts.push_back(o);
+        o.value = "parallel"; o.icon = "bolt"; o.title = tr("并行高效完成");
+        o.desc = tr("互不依赖的项用 emit_steps 一次发射"); a.opts.push_back(o);
+        axes.push_back(a);
+      }
+      {
+        PrefAxis a;
+        a.key = "work.cadence";
+        a.title = tr("节奏");
+        a.def = "report";
+        comp::ChoiceOption o;
+        o.value = "report"; o.icon = "bullhorn"; o.title = tr("及时汇报");
+        o.desc = tr("每完成一轮就汇报"); a.opts.push_back(o);
+        o.value = "long"; o.icon = "hourglass-half"; o.title = tr("长时间执行");
+        o.desc = tr("plan 完成后目标未达成就开新 plan 继续"); a.opts.push_back(o);
+        axes.push_back(a);
+      }
+      {
+        PrefAxis a;
+        a.key = "work.design";
+        a.title = tr("设计者");
+        a.def = "model";
+        comp::ChoiceOption o;
+        o.value = "model"; o.icon = "wand-magic-sparkles"; o.title = tr("模型设计");
+        o.desc = tr("设计细节自己定并说明理由"); a.opts.push_back(o);
+        o.value = "user"; o.icon = "user-pen"; o.title = tr("用户指定");
+        o.desc = tr("架构/接口/命名/交互先问用户"); a.opts.push_back(o);
+        axes.push_back(a);
+      }
+      for (size_t i = 0; i < axes.size(); ++i) {
+        const PrefAxis& a = axes[i];
+        std::string cur = sv_str(st_.settings_values, a.key, a.def);
+        std::string key = a.key;
+        body.add(comp::field(
+            a.title,
+            comp::choice_list(a.opts, cur.empty() ? std::string(a.def) : cur,
+                              [this, key](const std::string& v) {
+            set_setting(key, v);
+          })));
+      }
     }
     // Enter behaviour. It used to be removed because it had no visible effect -
     // the composer always sent on Enter, so the setting was a lie. It is back

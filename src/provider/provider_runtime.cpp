@@ -59,25 +59,32 @@ bool ProviderRuntime::should_retry(const FsResult& r, const ChatResponse& resp,
   // report. Retrying them is bounded by the attempt count and the total time
   // budget (see RetryPolicy::retry_budget_ms), so a truly dead host costs a few
   // seconds and then fails anyway.
+  // BLACKLIST, NOT A WHITELIST: retry everything except what provably cannot
+  // start working by waiting.
+  //
+  // Only two classes qualify:
+  //   * credit / quota / balance — waiting cannot add credit;
+  //   * the NAME does not resolve, or the machine is offline — the same request
+  //     cannot reach the same host a second later.
+  //
+  // TLS and "host unreachable" are NOT on this list. Both are ordinary transport
+  // failures: a relay restarts, a load balancer serves a stale cert for a moment,
+  // a middlebox drops the ClientHello or one route. Treating them as terminal
+  // killed a whole session on one bad handshake ("SSL connection failed 又断掉了
+  // 一整个会话"). They are retried, and the attempt/time budget bounds them.
   static const char* kNoRetry[] = {
       // credit / quota: waiting cannot add credit
       "insufficient", "balance", "quota", "credit", "billing",
       "余额", "额度",
-      // DNS: a hostname that does not resolve will not start resolving
+      // name resolution / offline: deterministic, the host cannot be reached
       "could not resolve", "name or service not known", "getaddrinfo",
       "no address associated", "unsupported address family",
-      "failed to bind ip address",
-      "offline", "dns",
-      // TLS: a certificate or handshake failure is deterministic
-      "tls/ssl error", "ssl connection failed", "ssl certificate loading failed",
-      "ssl server verification failed",
-      "ssl server hostname verification failed",
+      "failed to bind ip address", "offline",
   };
   for (size_t k = 0; k < sizeof(kNoRetry) / sizeof(kNoRetry[0]); ++k) {
     if (msg.find(kNoRetry[k]) != std::string::npos) return false;
   }
   // failure that produced no output (the caller checks `emitted` separately).
-  (void)policy_.retry_on_timeout;
   (void)policy_.retry_on_network;
   (void)policy_.retry_on_5xx;
   return true;
@@ -148,7 +155,10 @@ FsResult ProviderRuntime::call(const ChatRequest& req, ChatResponse* out,
   // relay that flaps for a minute. A failure here ends the whole turn and (in
   // auto mode) the whole run, so the budget is measured in TIME as well.
   const int64_t started = clock_->now_ms();
-  const int64_t budget = policy_.retry_budget_ms;
+  // An unattended run gets the LONG budget: nobody is there to press 继续, and a
+  // relay that flaps for ten minutes must not end the whole run.
+  const int64_t budget = req.unattended ? policy_.unattended_retry_budget_ms
+                                        : policy_.retry_budget_ms;
   // max_retries counts RETRIES, not attempts: 3 means one initial call plus
   // three more. The old predicate (`attempt >= max_retries`) had that shape, and
   // the attended budget must keep it.

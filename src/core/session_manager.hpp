@@ -105,6 +105,12 @@ class SessionManager {
   // 便捷访问
   std::string pid_of(const std::string& sid) const;
   FsResult load_full(const std::string& sid, Json* out) const;
+  // full.json WITHOUT the turns (meta / sessionSettings / ops only).
+  //
+  // `load_full` reads and parses every turns/*.json shard, so it costs the whole
+  // transcript. Callers that only need cwd/pid/model (every send does) must use
+  // this instead.
+  FsResult load_head(const std::string& sid, Json* out) const;
   // full.json 的最后修改时间（ms）；0 = 取不到。用作"会话最后活动时间"：
   // 每次 append_turn 都会重写 full.json，所以 mtime 就是最后活动时刻，
   // 不需要额外在 meta 里维护一个 updatedAt 字段。

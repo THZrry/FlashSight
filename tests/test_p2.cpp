@@ -1108,11 +1108,17 @@ FS_TEST(provider_retries_a_transient_connection_failure) {
 }
 
 // Waiting cannot fix these: retrying only delays the error the user must act on.
+//
+// It is a BLACKLIST, not a whitelist: only two classes are excluded - credit /
+// quota, and a host that provably cannot be reached (name resolution failed, or
+// the machine is offline). TLS is NOT one of them: a handshake failure is a
+// transport failure like any other (a relay restarting, a load balancer serving
+// a stale cert for a moment), and treating it as terminal killed a whole session
+// on one bad handshake.
 FS_TEST(provider_does_not_retry_terminal_failures) {
   const char* kTerminal[] = {
       "insufficient balance",
       "quota exceeded",
-      "tls/ssl error (SSL server verification failed)",
       "network io error (Could not resolve host)",
   };
   for (size_t i = 0; i < sizeof(kTerminal) / sizeof(kTerminal[0]); ++i) {
@@ -1255,6 +1261,9 @@ FS_TEST(provider_retry_budget_bounds_total_wait) {
   rt.retry_policy().max_backoff_ms = 30000;
   rt.retry_policy().jitter_ms = 0;
   rt.retry_policy().retry_budget_ms = 5000;
+  // The request below is UNATTENDED, so the unattended budget is the one that
+  // applies; set both so the test exercises the boundary it names.
+  rt.retry_policy().unattended_retry_budget_ms = 5000;
   rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
   ChatResponse out;
   FsResult r = rt.call(plain_request(true), &out);

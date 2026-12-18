@@ -30,6 +30,16 @@ namespace fs {
 struct AgentHostDeps {
   // 会话 full.json 读写（SessionManager 接口子集）
   std::function<FsResult(const std::string&, Json*)> load_full;
+  // META ONLY: full.json without the turns.
+  //
+  // `load_full` parses the whole session - every turn, and with the sharded
+  // layout that means reading and parsing every turns/*.json shard. `loop_for`
+  // and `build_context` need exactly two things from it (cwd/pid and the model /
+  // thinking / provider settings), and they did that on EVERY send - so the first
+  // token waited for a full history parse of a long session. That is the
+  // "一次调用只要 2s 就开始返回，却要半分钟到 3 分钟才显示" report: the model
+  // answered, the app was still reading its own transcript.
+  std::function<FsResult(const std::string&, Json*)> load_head;
   std::function<FsResult(const std::string&, const Json&)> append_turn;
   std::function<FsResult(const std::string&, const Json&)> write_patch;
   // 模型调用（ProviderClient 包装）。第三个参数是流式回调：每段文本到达时调一次。
@@ -313,6 +323,11 @@ class AgentHost {
   };
   std::vector<SubagentThread> subagent_threads_;
   std::mutex subagent_mu_;
+  // Background drivers for emit_steps: the tool launches the first wave and
+  // returns, and one of these threads launches the remaining waves as their
+  // dependencies finish. Joined in the destructor like every other worker.
+  std::vector<std::thread> step_drivers_;
+  std::mutex step_driver_mu_;
 
   // Wake continuations. A fired wake starts a turn; that must NOT run on the
   // terminal poller (it would block every later wake) and must be joinable

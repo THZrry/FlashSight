@@ -88,6 +88,14 @@ FsResult SessionManager::load_full(const std::string& sid, Json* out) const {
   return load_full_checked(sid, out);
 }
 
+FsResult SessionManager::load_head(const std::string& sid, Json* out) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  if (!valid_sid(sid)) {
+    return FsResult::error(ErrCode::kInvalidArg, "invalid sid: " + sid);
+  }
+  return make_store(sid).load_head(sid, out);
+}
+
 FsResult SessionManager::new_session(const std::string& pid, const std::string& cwd) {
   std::lock_guard<std::recursive_mutex> lk(mu_);
   Json p = proj_->registry().get(pid);

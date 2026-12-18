@@ -5490,8 +5490,12 @@ FS_TEST(uiapp_complete_step_moves_to_panel_when_done) {
       Json{{"sid", "sess_a"}, {"id", "sa_step"}, {"kind", "complete-step"},
            {"task", "implement it"}});
   ASSERT_TRUE(app.state().subagents.size() == 1u);
-  EXPECT_TRUE(app.state().subagents[0].pending);
-  EXPECT_TRUE(dom.dump().find("sa_step") == std::string::npos);
+  // EVERY agent is listed while it runs. `pending` used to hide a running
+  // complete-step from the panel ("it is inline in the chat"), so the panel
+  // looked empty exactly while work was happening - "子代理还是没能直接加载
+  // 出来". The inline copy in the transcript is a second view, not a replacement.
+  EXPECT_FALSE(app.state().subagents[0].pending);
+  EXPECT_TRUE(dom.dump().find("sa_step") != std::string::npos);
 
   app.on_backend_event_for_test(
       "subagent.done",
@@ -5858,10 +5862,10 @@ FS_TEST(uiapp_subagent_overview_is_truncated_and_marks_running) {
   EXPECT_FALSE(d.find("SUM_END") != std::string::npos);    // clamped
   // The running card carries the live marker; the done card its result.
   EXPECT_TRUE(d.find("LIVE_MARK") != std::string::npos);
-  // The composer names the send target: step work runs inline in the main
-  // conversation (and moves to the subagent panel when done), so a typed 引导
-  // must not silently go to the main session.
-  EXPECT_TRUE(d.find("当前步骤在主界面内联执行") != std::string::npos);
+  // The "打开记录" bar above the composer is GONE: it was a full-width strip for
+  // the whole duration of every step, for a link that already exists on the tool
+  // row that spawned the step.
+  EXPECT_TRUE(d.find("当前步骤在主界面内联执行") == std::string::npos);
 }
 
 // Detail page order: the WORK (chronological process log) comes before the
@@ -6439,9 +6443,9 @@ FS_TEST(uiapp_work_pref_popup_lists_each_axis_as_a_row) {
   EXPECT_TRUE(d.find("data-axis=\"cadence\"") != std::string::npos);
   EXPECT_TRUE(d.find("data-axis=\"design\"") != std::string::npos);
 }
-// 下一轮备注现在是右侧边栏的一个 PANEL（kind == "note"），不是发送框上方的一条 bar。
-// 备注是“下一轮要做什么”的草稿，和发送框讲的是不同的事。
-FS_TEST(uiapp_next_round_note_is_a_side_panel) {
+// 「下一轮备注」不再是一个可添加的面板：它是自动模式的一个输入口，做成面板
+// 等于把“输入”藏进一个需要先点开的标签里。这里只锁住“不再出现在 + 选择器里”。
+FS_TEST(uiapp_next_round_note_is_not_a_panel_kind) {
   NullDom dom;
   AppState st = AppState::make();
   UiApp app(dom, st, nullptr);
@@ -6450,20 +6454,9 @@ FS_TEST(uiapp_next_round_note_is_a_side_panel) {
     seed_session(s, "sess_a");
     s.auto_mode = true;
   });
-  // The composer no longer carries it.
   EXPECT_TRUE(dom.dump().find("next-note-bar") == std::string::npos);
-  // It exists as a panel kind that can be opened from the "+" picker.
   app.update([](AppState& s) { s.side_menu_open = true; });
-  EXPECT_TRUE(dom.dump().find("下一轮备注") != std::string::npos);
-  // Opening it shows a MULTI-LINE field (a note is usually several sentences).
-  app.update([](AppState& s) {
-    s.side_menu_open = false;
-    s.side_tabs.push_back(SideTab{"note1", "下一轮备注", "note"});
-    s.active_side = "note1";
-    s.side_collapsed = false;
-  });
-  std::string d = dom.dump();
-  EXPECT_TRUE(d.find("next-note-input") != std::string::npos);
+  EXPECT_TRUE(dom.dump().find("下一轮备注") == std::string::npos);
 }
 
 // 输入过长折叠：超过 10 行时 textarea 带 long-input（滚动 + 可见提示），

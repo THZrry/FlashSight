@@ -2801,28 +2801,17 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .mode-opt-desc { font-size: 11px; margin-top: 2px; white-space: normal; }
 
 /* 工作偏好：每轴一块（一行标题 + 一行横向 RadioButton 选项）。
-   它是 POPUP：必须 position:absolute。上一版漏了这一行，于是它作为 .mode-wrap
-   的 flex 子项参与布局，直接把输入框那一行撑开——「会影响输入框布局」。 */
-.pref-menu {
-  position: absolute;
-  left: 0; bottom: calc(100% + 6px);
-  z-index: 41;
-  min-width: 300px;
-  padding: 6px;
-  display: flex; flex-direction: column; gap: 2px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  box-shadow: var(--pop);
-  background: var(--panel-2);
-  animation: anim-pop .12s ease-out;
-}
-.pref-axis { padding: 6px 8px; border-radius: var(--radius); }
+   弹层基底复用 .mode-menu（边框/圆角/阴影/动画/坐标都在那里），这里只叠加
+   布局。之前 .pref-menu 自己写了一套，于是它和旁边的模式菜单看起来像两个
+   不同产品里的东西。 */
+.pref-menu { min-width: 300px; gap: 2px; }
+.pref-axis { padding: 4px 6px; border-radius: var(--radius); }
 .pref-axis + .pref-axis { border-top: 1px solid var(--border); }
 .pref-axis-title {
   display: flex; align-items: center; gap: 7px;
+  padding: 4px 4px 6px;
   font-size: 11.5px; font-weight: 600; color: var(--text-dim);
   text-transform: uppercase; letter-spacing: .03em;
-  margin-bottom: 6px;
 }
 .pref-axis-title > i { width: 14px; text-align: center; }
 /* 选项横向排开，不换行：一个轴通常 2-3 项，折行会看不出它们是互斥的。 */
@@ -2830,17 +2819,16 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .pref-opt {
   display: inline-flex; align-items: center; gap: 6px;
   flex: 0 0 auto;
-  padding: 4px 9px 4px 7px;
-  border: 1px solid transparent; border-radius: 999px;
+  padding: 5px 10px 5px 8px;
+  border: 1px solid transparent; border-radius: var(--radius);
   background: transparent; color: var(--text-dim);
   font-size: 12px; cursor: pointer;
   white-space: nowrap;
 }
+.pref-opt > i { width: 13px; text-align: center; font-size: 11.5px; }
 .pref-opt:hover { background: var(--hover); color: var(--text); }
-.pref-opt.sel {
-  background: var(--accent-soft); color: var(--accent);
-  border-color: var(--accent); font-weight: 600;
-}
+.pref-opt.sel { background: var(--sel); color: var(--text); }
+.pref-opt.sel > i { color: var(--accent); }
 /* RadioButton 的圆点：空心圈，选中时中心填实。 */
 .pref-dot {
   flex: none; width: 11px; height: 11px; border-radius: 50%;
@@ -2850,6 +2838,9 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 }
 .pref-opt.sel .pref-dot { border-color: var(--accent); }
 .pref-dot-in {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--accent);
+}
   width: 5px; height: 5px; border-radius: 50%;
   background: var(--accent);
 }
