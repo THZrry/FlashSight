@@ -4713,7 +4713,20 @@ void UiApp::load_subagent_detail(const std::string& subagent_id) {
   call_async("subagent.detail",
              Json{{"id", subagent_id}, {"sid", active_sid()}},
              [this, subagent_id](const BackendResult& r) {
-    if (!r.ok) return;
+    if (!r.ok) {
+      // A FAILED LOAD MUST SETTLE THE PAGE.
+      //
+      // `loaded` is what the panel uses to tell "still fetching" from "here is
+      // the record". Returning early on failure left it false forever, so the
+      // page sat on "读取子代理记录…" with no way out - which is the reported
+      // "点开子代理一直加载不出来". The error is stored and rendered instead.
+      update([&](AppState& s) {
+        AppState::SubagentDetail& d = s.subagent_details[subagent_id];
+        d.loaded = true;
+        d.load_error = r.message.empty() ? std::string("load failed") : r.message;
+      });
+      return;
+    }
     const Json& a = r.data;
     AppState::SubagentRow row;
     row.id = jsonutil::get<std::string>(a, "id", subagent_id);
@@ -4994,6 +5007,11 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
             // renders "打开记录" for any row carrying one, which put that button
             // on every single tool. Only the subagent's own spawn/complete_step
             // row owns the link.
+            //
+            // The row IS nested under the delegation that started it: this is the
+            // main agent's work log, and a subagent's calls belong to the step it
+            // is doing, not beside the main agent's own calls.
+            fresh.indent = 1;
             tools->push_back(fresh);
             tb = &tools->back();
           }
@@ -6964,12 +6982,43 @@ void UiApp::build_shell_into(H& win) {
       navsplit.key("nav-splitter");
       row.add(navsplit);
     } else {
-      // 最小化：只留一条窄条，一个展开按钮。项目导航仍然"在"，只是收起。
+      // 最小化：只留一条窄条。展开按钮之外，还要三个高频动作：新建会话、
+      // 打开项目文件夹、设置。收起侧栏是为了腾地方，不是为了丢掉入口——没有
+      // 这三个图标就只能先展开再点，收起的意义就剩一半。
       H mini = el("div", "nav-mini");
       mini.key("nav-mini");
       mini.add(comp::icon_button("chevron-right", tr("展开项目栏"), [this](const std::string&) {
         update([&](AppState& s) { s.nav_collapsed = false; });
       }));
+      mini.add(comp::icon_button("square-plus", tr("新建"), [this](const std::string&) {
+        open_new_tab();
+      }));
+      {
+        // 文件夹属于"当前会话的项目"；没有会话时按钮仍然在，只是禁用（把入口
+        // 藏起来会让人先开一个会话才能找它）。
+        const std::string cur = active_sid();
+        std::string pid;
+        for (size_t i = 0; i < st_.projects.size() && pid.empty(); ++i) {
+          for (size_t k = 0; k < st_.projects[i].sessions.size(); ++k) {
+            if (st_.projects[i].sessions[k].sid != cur) continue;
+            pid = st_.projects[i].pid;
+            break;
+          }
+        }
+        H reveal = comp::icon_button("folder-open", tr("打开项目文件夹"),
+                                    [this, pid](const std::string&) {
+          if (!pid.empty()) reveal_project(pid);
+        });
+        if (pid.empty()) {
+          reveal.cls("disabled");
+          reveal.attr("title", tr("先打开一个会话"));
+        }
+        mini.add(reveal);
+      }
+      mini.add(comp::icon_button("gear", tr("设置"), [this](const std::string&) {
+        open_modal_page("settings");
+      }));
+      row.add(mini);
       row.add(mini);
     }
     H col = el("div", "nav-main");
@@ -10138,6 +10187,15 @@ VNodePtr UiApp::build_side_panel() {
     }
     if (!det || !det->loaded) {
       body.add(comp::empty_state(tr("读取子代理记录…"), "", nullptr));
+    } else if (!det->load_error.empty()) {
+      // Settled with nothing to show. The placeholder above is a LOADING state;
+      // showing it forever was the "点开子代理一直加载不出来" report. Retry is an
+      // explicit action, and the reason is on screen.
+      body.add(comp::empty_state(
+          tr("读取子代理记录失败：") + det->load_error +
+              "\n" + tr("记录可能已被清理（进程重启后只保留最近的一批）。"),
+          tr("重试"),
+          [this, sub_id](const std::string&) { load_subagent_detail(sub_id); }));
     } else {
       const AppState::SubagentRow& row = det->row;
       const bool row_running = row.status == "running";

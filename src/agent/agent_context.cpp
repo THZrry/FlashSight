@@ -668,28 +668,44 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
   // 会话级配置：权限 / 模式 / 标题 / 长期记忆 / 工作偏好。用户在会话中途就会改
   // 它们，放在前缀里等于每改一次就丢一次 provider 的 prompt 缓存。st 里的空值
   // 退回 ContextInput（子代理的 loop 没有 runtime_state，走的就是这条）。
+  // 权限 / 模式：现在的三档是 MANUAL / SEMI / AUTO，而文件权限只是它的一个
+  // 结果——不是三个独立的权限档。
+  //
+  // 这里以前写的是 "permissive = 项目内直接改、项目外和系统操作要批准"，那套
+  // 逐路径提问已经不存在了：UI 的 apply_mode 只发 approve(手动) 或 full(半自动/
+  // 自动)，逐路径确认只剩 deny-list。照旧文案讲给模型听，它会以为项目外写文件
+  // 要征求同意，于是自己去想办法绕——多一轮废话，最后还是直接写。
   std::string perm = st.permission.empty() ? in.permission : st.permission;
-  if (!perm.empty()) {
+  const bool auto_mode = st.auto_mode || in.auto_mode;
+  {
+    std::string mode_text;
     std::string perm_text;
     if (perm == "approve") {
-      perm_text = zh(in) ? "每次写/删/联网/终端都要用户批准"
-                         : "every write/delete/network/terminal call asks the user";
-    } else if (perm == "full") {
-      perm_text = zh(in) ? "可读写整个文件系统，不再询问" : "full filesystem access, no prompts";
+      perm_text = zh(in) ? "写/删/联网/终端都先问用户（只有用户刚批准的那一次生效）"
+                         : "write/delete/network/terminal ask first (the approval "
+                           "covers that one call only)";
     } else {
-      perm_text = zh(in) ? "项目内直接改，项目外和系统操作要批准"
-                         : "project writes are allowed; outside the project and "
-                           "system operations ask the user";
+      // full covers both 半自动 and 自动: the difference between them is whether
+      // rounds continue, not what the tools may touch.
+      perm_text = zh(in) ? "可读写整个文件系统，不再逐次询问（deny-list 仍然生效）"
+                         : "full filesystem access, no per-call prompts (the deny "
+                           "list still applies)";
     }
+    if (perm == "approve" && auto_mode) {
+      // Not reachable through the UI, but a stored session can hold both; the
+      // tools follow `approve`, so say that instead of claiming 自动.
+      mode_text = zh(in) ? "自动（但权限仍是逐次询问：工具会先问用户）"
+                         : "auto, except tools still ask (permission is approve)";
+    } else if (auto_mode) {
+      mode_text = zh(in) ? "自动（一轮结束后若规划未闭合会继续）"
+                         : "auto (continues while the plan is open)";
+    } else {
+      mode_text = zh(in) ? "半自动（放手执行，但每轮由用户触发）"
+                         : "semi-auto (no prompts; each round is user-triggered)";
+    }
+    lines.push_back(kv(zh(in) ? "模式" : "mode", mode_text));
     lines.push_back(kv(zh(in) ? "文件权限" : "file permission", perm_text));
   }
-  // 任一来源说自动就是自动：st 是宿主每轮填的当前值，in 是建上下文时的值。
-  const bool auto_mode = st.auto_mode || in.auto_mode;
-  lines.push_back(kv(zh(in) ? "模式" : "mode",
-                     auto_mode ? (zh(in) ? "自动（一轮结束后若规划未闭合会继续）"
-                                         : "auto (continues while the plan is open)")
-                               : (zh(in) ? "手动（一轮结束即停）"
-                                         : "manual (stops after each turn)")));
   std::string title = st.session_title.empty() ? in.session_title : st.session_title;
   if (!title.empty()) lines.push_back(kv(zh(in) ? "会话" : "session", title));
   Json mem = (st.memory.is_object() && !st.memory.empty()) ? st.memory : in.memory;

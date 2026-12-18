@@ -713,7 +713,11 @@ FS_TEST(system_prefix_is_stable_across_session_changes) {
   // no runtime_state at all, and must still see its permission).
   RuntimeState empty;
   std::string rt2 = AgentContext::build_runtime(base, empty);
-  EXPECT_TRUE(rt2.find("project writes are allowed") != std::string::npos);
+  // The old "project writes are allowed; outside the project asks" text described
+  // the retired three-tier permission model. Permission is now a consequence of
+  // manual / semi / auto, so the fallback says what the tools actually do.
+  EXPECT_TRUE(rt2.find("the deny list still applies") != std::string::npos ||
+              rt2.find("full filesystem access") != std::string::npos);
   EXPECT_TRUE(rt2.find("session: first title") != std::string::npos);
   EXPECT_TRUE(rt2.find("concise") != std::string::npos);
   EXPECT_TRUE(rt2.find("one step at a time") != std::string::npos);

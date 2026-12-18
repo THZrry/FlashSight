@@ -348,8 +348,22 @@ class AgentHost {
 
   // 子代理执行器（宿主内部实现；seed 是父会话的环境快照）
   FsResult run_subagent(const Json& req, const ContextInput& seed, Json* out);
-  // 每会话的上下文快照（send 时记录；子代理继承它，不继承主会话的历史）
+  // The environment a spawn inherits, keyed by whoever is spawning.
+  //
+  // This used to hold SESSION ids only, and `subagent_op` is bound to the id of
+  // the loop that owns it - so a subagent spawning a subagent looked itself up
+  // and found nothing. The empty seed made ctx.model and ctx.provider empty, and
+  // an empty model is what made provider routing fall back to "the first enabled
+  // connection" with the hard-coded gpt-4o-mini: a DeepSeek session's nested
+  // research agent was posted to an unrelated provider under a model nobody
+  // configured. A spawn therefore inherits from its NEAREST ancestor that has an
+  // entry, walking the subagent records when the direct key is missing.
+  ContextInput seed_for(const std::string& owner);
   std::map<std::string, ContextInput> session_ctx_;
+  // Its OWN mutex: session_ctx_ is read on spawn paths (seed_for) and written by
+  // send, which deliberately runs OUTSIDE the host lock. It is never taken while
+  // the host lock is held for a long call, so the two never nest deeply.
+  mutable std::mutex session_ctx_mu_;
   // 子代理 → 它实现的清单项（step 标题 / todo id）。用于侧栏进度显示与
   // 完成时自动勾选；不进提示词，也不进会话历史。
   std::map<std::string, Json> subagent_steps_;

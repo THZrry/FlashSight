@@ -619,10 +619,15 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
       Json n = prompt::normalize_tool_call(
           calls[i], "call_" + std::to_string(turn_started_ms_) + "_" + std::to_string(i));
       std::string nm = jsonutil::get<std::string>(n, "name", "");
-      if (nm != "complete_step" && nm != "subagent_spawn") continue;
+      if (nm != "complete_step" && nm != "research_step" && nm != "subagent_spawn") {
+        continue;
+      }
       Json a = n.contains("args") ? n["args"] : Json::object();
-      // `complete_step` implies wait; `subagent_spawn` only blocks when asked.
-      const bool blocks = nm == "complete_step" || jsonutil::get<bool>(a, "wait", false);
+      // `complete_step` and `research_step` block by contract (both ARE a
+      // subagent and report back inline); `subagent_spawn` only blocks when
+      // asked.
+      const bool blocks = nm == "complete_step" || nm == "research_step" ||
+                          jsonutil::get<bool>(a, "wait", false);
       if (!blocks) continue;
       Json spawn_args = a;
       spawn_args["wait"] = false;
@@ -838,8 +843,25 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
       // result is NOT projected here - but it is still bounded: one 1 MB read
       // must not be re-sent in every subsequent round of this turn. The
       // projection in HistoryBuilder is what a LATER turn sees.
-      msg["content"] = utf8::truncate(msg["content"].get<std::string>(), 16000,
-                                      "\n... (result truncated)");
+      //
+      // A SUBAGENT'S REPORT IS NOT A BULK PAYLOAD. It is the whole value of
+      // delegating - the parent traded its own context for this summary, and it
+      // is the only thing it will ever see of that work. Cutting it at 16 kB
+      // left the parent reading a report that stopped mid-sentence, and a
+      // complete_step whose summary was truncated could not tell the parent what
+      // was left undone. `research_step` and `complete_step` are therefore
+      // exempt: their summaries are authored to be read, not dumped.
+      const std::string tname = msg["name"].is_string()
+                                    ? msg["name"].get<std::string>()
+                                    : std::string();
+      const bool is_delegation_report =
+          tname == "research_step" || tname == "complete_step" ||
+          tname == "subagent_spawn" || tname == "subagent_follow_up" ||
+          tname == "emit_steps" || tname == "subagent_waitall";
+      if (!is_delegation_report) {
+        msg["content"] = utf8::truncate(msg["content"].get<std::string>(), 16000,
+                                       "\n... (result truncated)");
+      }
       if (!jsonutil::get<bool>(body, "ok", true)) msg["isError"] = true;
       if (!data_uri.empty()) {
         Json parts = Json::array();

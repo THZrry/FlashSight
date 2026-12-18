@@ -317,6 +317,59 @@ void AgentHost::register_builtin_tools(McpRegistry* mcp) {
   register_orchestration_tools(&tools_);
 }
 
+// The environment a spawn inherits from `owner`.
+//
+// `session_ctx_` is written per SESSION (send) and, since subagents are told to
+// inherit the session they belong to, reading it by the spawning agent's OWN id
+// only works for the main agent. A nested spawn used to look itself up, miss,
+// and get an empty ContextInput - and an empty model/provider is FINE as far as
+// the loop is concerned: routing then falls back to "the first enabled
+// connection" and the hard-coded `gpt-4o-mini`. That is how a DeepSeek session's
+// research subagent got posted at an unrelated provider under a model nobody
+// configured, which is not a cosmetic bug.
+//
+// So: the direct hit wins; otherwise walk up the subagent records to the session
+// that owns the tree and inherit THAT. A hit on an ancestor is stored under the
+// child's own id too, so a wide graph does not re-walk for every step.
+ContextInput AgentHost::seed_for(const std::string& owner) {
+  {
+    std::lock_guard<std::mutex> l(session_ctx_mu_);
+    auto it = session_ctx_.find(owner);
+    if (it != session_ctx_.end()) return it->second;
+  }
+  // Find the session this owner belongs to, without holding the host lock
+  // across the walk (records_ is guarded by it, and this runs on a spawn path
+  // that may be called with the lock already held - recursive, so fine, but the
+  // loop below is short and must not touch disk).
+  std::string cursor = owner;
+  std::string session;
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    for (int guard = 0; guard < 16 && !cursor.empty(); ++guard) {
+      const SubagentRecord* rec = subagents_.find(cursor);
+      if (!rec) {
+        session = cursor;  // not a subagent: this IS the session id
+        break;
+      }
+      if (rec->parent_sid.empty()) break;
+      cursor = rec->parent_sid;
+    }
+  }
+  if (session.empty()) session = cursor;
+  {
+    std::lock_guard<std::mutex> l(session_ctx_mu_);
+    auto it = session_ctx_.find(session);
+    if (it != session_ctx_.end()) {
+      ContextInput seed = it->second;
+      // The subagent's events/records are attributed to the SESSION, never to
+      // another agent's id.
+      session_ctx_[owner] = seed;
+      return seed;
+    }
+  }
+  return ContextInput();
+}
+
 AgentLoop& AgentHost::loop_for(const std::string& sid, bool auto_mode,
                                const std::string& permission) {
   auto it = loops_.find(sid);
@@ -626,13 +679,18 @@ RuntimeState AgentHost::collect_runtime(const std::string& sid) {
   // 不在这里读会话文件或设置：collect_runtime 持着 host lock，而 build_context
   // 正是因为这个锁才被挪到锁外的。session_ctx_ 缺失（极少：本会话还没 send 过）
   // 就留空，build_runtime 会退回 ContextInput 的同名字段。
-  auto cit = session_ctx_.find(sid);
-  if (cit != session_ctx_.end()) {
-    st.session_title = cit->second.session_title;
-    st.memory = cit->second.memory;
-    st.work_delegation = cit->second.work_delegation;
-    st.work_cadence = cit->second.work_cadence;
-    st.work_design = cit->second.work_design;
+  ContextInput sorig;
+  {
+    std::lock_guard<std::mutex> l(session_ctx_mu_);
+    auto cit = session_ctx_.find(sid);
+    if (cit != session_ctx_.end()) sorig = cit->second;
+  }
+  if (!sorig.sid.empty() || !sorig.cwd.empty()) {
+    st.session_title = sorig.session_title;
+    st.memory = sorig.memory;
+    st.work_delegation = sorig.work_delegation;
+    st.work_cadence = sorig.work_cadence;
+    st.work_design = sorig.work_design;
   }
   return st;
 }
@@ -686,6 +744,7 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
   // snapshot so a per-project search endpoint is honoured.
   std::string ctx_pid;
   {
+    std::lock_guard<std::mutex> l(session_ctx_mu_);
     auto it = session_ctx_.find(sid);
     if (it != session_ctx_.end()) ctx_pid = it->second.pid;
   }
@@ -781,95 +840,131 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
     return FsResult::success(res);
   };
   std::function<bool()> cancel_flag = ctx.cancel;
-  ctx.subagent_op = [this, sid, cancel_flag](const Json& args, Json* out) -> FsResult {
-    std::string op = jsonutil::get<std::string>(args, "op", "");
-    if (op == "spawn") {
-      std::string kind = jsonutil::get<std::string>(args, "kind", "research");
-      std::string task = jsonutil::get<std::string>(args, "task", "");
-      if (task.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty task");
-      std::string model = jsonutil::get<std::string>(args, "model", "");
-      int64_t timeout = jsonutil::get_int(args, "timeoutMs", 0);
-      std::string step = jsonutil::get<std::string>(args, "step", "");
-      int64_t todo_id = jsonutil::get_int(args, "todoId", 0);
-      // `wait` was documented but never read: the call returned "running" no
-      // matter what, so "spawn one step, get its answer, then spawn the next"
-      // was impossible from the model's side (it had to guess with follow_up).
-      bool wait = jsonutil::get<bool>(args, "wait", false);
-      // complete-step blocks BY DEFAULT - but only when the caller did not say
-      // otherwise. The loop's parallel pre-pass spawns the SAME call with an
-      // explicit wait:false and joins it later; forcing wait here made that
-      // pre-pass a no-op (every spawn blocked), so N independent steps cost
-      // sum(step) instead of max(step).
-      if (kind == "complete-step" && !args.contains("wait")) wait = true;
-      std::string id;
-      // Already spawned by AgentLoop's parallel pre-pass: do NOT spawn a second
-      // one, just wait for the existing subagent. This is what makes several
-      // independent delegations in one reply actually overlap.
-      const std::string prespawned = jsonutil::get<std::string>(args, "prespawnedId", "");
-      if (!prespawned.empty()) {
-        id = prespawned;
-        wait = true;
-      } else {
-        FsResult r = subagent_spawn(sid, kind, task, model, 1, timeout, &id);
-        if (!r.ok()) return r;
-      }
-      // A step-scoped subagent: remember which checklist item it implements, so
-      // the panel can show "step 3/7" and the item is ticked when it reports
-      // back. The link lives here (host state), not in the prompt.
-      if (!step.empty() || todo_id > 0) {
-        std::lock_guard<std::recursive_mutex> host_lock(lock());
-        subagent_steps_[id] = Json{{"step", step}, {"todoId", todo_id}};
-        Json p = Json{{"sid", sid}, {"id", id}, {"step", step}, {"todoId", todo_id},
-                      {"kind", kind}};
-        emit("subagent.step", p);
-      }
-      if (wait) {
-        // Block until this subagent reports. Poll the record rather than joining
-        // the thread: the caller is the model's turn thread, and the thread's
-        // completion path takes the host lock - joining here would be the same
-        // deadlock that froze the tick.
-        const int64_t kPollMs = 50;
-        int64_t waited = 0;
-        std::string summary;
-        bool done = false;
-        bool failed = false;
-        bool cancelled = false;
-        for (;;) {
-          {
-            std::lock_guard<std::recursive_mutex> host_lock(lock());
-            const SubagentRecord* rec = subagents_.find(id);
-            if (rec && rec->status != SubagentStatus::kRunning) {
-              summary = rec->summary;
-              failed = rec->failed;
-              done = true;
-            }
+  // ONE SPAWN PRIMITIVE, THREE DISTINCT OPERATIONS.
+  //
+  // `subagent_spawn(kind: ...)` used to be the only entry point, and
+  // `research_step` / `complete_step` were aliases that filled `kind` in for the
+  // model. They are not one operation with a different label:
+  //
+  //   * research_step is READ-ONLY and is never a checklist item. It answers a
+  //     question and the plan/todo list stay entirely the main agent's job.
+  //   * complete_step WRITES code and OWNS one checklist item (it is ticked when
+  //     the subagent reports back).
+  //   * subagent_spawn is the generic escape hatch for a preset neither of them
+  //     is (check-files / explore / round-plan).
+  //
+  // Encoding that as one op with a `kind` string put the distinction in a value
+  // the MODEL could set: a call shaped like complete_step that happened to pass
+  // kind:"local-research" produced a read-only agent for work that had to
+  // compile, and the checklist item was never ticked. Now each op resolves its
+  // own kind and its own guarantees here; the shared body only launches.
+  auto do_spawn = [this, sid, cancel_flag](const std::string& kind, const Json& args,
+                                          bool force_wait, Json* out) -> FsResult {
+    std::string task = jsonutil::get<std::string>(args, "task", "");
+    if (task.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty task");
+    std::string model = jsonutil::get<std::string>(args, "model", "");
+    int64_t timeout = jsonutil::get_int(args, "timeoutMs", 0);
+    std::string step = jsonutil::get<std::string>(args, "step", "");
+    int64_t todo_id = jsonutil::get_int(args, "todoId", 0);
+    // `wait` was documented but never read: the call returned "running" no
+    // matter what, so "spawn one step, get its answer, then spawn the next"
+    // was impossible from the model's side (it had to guess with follow_up).
+    bool wait = jsonutil::get<bool>(args, "wait", false);
+    // complete-step blocks BY DEFAULT - but only when the caller did not say
+    // otherwise. The loop's parallel pre-pass spawns the SAME call with an
+    // explicit wait:false and joins it later; forcing wait here made that
+    // pre-pass a no-op (every spawn blocked), so N independent steps cost
+    // sum(step) instead of max(step).
+    if (force_wait) wait = true;
+    else if (kind == "complete-step" && !args.contains("wait")) wait = true;
+    std::string id;
+    // Already spawned by AgentLoop's parallel pre-pass: do NOT spawn a second
+    // one, just wait for the existing subagent. This is what makes several
+    // independent delegations in one reply actually overlap.
+    const std::string prespawned = jsonutil::get<std::string>(args, "prespawnedId", "");
+    if (!prespawned.empty()) {
+      id = prespawned;
+      wait = true;
+    } else {
+      FsResult r = subagent_spawn(sid, kind, task, model, 1, timeout, &id);
+      if (!r.ok()) return r;
+    }
+    // A step-scoped subagent: remember which checklist item it implements, so
+    // the panel can show "step 3/7" and the item is ticked when it reports
+    // back. The link lives here (host state), not in the prompt.
+    if (!step.empty() || todo_id > 0) {
+      std::lock_guard<std::recursive_mutex> host_lock(lock());
+      subagent_steps_[id] = Json{{"step", step}, {"todoId", todo_id}};
+      Json p = Json{{"sid", sid}, {"id", id}, {"step", step}, {"todoId", todo_id},
+                    {"kind", kind}};
+      emit("subagent.step", p);
+    }
+    if (wait) {
+      // Block until this subagent reports. Poll the record rather than joining
+      // the thread: the caller is the model's turn thread, and the thread's
+      // completion path takes the host lock - joining here would be the same
+      // deadlock that froze the tick.
+      const int64_t kPollMs = 50;
+      int64_t waited = 0;
+      std::string summary;
+      bool done = false;
+      bool failed = false;
+      bool cancelled = false;
+      for (;;) {
+        {
+          std::lock_guard<std::recursive_mutex> host_lock(lock());
+          const SubagentRecord* rec = subagents_.find(id);
+          if (rec && rec->status != SubagentStatus::kRunning) {
+            summary = rec->summary;
+            failed = rec->failed;
+            done = true;
           }
-          if (done) break;
-          if (cancel_flag && cancel_flag()) {
-            // The parent turn was stopped while this step was blocking: cancel
-            // the subagent instead of leaving the tool wait pinned to it.
-            subagent_cancel(id);
-            cancelled = true;
-            break;
-          }
-          if (timeout > 0 && waited >= timeout) break;
-          std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
-          waited += kPollMs;
         }
-        Json res = Json{{"id", id}, {"kind", kind},
-                        {"status", cancelled ? "cancelled"
-                                             : (failed ? "failed"
-                                                       : (done ? "done" : "running"))}};
-        if (failed) res["failed"] = true;
-        if (!summary.empty()) res["summary"] = summary;
-        if (!step.empty()) res["step"] = step;
-        if (out) *out = res;
-        return FsResult::success(res);
+        if (done) break;
+        if (cancel_flag && cancel_flag()) {
+          // The parent turn was stopped while this step was blocking: cancel
+          // the subagent instead of leaving the tool wait pinned to it.
+          subagent_cancel(id);
+          cancelled = true;
+          break;
+        }
+        if (timeout > 0 && waited >= timeout) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
+        waited += kPollMs;
       }
-      Json res = Json{{"id", id}, {"kind", kind}, {"status", "running"}};
+      Json res = Json{{"id", id}, {"kind", kind},
+                      {"status", cancelled ? "cancelled"
+                                           : (failed ? "failed"
+                                                     : (done ? "done" : "running"))}};
+      if (failed) res["failed"] = true;
+      if (!summary.empty()) res["summary"] = summary;
       if (!step.empty()) res["step"] = step;
       if (out) *out = res;
       return FsResult::success(res);
+    }
+    Json res = Json{{"id", id}, {"kind", kind}, {"status", "running"}};
+    if (!step.empty()) res["step"] = step;
+    if (out) *out = res;
+    return FsResult::success(res);
+  };
+  ctx.subagent_op = [this, sid, cancel_flag, do_spawn](const Json& args,
+                                                      Json* out) -> FsResult {
+    std::string op = jsonutil::get<std::string>(args, "op", "");
+    if (op == "research") {
+      // READ-ONLY research. A research agent that can write is a research agent
+      // that will "fix" what it was asked to inspect, and it must never tick a
+      // checklist item - the plan and the todo list belong to the caller.
+      return do_spawn("local-research", args, /*force_wait=*/true, out);
+    }
+    if (op == "complete") {
+      // Implementation work: writable, and it owns its checklist item.
+      return do_spawn("complete-step", args, /*force_wait=*/false, out);
+    }
+    if (op == "spawn") {
+      // The generic preset spawn. A kind IS meaningful here - that is the whole
+      // point - and an unknown one is rejected by the preset table.
+      std::string kind = jsonutil::get<std::string>(args, "kind", "research");
+      return do_spawn(kind, args, /*force_wait=*/false, out);
     }
     if (op == "waitMany") {
       // Wait for a BATCH of subagents that were spawned together.
@@ -1522,7 +1617,12 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
     std::lock_guard<std::recursive_mutex> host_lock(lock());
     if (!ctx.cwd.empty()) loop->set_cwd(ctx.cwd);
     loop->set_context(ctx);
-    session_ctx_[sid] = ctx;  // subagents inherit this session's environment
+    {
+      // Snapshot under its own mutex: seed_for reads it from spawn paths that do
+      // NOT hold the host lock.
+      std::lock_guard<std::mutex> sl(session_ctx_mu_);
+      session_ctx_[sid] = ctx;  // subagents inherit this session's environment
+    }
     // The compaction threshold is a SETTING. It used to be read once at loop
     // creation, so changing it did nothing until the app restarted.
     if (deps_.setting) {
@@ -1825,6 +1925,14 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   // The deadline uses WALL time, not the injectable Clock: a test can hand us a
   // clock that never advances, which would make the deadline unreachable.
   const int64_t wait_ms = subagents_.options().spawn_wait_ms;
+  // INHERIT THE SESSION'S MODEL. An empty `model` used to travel all the way to
+  // provider routing, which then substituted a hard-coded gpt-4o-mini on the
+  // first enabled connection - so a subagent could silently run at a different
+  // vendor and model than the session that asked for it. Resolve it here, where
+  // the parent's environment is known, and record the EFFECTIVE model so the
+  // panel shows what actually ran.
+  const ContextInput env = seed_for(sid);
+  std::string eff_model = model.empty() ? env.model : model;
   const auto started = std::chrono::steady_clock::now();
   std::string id;
   for (;;) {
@@ -1835,7 +1943,7 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     }
     if (slot_free) {
       std::lock_guard<std::recursive_mutex> host_lock(lock());
-      FsResult r = subagents_.spawn(sid, kind, task, model, "", depth, timeout_ms, &id,
+      FsResult r = subagents_.spawn(sid, kind, task, eff_model, "", depth, timeout_ms, &id,
                                     nullptr, /*wait_for_slot=*/false);
       if (r.ok()) break;
       if (r.code != ErrCode::kBusy) return r;
@@ -1857,11 +1965,25 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   if (out_id) *out_id = id;
+  // Snapshot the parent's environment now: a subagent inherits the workspace,
+  // model and permission - never the parent's CONVERSATION (that is the whole
+  // point of delegating).
+  //
+  // `sid` is whoever is spawning: a session for the main agent, another AGENT id
+  // for a nested spawn. seed_for resolves it to the environment of the nearest
+  // ancestor that has one, so a nested agent inherits the session's model and
+  // provider instead of falling through to gpt-4o-mini on the first enabled
+  // connection.
+  ContextInput seed = seed_for(sid);
+  // Two different ids, and conflating them broke nested spawns:
+  //   * `route` is the SESSION. Every event the UI receives is filed under it,
+  //     and the record file lives under it.
+  //   * `parent` is the spawnING agent: the session for a top-level spawn, the
+  //     agent id for a nested one. That is what the panel draws as the tree.
+  const std::string route = seed.sid.empty() ? sid : seed.sid;
+  seed.sid = route;
   // `parentId` + `depth` travel with the event so the panel can draw the
   // nesting: a subagent spawned by a subagent has that agent as its parent.
-  // `sid` is the SESSION the events are routed by; the parent AGENT is the
-  // record's parent_sid (the session id for a top-level agent, an agent id for
-  // a nested one), which is what the tree needs.
   std::string parent_agent;
   {
     std::lock_guard<std::recursive_mutex> host_lock(lock());
@@ -1871,38 +1993,26 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   // Emitted WITHOUT the host lock: deps_.event is the UI/event sink, and
   // delivering it under the lock made every spawn hold the mutex across an
   // arbitrary callback.
-  emit("subagent.started", Json{{"sid", sid}, {"id", id}, {"kind", kind},
+  emit("subagent.started", Json{{"sid", route}, {"id", id}, {"kind", kind},
                                 {"task", task}, {"parentId", parent_agent},
                                 {"depth", depth}});
-  std::string parent = sid;
+  std::string parent = sid;   // the spawnING agent: session id, or an agent id
   std::string sub_id = id;
   std::string sub_kind = kind;
   std::string sub_task = task;
-  std::string sub_model = model;
+  std::string sub_model = eff_model;
   int sub_depth = depth;
   Json req = Json::object();
   req["id"] = id;
   req["kind"] = kind;
   req["task"] = task;
-  req["model"] = model;
-  req["depth"] = depth;  // Snapshot the parent's environment now: a subagent inherits the workspace,
-  // model and permission - never the parent's CONVERSATION (that is the whole
-  // point of delegating).
-  ContextInput seed;
-  {
-    std::lock_guard<std::mutex> l(subagent_mu_);
-    auto it = session_ctx_.find(sid);
-    if (it != session_ctx_.end()) seed = it->second;
-  }
-  // The seed also carries the parent session id, which is what lets the
-  // subagent's events be attributed to the parent for the UI.
-  seed.sid = sid;
+  req["model"] = eff_model;
   // The thread is created WITHOUT holding subagent_mu_: its body takes that same
   // mutex early (to read its step record), so holding it across the spawn is a
   // race against the new thread's first lock acquisition.
   SubagentThread st;
   st.id = id;
-  st.thread = std::thread([this, req, seed, parent, sub_id, sub_kind, sub_task,
+  st.thread = std::thread([this, req, seed, parent, route, sub_id, sub_kind, sub_task,
                            sub_model, sub_depth]() {
     g_in_subagent_thread = true;
     Json out = Json::object();
@@ -1980,15 +2090,18 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
       Json targs = Json{{"op", "check"}, {"id", todo_id}, {"done", true}};
       todo_op(parent, targs);
     }
-    Json payload = Json{{"sid", parent}, {"id", sub_id}, {"kind", sub_kind},
+    Json payload = Json{{"sid", route}, {"id", sub_id}, {"kind", sub_kind},
                         {"summary", summary}, {"task", sub_task},
+                        {"parentId", parent},
                         {"status", failed ? "failed" : "done"}};
     if (failed) payload["failed"] = true;
     if (!step_snapshot.empty()) payload["step"] = step_snapshot;
     // Persist AFTER releasing the lock: this is file IO, and holding the host
-    // lock across it would block every other agent call.
+    // lock across it would block every other agent call. Keyed by SESSION: the
+    // record lives under the session that owns the tree, not under a parent
+    // agent that may itself be a subagent.
     if (deps_.write_subagent && !record_json.empty()) {
-      deps_.write_subagent(parent, sub_id, record_json);
+      deps_.write_subagent(route, sub_id, record_json);
     }
     emit("subagent.done", payload);
   });
@@ -2047,6 +2160,7 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
 
   AgentLoop::Options opts;
   opts.sid = id;
+  opts.sid = id;
   opts.cwd = ctx.cwd;
   opts.model = ctx.model;
   opts.provider = ctx.provider;
@@ -2056,6 +2170,24 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   opts.unattended = true;  // no user to answer a permission prompt
   opts.context = ctx;
   opts.history.tools = tools;
+  // A SUBAGENT COMPRESSES LIKE THE MAIN AGENT; IT JUST HAS NOBODY TO ASK.
+  //
+  // Neither of these was set before. A long subagent (a multi-file refactor, a
+  // research agent reading twenty files) grew its own transcript until the
+  // provider rejected the request, and it then failed with "context length
+  // exceeded" - a failure the parent can only report, never fix. The parent's
+  // window and the project's threshold now apply verbatim; `unattended` only
+  // means no question is asked when the threshold is crossed.
+  // `context_limit` is a LOOP field, not an Options one (the parent sets it after
+  // construction too), so it is assigned below once the loop exists.
+  const int64_t sub_context_limit =
+      deps_.context_limit ? deps_.context_limit(ctx.provider, ctx.model) : 0;
+  if (deps_.setting) {
+    Json cp = deps_.setting(ctx.pid, "history.compressAtPct", Json(80));
+    if (cp.is_number()) {
+      opts.history.compress_at_pct = static_cast<int>(cp.get<int64_t>());
+    }
+  }
   // No session history: the task (plus any prior transcript below) IS the context.
   // Setting a turns window here was redundant and is gone with the field.
   // A FOLLOW-UP run carries the previous conversation so the subagent keeps its
@@ -2102,6 +2234,9 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
     };
   }();
   AgentLoop loop(std::move(opts));
+  // Same water level the main loop uses: without it a subagent has no idea when
+  // its own transcript is about to overflow, so it never compresses.
+  if (sub_context_limit > 0) loop.context_limit = sub_context_limit;
   // SUBAGENT STEERING WAS NEVER DRAINED.
   //
   // `subagent_steer` pushes into SubagentManager's per-id queue, and the only
@@ -2233,7 +2368,7 @@ FsResult AgentHost::subagent_follow_up(const std::string& id, const std::string&
   std::string parent;
   int depth = 1;
   Json prior;
-  ContextInput seed;
+  std::string route;
   {
     std::lock_guard<std::recursive_mutex> host_lock(lock());
     const SubagentRecord* rec = subagents_.find(id);
@@ -2243,17 +2378,19 @@ FsResult AgentHost::subagent_follow_up(const std::string& id, const std::string&
     parent = rec->parent_sid;
     depth = rec->depth;
     prior = subagents_.transcript_for(id);
-    {
-      std::lock_guard<std::mutex> l(subagent_mu_);
-      auto it = session_ctx_.find(parent);
-      if (it != session_ctx_.end()) seed = it->second;
-    }
-    seed.sid = parent;
     FsResult ro = subagents_.reopen_for_follow_up(id);
     if (!ro.ok()) return ro;
   }
-  emit("subagent.started", Json{{"sid", parent}, {"id", id}, {"kind", kind},
-                                {"task", text}, {"followUp", true}});
+  // The environment comes from the nearest ancestor that has one, and the
+  // SESSION that owns the tree is where events and record files belong. `parent`
+  // is the spawnING agent (an agent id for a nested one), which is exactly the
+  // key seed_for needs.
+  ContextInput seed = seed_for(parent);
+  route = seed.sid.empty() ? parent : seed.sid;
+  seed.sid = route;
+  emit("subagent.started", Json{{"sid", route}, {"id", id}, {"kind", kind},
+                                {"task", text}, {"followUp", true},
+                                {"parentId", parent}});
 
   Json req = Json::object();
   req["id"] = id;
@@ -2265,18 +2402,37 @@ FsResult AgentHost::subagent_follow_up(const std::string& id, const std::string&
   // Run inline on the calling thread, with NO host lock held (see above).
   bool prev_flag = g_in_subagent_thread;
   g_in_subagent_thread = true;
-  FsResult rr = run_subagent(req, seed, &out);
+  FsResult rr = FsResult::success();
+  // A THROW MUST NOT LEAVE THE RECORD RUNNING.
+  //
+  // reopen_for_follow_up already flipped the record to kRunning. If the run
+  // throws - or fails before the loop even builds - nothing below this line ran,
+  // so the record stayed kRunning forever: the panel showed a spinning agent
+  // that would never finish, and a second follow-up was refused with "subagent
+  // still running" (that is the reported 重新唤起卡住). run_subagent's own body
+  // is guarded, but the guard is inside it; this call site needs its own.
+  try {
+    rr = run_subagent(req, seed, &out);
+  } catch (const std::exception& e) {
+    rr = FsResult::error(ErrCode::kInternal,
+                         std::string("subagent follow-up threw: ") + e.what());
+  } catch (...) {
+    rr = FsResult::error(ErrCode::kInternal, "subagent follow-up threw");
+  }
   g_in_subagent_thread = prev_flag;
   std::string summary = rr.ok() ? jsonutil::get<std::string>(out, "summary", "")
                                 : (rr.message.empty() ? "subagent failed" : rr.message);
   if (summary.empty()) summary = "subagent finished without a summary";
   Json full = out.contains("full") ? out["full"] : Json::object();
   {
+    // complete_with_summary both writes the summary AND moves the record out of
+    // kRunning, so it must run on EVERY path - including the failure above.
     std::lock_guard<std::recursive_mutex> host_lock(lock());
-    subagents_.complete_with_summary(id, summary, full);
+    subagents_.complete_with_summary(id, summary, full, !rr.ok());
   }
-  emit("subagent.done", Json{{"sid", parent}, {"id", id}, {"kind", kind},
-                             {"summary", summary}, {"followUp", true}});
+  emit("subagent.done", Json{{"sid", route}, {"id", id}, {"kind", kind},
+                             {"summary", summary}, {"followUp", true},
+                             {"parentId", parent}});
   if (!rr.ok()) return rr;
   return FsResult::success(Json{{"id", id}, {"summary", summary}});
 }

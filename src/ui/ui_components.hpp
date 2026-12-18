@@ -130,6 +130,12 @@ struct ToolBlock {
   // The row then offers "打开记录": the transcript must stay reachable after the
   // agent finished, and the work log is where the user sees the call happened.
   std::string subagent_id;
+  // Nesting depth inside the WORK LOG. A tool call running inside a subagent
+  // drew at the same level as the main agent's own calls, so the log read as one
+  // flat list of interleaved steps and you could not tell whose work was whose -
+  // the spawn row showed no children at all. 0 = the main agent's own row,
+  // 1 = inside a subagent it spawned.
+  int indent = 0;
   // Bumped whenever any field above changes. `tool_block_cached` reuses the
   // rendered VNode while this (and the key) is unchanged: a turn with hundreds
   // of tool calls rebuilt EVERY row's VNode on every streaming delta, which is

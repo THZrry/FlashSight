@@ -141,37 +141,46 @@ void register_orchestration_tools(ToolRegistry* registry) {
   }
 
   // ----- subagents ---------------------------------------------------------
+  // ----- subagents ---------------------------------------------------------
   {
+    // THE GENERIC ESCAPE HATCH, not the recommended path.
+    //
+    // This used to advertise `kind: local-research|complete-step|...` and tell
+    // the model to "use one complete-step per checklist item" - while separate
+    // `research_step` / `complete_step` tools offered exactly that. Two ways to
+    // say the same thing, one of which required the model to know an internal
+    // preset name, so it picked whichever it happened to read first.
+    //
+    // `research_step` / `complete_step` / `emit_steps` ARE the agents now; this
+    // one only spawns a raw preset for a job none of them describes.
     ToolDef def;
     def.name = "subagent_spawn";
     def.description =
-        "派子代理（上下文隔离）. Delegate to a subagent whose transcript stays out "
-        "of this conversation; you get a summary back. "
-        "kind: local-research|complete-step|check-files|research|explore|round-plan. "
-        "complete-step ALWAYS blocks and returns its summary; the work lives in "
-        "the subagent transcript (shown inline while it runs, then kept in the "
-        "side panel) and only the summary enters this conversation. "
-        "After planning a multi-step job, you MUST use one complete-step per "
-        "checklist item instead of doing the steps inline: this is how the main "
-        "context stays small. "
-        "task 必须自包含（子代理看不到本会话）. The task must be self-contained.";
+        "\u6d3e\u4e00\u4e2a\u539f\u59cb\u9884\u7f6e\u5b50\u4ee3\u7406\uff08\u4e0a\u4e0b\u6587\u9694\u79bb\uff09. Raw preset spawn: most work should use "
+        "`research_step` (investigate) or `complete_step` (implement one item) "
+        "instead - those tools ARE their agent, so no preset name is involved. "
+        "Use this one only when you need a preset neither of them is: "
+        "check-files (analyse specific files), explore, round-plan. "
+        "The transcript stays out of this conversation; you get a summary back. "
+        "task \u5fc5\u987b\u81ea\u5305\u542b\uff08\u5b50\u4ee3\u7406\u770b\u4e0d\u5230\u672c\u4f1a\u8bdd\uff09. The task must be self-contained.";
     Json params = Json::object();
     params["type"] = "object";
     params["properties"] = obj({
         {"kind", obj({{"type", "string"},
-                      {"description", "预置代理名 preset agent name"}})},
+                      {"description",
+                       "\u9884\u7f6e\u4ee3\u7406\u540d\uff1acheck-files|research|explore|round-plan\uff08\u7f3a\u7701 research\uff09"}})},
         {"task", obj({{"type", "string"},
-                      {"description", "目标 + 已知信息 + 验收标准 goal + facts + acceptance"}})},
+                      {"description", "\u76ee\u6807 + \u5df2\u77e5\u4fe1\u606f + \u9a8c\u6536\u6807\u51c6 goal + facts + acceptance"}})},
         {"step", obj({{"type", "string"},
-                      {"description", "清单项标题（用于进度显示与结果归档）checklist item"}})},
+                      {"description", "\u6e05\u5355\u9879\u6807\u9898\uff08\u7528\u4e8e\u8fdb\u5ea6\u663e\u793a\u4e0e\u7ed3\u679c\u5f52\u6863\uff09checklist item"}})},
         {"todoId", obj({{"type", "integer"},
-                        {"description", "对应 todo 项 id；完成后自动勾选"}})},
-        {"model", obj({{"type", "string"}, {"description", "空=继承父空 inherit"}})},
-        {"timeoutMs", obj({{"type", "integer"}, {"description", "0=不限"}})},
+                        {"description", "\u5bf9\u5e94 todo \u9879 id\uff1b\u5b8c\u6210\u540e\u81ea\u52a8\u52fe\u9009"}})},
+        {"model", obj({{"type", "string"}, {"description", "\u7a7a=\u7ee7\u627f\u4f1a\u8bdd inherit"}})},
+        {"timeoutMs", obj({{"type", "integer"}, {"description", "0=\u4e0d\u9650"}})},
         {"wait", obj({{"type", "boolean"},
-                      {"description", "true=阻塞等结果 blocking (default false)"}})},
+                      {"description", "true=\u963b\u585e\u7b49\u7ed3\u679c blocking (default false)"}})},
     });
-    params["required"] = Json::array({"kind", "task"});
+    params["required"] = Json::array({"task"});
     def.parameters = params;
     registry->register_tool("subagent_spawn", def,
       [](const ToolContext& ctx, const Json& args) -> FsResult {
@@ -181,6 +190,7 @@ void register_orchestration_tools(ToolRegistry* registry) {
       });
   }
   {
+  {
     // A first-class name for the most important delegation. The model had to
     // spell `subagent_spawn(kind:"complete-step", wait:true)` and mostly did not
     // use it, doing the steps inline; a dedicated tool with a short description
@@ -188,7 +198,7 @@ void register_orchestration_tools(ToolRegistry* registry) {
     ToolDef def;
     def.name = "complete_step";
     def.description =
-        "执行一个独立实现步骤（上下文隔离，阻塞返回摘要）. Run ONE self-contained "
+        "\u6267\u884c\u4e00\u4e2a\u72ec\u7acb\u5b9e\u73b0\u6b65\u9aa4\uff08\u4e0a\u4e0b\u6587\u9694\u79bb\uff0c\u963b\u585e\u8fd4\u56de\u6458\u8981\uff09. Run ONE self-contained "
         "implementation step in an isolated subagent, blocking until it reports, "
         "and get only its summary back into this conversation. The real tool "
         "calls are shown inline while it works and then archived in the subagent "
@@ -196,7 +206,10 @@ void register_orchestration_tools(ToolRegistry* registry) {
         "changes multiple files or runs several commands is one step, and doing "
         "it inline is what makes the main context explode. Do not wait for the "
         "user to ask; after planning, delegate step by step. `task` must be "
-        "self-contained (the subagent cannot see this conversation).";
+        "self-contained (the subagent cannot see this conversation).\n\n"
+        "This tool IS the subagent - there is no preset or kind to choose. "
+        "For several INDEPENDENT items use `emit_steps` instead of calling this "
+        "one repeatedly: they run in parallel there.";
     Json params = Json::object();
     params["type"] = "object";
     params["properties"] = obj({
@@ -214,15 +227,14 @@ void register_orchestration_tools(ToolRegistry* registry) {
     registry->register_tool("complete_step", def,
       [](const ToolContext& ctx, const Json& args) -> FsResult {
         Json req = args;
-        req["op"] = "spawn";
-        req["kind"] = "complete-step";
-        // Blocking is the DEFAULT, not a forced override: AgentLoop's parallel
-        // pre-pass calls this same tool with an explicit wait:false to spawn
-        // several steps up front and join them afterwards. Overriding that here
-        // turned every pre-spawned step back into a blocking one.
-        if (!req.contains("wait")) req["wait"] = true;
+        // Its OWN op, not spawn+kind: the host resolves "complete" to a writable
+        // agent that owns one checklist item. Leaving that as a `kind` string
+        // let a call shaped like complete_step run a read-only agent for work
+        // that had to compile.
+        req["op"] = "complete";
         return need(ctx, ctx.subagent_op, req);
       });
+  }
   }
   {
     // RESEARCH before planning: a research-only delegation that is never a
@@ -263,13 +275,11 @@ void register_orchestration_tools(ToolRegistry* registry) {
     registry->register_tool("research_step", def,
       [](const ToolContext& ctx, const Json& args) -> FsResult {
         Json req = args;
-        req["op"] = "spawn";
-        // local-research is the read-only preset: a research agent that can
-        // write is a research agent that will "fix" what it was asked to
-        // inspect.
-        req["kind"] = "local-research";
-        req["wait"] = true;
-        // Not a checklist item.
+        // Its OWN op: the host fixes the preset (read-only) and never lets this
+        // touch the checklist, regardless of what the model put in the arguments.
+        req["op"] = "research";
+        // Not a checklist item - stripped by the host too, but leaving it here
+        // would make the request describe something the call cannot do.
         req.erase("step");
         req.erase("todoId");
         return need(ctx, ctx.subagent_op, req);

@@ -513,8 +513,21 @@ std::string HistoryBuilder::project_tool_result(const std::string& name,
     // The plan is a DOCUMENT. Replaying its body is cost; status/path are the
     // facts that let the model continue (see plan_get when it needs the text).
     copy("status"); copy("exists"); copy("path");
-  } else if (name.rfind("subagent_", 0) == 0) {
+  } else if (name == "research_step" || name == "complete_step" ||
+             name.rfind("subagent_", 0) == 0) {
+    // A DELEGATION'S SUMMARY IS THE WHOLE RESULT.
+    //
+    // This branch used to copy only id/kind/status/step and DROP the summary.
+    // The parent's next replay of the transcript then contained "a subagent
+    // finished" with no report, so a step that had failed, or answered
+    // something, left no trace the model could act on - the parent re-delegated
+    // or gave up. Keep the summary in full: it is authored to be read, and it is
+    // the only thing the parent ever gets from that agent.
     copy("id"); copy("kind"); copy("status"); copy("step");
+    copy("summary"); copy("error"); copy("failed");
+    if (r.contains("results") && r["results"].is_array()) {
+      out["results"] = r["results"];
+    }
   } else {
     // Unknown (MCP / plugin) tool: keep its structure, bounded.
     Json c = compact_value(r, 0);
@@ -527,7 +540,15 @@ std::string HistoryBuilder::project_tool_result(const std::string& name,
     copy("error"); copy("errCode"); copy("howToProceed"); copy("denial");
   }
   std::string s = dump_safe(out);
-  if (s.size() > 2400) s = utf8::truncate(s, 2400, "\n… (result summary truncated)");
+  // The 2400-byte backstop exists for payload-shaped results (file bodies, diff
+  // dumps, command output). A delegation summary is prose the parent MUST read
+  // to continue, so the bound does not apply to it - truncating it is what made
+  // a completed step look like it never reported.
+  const bool is_report = name == "research_step" || name == "complete_step" ||
+                         name.rfind("subagent_", 0) == 0;
+  if (!is_report && s.size() > 2400) {
+    s = utf8::truncate(s, 2400, "\n… (result summary truncated)");
+  }
   return s;
 }
 

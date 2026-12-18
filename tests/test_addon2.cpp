@@ -1066,13 +1066,18 @@ FS_TEST(addon2_emit_steps_and_waitall_are_registered) {
   EXPECT_FALSE(props.contains("step"));
 }
 
-// complete_step BLOCKS BY DEFAULT, but an EXPLICIT wait:false must survive.
+// complete_step IS ITS OWN OPERATION.
 //
-// AgentLoop's parallel pre-pass spawns every blocking delegation in a reply with
-// `wait:false` and joins them afterwards. The tool used to overwrite that with
-// `req["wait"] = true` unconditionally, so the pre-pass spawned-and-blocked one
-// at a time and N independent steps cost sum(step) instead of max(step).
-FS_TEST(addon2_complete_step_keeps_an_explicit_wait_false) {
+// It used to be `subagent_spawn` with `kind:"complete-step"` filled in, and a
+// `wait` flag the tool had to defend (the parallel pre-pass passes wait:false and
+// the tool overwrote it with true, so N independent steps cost sum(step)). Both
+// facts were in the ARGUMENTS, i.e. in what the model could get wrong.
+//
+// Now the tool names an operation (`op:"complete"`) and the HOST decides the
+// preset and the blocking contract from it. So this test asserts the shape the
+// tool emits, and that a caller-supplied wait survives into it - the pre-pass
+// still has to be able to say "do not block, I will join later".
+FS_TEST(addon2_complete_step_is_its_own_operation) {
   AgentHostDeps deps;
   AgentHost host(std::move(deps));
   host.register_builtin_tools(nullptr);
@@ -1087,15 +1092,24 @@ FS_TEST(addon2_complete_step_keeps_an_explicit_wait_false) {
     return FsResult::success(Json{{"id", "sub_x"}});
   };
 
-  // (1) No wait given -> the default is blocking.
+  // (1) It is the `complete` op, not spawn+kind: the preset and the blocking
+  // default are the host's decision, not an argument the model can set wrong.
   FsResult r1 = reg.invoke(ctx, "complete_step", Json{{"task", "do it"}});
   ASSERT_TRUE(r1.ok());
-  EXPECT_TRUE(jsonutil::get<bool>(seen, "wait", false));
-  EXPECT_EQ(jsonutil::get<std::string>(seen, "kind", ""), std::string("complete-step"));
+  EXPECT_EQ(jsonutil::get<std::string>(seen, "op", ""), std::string("complete"));
+  EXPECT_FALSE(seen.contains("kind"));
 
   // (2) An explicit wait:false is forwarded as-is (the pre-pass case).
   FsResult r2 = reg.invoke(ctx, "complete_step",
                            Json{{"task", "do it"}, {"wait", false}});
   ASSERT_TRUE(r2.ok());
   EXPECT_FALSE(jsonutil::get<bool>(seen, "wait", true));
+
+  // (3) research_step is a DIFFERENT operation, and never a checklist item.
+  FsResult r3 = reg.invoke(ctx, "research_step",
+                           Json{{"task", "find it"}, {"step", "x"}, {"todoId", 3}});
+  ASSERT_TRUE(r3.ok());
+  EXPECT_EQ(jsonutil::get<std::string>(seen, "op", ""), std::string("research"));
+  EXPECT_FALSE(seen.contains("todoId"));
+  EXPECT_FALSE(seen.contains("step"));
 }

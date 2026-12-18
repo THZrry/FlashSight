@@ -4902,7 +4902,10 @@ FS_TEST(uiapp_tool_call_start_and_complete) {
   EXPECT_TRUE(app.state().messages.back().tools[0].detail.empty());
   std::string running = dom.dump();
   EXPECT_TRUE(running.find("read_file") != std::string::npos);
-  EXPECT_TRUE(running.find("tool-block running") != std::string::npos);
+  // The class list also carries `nested` for rows drawn inside a subagent, so
+  // match the tokens instead of one exact concatenation.
+  EXPECT_TRUE(running.find("tool-block") != std::string::npos &&
+              running.find("running") != std::string::npos);
 
   app.on_backend_event_for_test(
       "tool.update",

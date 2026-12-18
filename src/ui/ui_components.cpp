@@ -1084,7 +1084,15 @@ H tool_block(const ToolBlock& b, EventFn on_toggle, EventFn on_open_subagent) {
   std::string cls = "tool-block";
   if (b.expanded) cls += " open";
   if (b.running) cls += " running";
+  if (b.indent > 0) cls += " nested";
   H d = el("div", cls);
+  // The nesting is DRAWN, not just implied: a subagent's tool rows sit under the
+  // spawn row that started them. Without this the work log was one flat list and
+  // you could not tell whose work was whose.
+  if (b.indent > 0) {
+    d.style("margin-left", itos(b.indent * 16) + "px");
+    d.attr("data-indent", itos(b.indent));
+  }
   H head = el("div", "tb-head");
   // A null handler must not kill the header: blocks without a toggle still have
   // to render (and the caret must not vanish).

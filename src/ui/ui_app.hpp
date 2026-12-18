@@ -534,6 +534,10 @@ struct AppState {
   // fetches its own on open.
   struct SubagentDetail {
     bool loaded = false;
+    // Set when the backend refused the load (unknown id, unreadable record).
+    // `loaded` alone cannot express "settled, but there is nothing to show":
+    // the panel then rendered the fetching placeholder forever.
+    std::string load_error;
     SubagentRow row;
     // Per-message work-log open state, keyed by the transcript index (0,1,2...).
     //

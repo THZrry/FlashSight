@@ -177,8 +177,24 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
       out->error = "";
       return FsResult::success();
     }
+    // NO SILENT MODEL FALLBACK.
+    //
+    // This used to substitute the hard-coded `gpt-4o-mini` whenever the request
+    // carried no model - and with no provider either, routing then picked "the
+    // first enabled connection". A subagent whose seed came back empty was
+    // therefore posted to whatever provider happened to be listed first, under a
+    // model the user never configured. On a machine with several providers that
+    // is a request, and a bill, at the wrong vendor. Fail loudly instead: an
+    // empty model means the caller lost the session's model, and the fix belongs
+    // there, not in a guess here.
+    if (req.model.empty()) {
+      return FsResult::error(
+          ErrCode::kInvalidArg,
+          "no model selected for this call (empty model reaches provider routing; "
+          "the session model must be inherited, not defaulted)");
+    }
     ChatRequest creq;
-    creq.model = req.model.empty() ? "gpt-4o-mini" : req.model;
+    creq.model = req.model;
     // The loop speaks the provider-neutral format; the wire shape is decided
     // here, where the connection (and therefore the API kind) is known. This is
     // what makes one transcript replayable against any provider.
