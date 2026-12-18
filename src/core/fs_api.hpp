@@ -93,6 +93,9 @@ class FsApi {
   FsResult session_trim_history(const std::string& sid, const std::string& turnId);
   FsResult session_forget(const std::string& sid, const std::string& scope);
   FsResult session_list(const std::string& pid);
+  // 跨项目搜索：标题 / 项目路径 / 会话内容。前端只做展示与分页，不再自己过滤。
+  FsResult search(const std::string& query, int max_per_session,
+                  int max_sessions);
   // Persist "the user has looked at this session" so the failed-turn red dot
   // stays gone after a restart.
   FsResult session_mark_seen(const std::string& sid, int64_t ms);

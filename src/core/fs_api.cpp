@@ -1408,6 +1408,13 @@ FsResult FsApi::session_list(const std::string& pid) {
   for (size_t i = 0; i < rows.size(); ++i) sorted.push_back(rows[i]);
   return FsResult::success(sorted);
 }
+
+// 跨项目搜索。放在后端（而不是 UI 过滤）的理由：UI 只拿到了标题，内容匹配
+// 需要读 turns 分片；而且一次搜索要扫所有项目，不能让前端把每条会话都拉一遍。
+FsResult FsApi::search(const std::string& query, int max_per_session,
+                        int max_sessions) {
+  return sessions_->search(query, max_per_session, max_sessions);
+}
 FsResult FsApi::session_delete(const std::string& sid) {
   return sessions_->delete_session(sid);
 }

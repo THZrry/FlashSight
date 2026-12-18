@@ -861,6 +861,15 @@ void fsdbg(const char* fmt, ...) {
   std::fclose(f);
 }
 
+// Is this tool row the CALL that started a subagent? Only those rows can own
+// nested children in the work log, so only those are candidates when a child
+// looks for the row to hang under.
+bool is_delegation_tool(const std::string& name) {
+  return name == "complete_step" || name == "research_step" ||
+         name == "emit_steps" || name == "subagent_spawn" ||
+         name == "subagent_follow_up";
+}
+
 }  // namespace
 std::vector<AppState::TodoItem> parse_todo_items(const Json& items);
 
@@ -1197,6 +1206,61 @@ void UiApp::load_projects() {
     // without any interaction), so fetch it for every card up front rather than
     // waiting for a click that the wide layout never needs.
     for (size_t i = 0; i < st_.projects.size(); ++i) load_sessions(i);
+  });
+}
+void UiApp::run_search(const std::string& query) {
+  if (query.empty()) {
+    update([&](AppState& s) {
+      s.search_hits.clear();
+      s.search_loaded = true;
+      s.search_error.clear();
+    });
+    return;
+  }
+  // The empty results go in immediately: the backend may read shards, and leaving
+  // the PREVIOUS results on screen while the new query runs made it look like the
+  // search had ignored the input.
+  update([&](AppState& s) {
+    s.search_hits.clear();
+    s.search_loaded = false;
+    s.search_error.clear();
+  });
+  call_async("search.query",
+             Json{{"q", query}, {"perSession", 3}, {"max", 60}},
+             [this, query](const BackendResult& r) {
+    // A stale answer must not overwrite a newer query's results: the input is
+    // free text and every keystroke can fire one.
+    if (st_.search_query != query) return;
+    if (!r.ok) {
+      update([&](AppState& s) {
+        s.search_loaded = true;
+        s.search_error = r.message.empty() ? std::string("search failed")
+                                           : r.message;
+      });
+      return;
+    }
+    std::vector<AppState::SearchHit> hits;
+    if (r.data.is_array()) {
+      for (size_t i = 0; i < r.data.size(); ++i) {
+        const Json& h = r.data[i];
+        AppState::SearchHit e;
+        e.sid = jsonutil::get<std::string>(h, "sid", "");
+        e.title = jsonutil::get<std::string>(h, "title", "");
+        e.pid = jsonutil::get<std::string>(h, "pid", "");
+        e.project_name = jsonutil::get<std::string>(h, "projectName", "");
+        e.project_path = jsonutil::get<std::string>(h, "projectPath", "");
+        e.match_kind = jsonutil::get<std::string>(h, "matchKind", "session");
+        e.excerpt = jsonutil::get<std::string>(h, "excerpt", "");
+        e.turn_index = jsonutil::get_int(h, "turnIndex", -1);
+        e.updated_ms = jsonutil::get_int(h, "updatedAt", 0);
+        if (e.sid.empty()) continue;
+        hits.push_back(e);
+      }
+    }
+    update([&](AppState& s) {
+      s.search_hits.swap(hits);
+      s.search_loaded = true;
+    });
   });
 }
 
@@ -4962,16 +5026,18 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // subagent event ever touches the main answer, tools, or loop state.
     std::string sub_id = jsonutil::get<std::string>(payload, "subagentId", "");
     std::string skind = jsonutil::get<std::string>(payload, "subagentKind", "");
-    const bool inline_step =
-        (skind == "complete-step" || skind == "local-research");
-    // WHY these two and not `research`:
+    // WHICH subagents paint their tool rows INTO the main work log.
     //
-    // complete_step IS the current task and research_step is the reading that
-    // precedes it - both are the main agent's own work, just executed in an
-    // isolated context, so they render exactly like a main-agent tool row. An
-    // `emit_steps` worker is one of N parallel fan-out branches; inlining all of
-    // them would interleave 16 streams into one transcript and bury the answer.
-    // Those stay in the panel, which is what the panel is for.
+    // `complete_step` and `research_step` are the only two that do, and only
+    // because neither has a sibling: they are the main agent's own work executed
+    // in an isolated context, so their rows belong where the user is already
+    // looking. An `emit_steps` worker (`kind == "step"`) is one of N parallel
+    // branches - N streams interleaved into one transcript buries the answer, so
+    // they stay in the panel and the main log shows only the `emit_steps` call
+    // itself.
+    const bool inline_step =
+        (skind == "complete-step" || skind == "local-research" ||
+         skind == "research" || skind == "complete");
     // Real tool rows, not just "[调用 read_file]" text. The subagent's record is
     // fetched only when it finishes, so the detail page used to sit empty while
     // it worked; and a complete-step is supposed to look like normal work in the
@@ -5008,12 +5074,35 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
             // on every single tool. Only the subagent's own spawn/complete_step
             // row owns the link.
             //
-            // The row IS nested under the delegation that started it: this is the
-            // main agent's work log, and a subagent's calls belong to the step it
-            // is doing, not beside the main agent's own calls.
+            // PLACE IT UNDER ITS PARENT ROW, not at the end of the log.
+            //
+            // Appending put every nested row after whatever the MAIN agent did
+            // last, so a subagent's work landed below unrelated rows (and below
+            // the guidance strip) instead of under the call that started it -
+            // which is what "子代理挂在调用下面" means. The parent is the last
+            // indent-0 delegation row; the child block is the run of nested rows
+            // that follows it.
             fresh.indent = 1;
-            tools->push_back(fresh);
-            tb = &tools->back();
+            long insert_at = static_cast<long>(tools->size());
+            for (long i = static_cast<long>(tools->size()) - 1; i >= 0; --i) {
+              const comp::ToolBlock& cand = (*tools)[static_cast<size_t>(i)];
+              if (cand.indent != 0) continue;
+              if (!is_delegation_tool(cand.name)) continue;
+              // Walk past this parent's existing children.
+              long end = i + 1;
+              while (end < static_cast<long>(tools->size()) &&
+                     (*tools)[static_cast<size_t>(end)].indent > 0) {
+                ++end;
+              }
+              insert_at = end;
+              break;
+            }
+            if (insert_at >= static_cast<long>(tools->size())) {
+              tools->push_back(fresh);
+            } else {
+              tools->insert(tools->begin() + insert_at, fresh);
+            }
+            tb = &(*tools)[static_cast<size_t>(insert_at)];
           }
           if (starting && !args.empty()) {
             tb->input = cut_display(dump_safe(args, 2), 4000,
@@ -5288,10 +5377,20 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     {
       Json& items =
           is_active ? st_.steering_items : views_.get_or_create(sid).steering_items;
+      // REMOVE BY ID. Matching the merged text was wrong in both directions: a
+      // row whose text is a PREFIX of another survived (the merge contains it),
+      // and a row was dropped when its text gained a separator on join - the
+      // "引导偶发不消失/误消失" report. Placeholders (id -1) still go: their own
+      // reply replaces them.
+      std::set<int> consumed;
+      if (payload.contains("ids") && payload["ids"].is_array()) {
+        for (auto& v : payload["ids"]) {
+          if (v.is_number()) consumed.insert(static_cast<int>(v.get<int64_t>()));
+        }
+      }
       for (size_t i = 0; i < items.size();) {
-        std::string body = jsonutil::get<std::string>(items[i], "text", "");
-        bool applied = !body.empty() && text.find(body) != std::string::npos;
-        if (applied || jsonutil::get_int(items[i], "id", 0) == -1) {
+        const int iid = static_cast<int>(jsonutil::get_int(items[i], "id", 0));
+        if (consumed.count(iid) || iid == -1) {
           items.erase(items.begin() + static_cast<long>(i));
         } else {
           ++i;
@@ -6202,8 +6301,18 @@ void UiApp::on_backend_event(const std::string& event, const Json& payload) {
     if (!applied.empty()) {
       add_work_notice(tr("已带上引导：") + applied);
     }
+  } else if (event == "steering.deferred") {
+    // Guidance arrived after the turn's last model call. The loop picked it up
+    // and handed the turn to one more round - so the turn is NOT over, and the
+    // row stays in the queue until that round drains it. Only say so.
+    if (!sid.empty()) refresh_steering(sid);
+    st_.toast = tr("引导已收到，正在带进本轮下一次调用");
+    st_.toast_deadline_ms = now_ms() + kToastMs;
   } else if (event == "plan.update") {
-  } else if (event == "plan.update") {
+    // `plan.update` carries the DOCUMENT (path/status/content), not a step tree
+    // to draw. Refresh the header link so the plan can be opened from the work
+    // log without hunting for the file.
+    if (!sid.empty()) refresh_plan_path(sid);
     // `plan.update` carries the DOCUMENT (path/status/content), not a step tree
     // to draw. Refresh the header link so the plan can be opened from the work
     // log without hunting for the file.
@@ -6990,9 +7099,6 @@ void UiApp::build_shell_into(H& win) {
       mini.add(comp::icon_button("chevron-right", tr("展开项目栏"), [this](const std::string&) {
         update([&](AppState& s) { s.nav_collapsed = false; });
       }));
-      mini.add(comp::icon_button("square-plus", tr("新建"), [this](const std::string&) {
-        open_new_tab();
-      }));
       {
         // 文件夹属于"当前会话的项目"；没有会话时按钮仍然在，只是禁用（把入口
         // 藏起来会让人先开一个会话才能找它）。
@@ -7018,7 +7124,12 @@ void UiApp::build_shell_into(H& win) {
       mini.add(comp::icon_button("gear", tr("设置"), [this](const std::string&) {
         open_modal_page("settings");
       }));
-      row.add(mini);
+      // 新增放最底下。它是「往列表里加东西」，和上面三个「看/改」不是一类；
+      // 夹在中间还会和展开按钮抢同一个视觉位置。
+      mini.add(el("div", "nav-mini-grow"));
+      mini.add(comp::icon_button("square-plus", tr("新建"), [this](const std::string&) {
+        open_new_tab();
+      }));
       row.add(mini);
     }
     H col = el("div", "nav-main");
@@ -7804,68 +7915,91 @@ VNodePtr UiApp::build_home_explore() {
 VNodePtr UiApp::build_home_search() {
   H wrap = el("div", "search-page");
   H box = el("div", "search-box-wrap");
-  H search = comp::search_box(st_.search_query, tr("搜索会话、项目或路径…"),
+  H search = comp::search_box(st_.search_query, tr("搜索会话标题、项目路径或对话内容…"),
                               [this](const std::string& v) {
-    update([&](AppState& s) { s.search_query = v; });
+    // Fires the BACKEND query as you type. Matching titles locally and calling
+    // it "search" is what made a content search always come back empty.
+    const std::string q = v;
+    update([&](AppState& s) { s.search_query = q; });
+    run_search(q);
   });
   search.key("global-search-input");
   box.add(search);
   wrap.add(box);
 
-  std::string q = st_.search_query;
-  std::string lower = q;
-  for (size_t i = 0; i < lower.size(); ++i) {
-    lower[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(lower[i])));
+  const std::string q = st_.search_query;
+  if (q.empty()) {
+    wrap.add(comp::empty_state(tr("输入关键词搜索所有项目：标题、项目路径、对话内容。"),
+                              "", nullptr));
+    return wrap.get();
   }
-  auto match = [&lower](const std::string& hay) {
-    if (lower.empty()) return true;
-    std::string h = hay;
-    for (size_t i = 0; i < h.size(); ++i) {
-      h[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(h[i])));
-    }
-    return h.find(lower) != std::string::npos;
-  };
-
+  // SCROLLABLE RESULTS. The page itself is `overflow: auto`, but a result list
+  // that grows past the viewport pushed the box away and could not be scrolled
+  // on its own - the search page and the terminal both had "结果很多就滚不了".
   H list = el("div", "search-results");
+  list.key("global-search-results");
+  list.style("overflow", "auto");
+  list.style("max-height", "calc(100vh - 190px)");
+  list.style("flex", "1 1 auto");
+  list.style("min-height", "0");
+
   size_t hits = 0;
-  for (size_t i = 0; i < st_.projects.size(); ++i) {
-    const ProjectCard& p = st_.projects[i];
-    bool proj_match = match(p.name) || match(p.path);
-    for (size_t k = 0; k < p.sessions.size(); ++k) {
-      const ProjectCard::SessionRow& s = p.sessions[k];
-      // A project-name hit lists all of its sessions (searching a project is a
-      // normal way to narrow down); otherwise the session title must match.
-      if (!proj_match && !match(s.title)) continue;
-      ++hits;
-      std::string sid = s.sid;
-      std::string title = s.title;
-      H row = el("div", "search-row");
-      // Results cascade in like project cards (capped: a broad query can match
-      // dozens, and the last one should not appear a second later).
-      int stagger = static_cast<int>(hits - 1) * 30;
-      if (stagger > 240) stagger = 240;
-      row.style("animation-delay", itos(stagger) + "ms");
-      row.style("animation-fill-mode", "backwards");
-      row.on(EventKind::kClick, [this, sid, title](const std::string&) {
-        open_session(sid, title);
-      });
-      row.add(dot_for(s));
-      H txt = el("div", "search-row-text");
-      txt.add(el("div", "search-row-title").text(s.title));
-      txt.add(el("div", "search-row-sub dim").text(p.name + "  ·  " + p.path));
-      row.add(txt);
-      row.add(el("span", "grow"));
-      if (s.updated_ms > 0) {
-        row.add(el("span", "search-row-time dim").text(rel_time(s.updated_ms)));
+  for (size_t i = 0; i < st_.search_hits.size(); ++i) {
+    const AppState::SearchHit& h = st_.search_hits[i];
+    ++hits;
+    std::string sid = h.sid;
+    std::string title = h.title;
+    const bool content_hit = h.match_kind == "content";
+    H row = el("div", content_hit ? "search-row content" : "search-row");
+    // Results cascade in like project cards (capped: a broad query can match
+    // dozens, and the last one should not appear a second later).
+    int stagger = static_cast<int>(hits - 1) * 30;
+    if (stagger > 240) stagger = 240;
+    row.style("animation-delay", itos(stagger) + "ms");
+    row.style("animation-fill-mode", "backwards");
+    row.on(EventKind::kClick, [this, sid, title](const std::string&) {
+      open_session(sid, title);
+    });
+    // The status dot is per SESSION; a content hit is still that session, so
+    // reuse the sidebar's dot when the session is in one of the loaded cards.
+    bool dotted = false;
+    for (size_t p = 0; p < st_.projects.size() && !dotted; ++p) {
+      for (size_t k = 0; k < st_.projects[p].sessions.size(); ++k) {
+        if (st_.projects[p].sessions[k].sid != sid) continue;
+        row.add(dot_for(st_.projects[p].sessions[k]));
+        dotted = true;
+        break;
       }
-      list.add(row);
     }
+    if (!dotted) row.add(el("span", "sr-dot-spacer"));
+    H txt = el("div", "search-row-text");
+    txt.add(el("div", "search-row-title").text(h.title));
+    if (content_hit && !h.excerpt.empty()) {
+      // The excerpt IS the answer to "where is this word": show the match with
+      // its surroundings, and say which turn it was in.
+      txt.add(el("div", "search-row-excerpt").text(h.excerpt));
+      std::string sub = h.project_name + "  ·  " + tr("第") +
+                        itos(static_cast<int>(h.turn_index + 1)) + tr("轮");
+      txt.add(el("div", "search-row-sub dim").text(sub));
+    } else {
+      txt.add(el("div", "search-row-sub dim").text(
+          h.project_name + "  ·  " + h.project_path));
+    }
+    row.add(txt);
+    row.add(el("span", "grow"));
+    if (h.updated_ms > 0) {
+      row.add(el("span", "search-row-time dim").text(rel_time(h.updated_ms)));
+    }
+    list.add(row);
   }
   if (hits == 0) {
-    wrap.add(comp::empty_state(
-        q.empty() ? tr("输入关键词搜索所有项目里的会话。")
-                  : tr("没有匹配的会话。"),
-        "", nullptr));
+    if (!st_.search_loaded) {
+      wrap.add(comp::empty_state(tr("搜索中…"), "", nullptr));
+    } else if (!st_.search_error.empty()) {
+      wrap.add(comp::empty_state(tr("搜索失败：") + st_.search_error, "", nullptr));
+    } else {
+      wrap.add(comp::empty_state(tr("没有匹配的会话或内容。"), "", nullptr));
+    }
   } else {
     wrap.add(list);
   }
@@ -9480,10 +9614,9 @@ VNodePtr UiApp::build_session() {
           bool sel = (cur.empty() ? (k == 0) : (cur == v));
           H opt = el("button", sel ? "pref-opt sel" : "pref-opt");
           opt.attr("type", "button");
-          // RadioButton: a dot + an icon + the label, all on one line.
-          H dot = el("span", "pref-dot");
-          if (sel) dot.add(el("span", "pref-dot-in"));
-          opt.add(dot);
+          // Icon + label, no dot. The dot made the row read as a form control
+          // sitting inside a menu; the selected state is already the filled
+          // accent pill, which is louder than a 11px circle next to an icon.
           opt.add(el("i", std::string("fa fa-") + ax.icons[k]));
           opt.add(el("span", "pref-opt-text").text(tr(ax.titles[k])));
           opt.on(EventKind::kClick, [this, axis, v](const std::string&) {
@@ -9494,9 +9627,6 @@ VNodePtr UiApp::build_session() {
         sec.add(opts);
         pop.add(sec);
       }
-      // One line of context, so the axes are not three bare words.
-      pop.add(el("div", "pref-hint dim").text(
-          tr("子代理=派活方式；节奏=汇报频率；设计者=设计决定由谁做")));
       wrap.add(pop);
     }
     left_tools.add(wrap);

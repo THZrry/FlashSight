@@ -36,8 +36,14 @@ WANTED = [
     'arrow-right-arrow-left', 'user-lock', 'lock', 'lock-open', 'house',
     'grip-vertical', 'folder-plus',
     # 思考档位: one distinct glyph per level (see thinking_icon()).
-    'power-off', 'feather', 'gauge', 'gauge-high', 'fire', 'infinity',
     'lightbulb', 'bell-slash',
+    # 工作偏好的三个轴 + 选项图标 (ui_app.cpp)，以及杂项行图标。
+    # 漏在这里 = 子集里没有规则 = 按钮上是个空白（字体本身含全部字形，
+    # 只是 CSS 没给 codepoint）。
+    'cube', 'shoe-prints', 'bolt', 'ban', 'bullhorn', 'hourglass-half',
+    'pen-ruler', 'wand-magic-sparkles', 'user-pen', 'sliders',
+    'circle-exclamation', 'circle-question', 'file', 'language', 'keyboard',
+    'desktop', 'arrow-right-to-bracket', 'comment-dots', 'file-export',
 ]
 
 # Codepoints for icons we need whose upstream rule may be missing or an alias

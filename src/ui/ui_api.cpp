@@ -64,6 +64,11 @@ UiApi::UiApi(FsApi* api) : api_(api) {
   reg("session.open", [api](const Json& a) { return api->session_open(s(a, "sid")); });
   reg("session.close", [api](const Json& a) { return api->session_close(s(a, "sid")); });
   reg("session.list", [api](const Json& a) { return api->session_list(s(a, "pid")); });
+  // 跨项目搜索（标题 + 项目路径 + 会话内容）。UI 只负责渲染结果与滚动。
+  reg("search.query", [api](const Json& a) {
+    return api->search(s(a, "q"), static_cast<int>(i(a, "perSession", 3)),
+                       static_cast<int>(i(a, "max", 60)));
+  });
   reg("session.markSeen", [api](const Json& a) {
     return api->session_mark_seen(s(a, "sid"), jsonutil::get_int(a, "ms", 0));
   });

@@ -190,7 +190,6 @@ void register_orchestration_tools(ToolRegistry* registry) {
       });
   }
   {
-  {
     // A first-class name for the most important delegation. The model had to
     // spell `subagent_spawn(kind:"complete-step", wait:true)` and mostly did not
     // use it, doing the steps inline; a dedicated tool with a short description
@@ -232,9 +231,12 @@ void register_orchestration_tools(ToolRegistry* registry) {
         // let a call shaped like complete_step run a read-only agent for work
         // that had to compile.
         req["op"] = "complete";
+        // kind is an internal preset name (it decides read-only vs writable) and
+        // the host derives it from `op`; leaving a model-supplied one here would
+        // make the request describe a preset this call does not run.
+        req.erase("kind");
         return need(ctx, ctx.subagent_op, req);
       });
-  }
   }
   {
     // RESEARCH before planning: a research-only delegation that is never a
@@ -282,6 +284,8 @@ void register_orchestration_tools(ToolRegistry* registry) {
         // would make the request describe something the call cannot do.
         req.erase("step");
         req.erase("todoId");
+        // Same for kind: the host derives the (read-only) preset from `op`.
+        req.erase("kind");
         return need(ctx, ctx.subagent_op, req);
       });
   }

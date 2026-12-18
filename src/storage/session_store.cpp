@@ -359,6 +359,16 @@ FsResult SessionFileStore::append_turn(const std::string& sid, const Json& turn)
   // but it DOES keep the running count so the next append is head-only.
   if (head.contains("turns")) head.erase("turns");
   head["turnCount"] = count + 1;
+  // The project card paints a red dot for a session whose last turn failed.
+  // Reading that from the turns would make listing a project read every shard,
+  // so the head carries it: set on a failed turn, CLEARED on a good one (a
+  // stale error would paint a red dot on a session that recovered).
+  const std::string turn_err = jsonutil::get<std::string>(turn, "error", "");
+  if (turn_err.empty()) {
+    head.erase("lastError");
+  } else {
+    head["lastError"] = turn_err;
+  }
   if (!jsonutil::write_atomic(full_path(sid).string(), head, &err)) {
     return FsResult::error(ErrCode::kIo, err);
   }
@@ -373,6 +383,75 @@ FsResult SessionFileStore::append_system_op(const std::string& sid, const Json& 
     }
     (*full)["systemOps"].push_back(op);
   });
+}
+
+// Case-insensitive substring match with a short excerpt around the hit.
+//
+// The search page used to only match a session's TITLE and its project path,
+// so typing a word that was said in the conversation found nothing - "搜索不会
+// 进行内容匹配". Matching the turns is the point of a search box; the title is
+// just one more field.
+Json SessionFileStore::search_turns(const std::string& sid,
+                                    const std::string& needle,
+                                    int max_hits) {
+  Json hits = Json::array();
+  if (needle.empty() || max_hits <= 0) return hits;
+  std::string lower;
+  lower.reserve(needle.size());
+  for (size_t i = 0; i < needle.size(); ++i) {
+    char c = needle[i];
+    lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+  }
+  auto lower_of = [](const std::string& s) {
+    std::string o;
+    o.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+      char c = s[i];
+      o.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+    }
+    return o;
+  };
+  // Read the shards in order and stop as soon as enough hits are collected: a
+  // search must not concatenate a 1000-turn history to answer "where is X".
+  const int kShard = 32;  // must match kTurnsPerShard
+  int from = 0;
+  for (;;) {
+    Json part = load_turns_range(sid, from, from + kShard);
+    if (!part.is_array() || part.empty()) break;
+    for (size_t t = 0; t < part.size(); ++t) {
+      const Json& turn = part[t];
+      if (!turn.is_object()) continue;
+      // The fields a user might remember: their own text, the answer, and the
+      // reasoning/interim notes. Everything else is tool payload noise.
+      const char* kFields[] = {"userText", "text", "title"};
+      for (size_t f = 0; f < sizeof(kFields) / sizeof(kFields[0]); ++f) {
+        std::string v = jsonutil::get<std::string>(turn, kFields[f], "");
+        if (v.empty()) continue;
+        size_t at = lower_of(v).find(lower);
+        if (at == std::string::npos) continue;
+        // Excerpt: a little before and after, so the row shows the match in
+        // context instead of a truncated prefix that hides it.
+        const size_t kBefore = 40, kAfter = 120;
+        size_t s = at > kBefore ? at - kBefore : 0;
+        size_t e = at + lower.size() + kAfter;
+        if (e > v.size()) e = v.size();
+        std::string ex = (s > 0 ? std::string("…") : std::string()) +
+                         v.substr(s, e - s) +
+                         (e < v.size() ? std::string("…") : std::string());
+        Json hit = Json::object();
+        hit["turnIndex"] = from + static_cast<int64_t>(t);
+        hit["role"] = std::string(kFields[f]) == "text" ? std::string("assistant")
+                                                          : std::string("user");
+        hit["excerpt"] = ex;
+        hits.push_back(hit);
+        if (static_cast<int>(hits.size()) >= max_hits) return hits;
+        break;  // one hit per turn is enough to find it
+      }
+    }
+    if (static_cast<int>(part.size()) < kShard) break;
+    from += kShard;
+  }
+  return hits;
 }
 
 FsResult SessionFileStore::trim_turns(const std::string& sid, size_t keep) {

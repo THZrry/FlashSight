@@ -34,6 +34,14 @@ class SessionManager {
   FsResult open_session(const std::string& sid);
   FsResult get_session(const std::string& sid) const;
   FsResult list_sessions(const std::string& pid) const;
+  // Search ACROSS PROJECTS: a session matches on its title, its project path, or
+  // its turns' text. This is the backend for the home search page; doing it in
+  // the UI could only match what the sidebar already had loaded (titles), which
+  // is why content searches found nothing.
+  // Returns [{sid, title, pid, projectName, projectPath, updatedAt, contentType
+  // ("session"|"content"), turnIndex, excerpt}].
+  FsResult search(const std::string& query, int max_per_session,
+                  int max_sessions) const;
   // Record that the user has looked at this session. Persisted next to the
   // session (seen.at), so a failed-turn red dot does not come back after a
   // restart. Returns an error only when the file cannot be written.

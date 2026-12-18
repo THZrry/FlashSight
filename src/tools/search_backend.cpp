@@ -1,6 +1,8 @@
 // search_backend.cpp - request/response shapes for the supported search APIs
+// search_backend.cpp - request/response shapes for the supported search APIs
 #include "search_backend.hpp"
 
+#include <cstring>
 namespace fs {
 namespace search {
 
@@ -38,6 +40,14 @@ std::string url_encode(const std::string& s) {
 std::string default_endpoint(const std::string& provider) {
   if (provider == "tavily") return "https://api.tavily.com/search";
   if (provider == "brave") return "https://api.search.brave.com/res/v1/web/search";
+  // Keyless fallbacks: these scrape the public result page, which is fragile by
+  // nature (a layout change breaks the parse). That is the trade for needing no
+  // key, and it is why tavily/brave are still the recommended backends.
+  if (provider == "bing") return "https://www.bing.com/search";
+  if (provider == "google") return "https://www.google.com/search";
+  // DeepSeek has no standalone search endpoint; its chat API with a forced
+  // tool call answers with sourced text (built in build_request below).
+  if (provider == "deepseek") return "https://api.deepseek.com/chat/completions";
   return "";
 }
 
@@ -51,6 +61,22 @@ std::string provider_hint(const std::string& provider) {
   if (provider == "brave") {
     return "Brave Search: needs an API key (https://brave.com/search/api). "
            "Endpoint defaults to api.search.brave.com.";
+  }
+  if (provider == "bing") {
+    return "Bing: no API key needed (scrapes the public result page). Handy as a "
+           "fallback, but it breaks whenever Bing changes its markup, and heavy "
+           "use gets blocked - prefer tavily/brave for real work.";
+  }
+  if (provider == "google") {
+    return "Google: no API key needed (scrapes the public result page). Off by "
+           "default on purpose - Google's consent wall and bot detection make it "
+           "the least reliable option, and it is the most likely to fail from a "
+           "new IP. Use it only as a last resort.";
+  }
+  if (provider == "deepseek") {
+    return "DeepSeek: needs an API key (https://platform.deepseek.com). Uses the "
+           "chat API with its built-in web_search tool, so the results are a "
+           "sourced ANSWER (title + url + snippet) rather than a result list.";
   }
   if (provider == "searxng") {
     return "SearXNG: a self-hosted instance. Endpoint is required (e.g. "
@@ -136,6 +162,77 @@ HttpCall build_request(const Config& cfg, const std::string& query, int count) {
     if (!cfg.api_key.empty()) call.headers["Authorization"] = "Bearer " + cfg.api_key;
     return call;
   }
+  if (cfg.provider == "google" || cfg.provider == "bing") {
+    // Keyless scrape of the public result page. Two details matter:
+    //   * a desktop UA is NOT optional - the mobile markup has a different
+    //     structure and Google answers a bare request with a consent wall;
+    //   * `num`/`count` make the page carry enough results to parse.
+    // The response is HTML, so parse_response handles it separately.
+    call.ok = true;
+    call.method = "GET";
+    call.url = cfg.endpoint + (cfg.endpoint.find('?') == std::string::npos ? "?" : "&") +
+               "q=" + url_encode(query) +
+               (cfg.provider == "google" ? "&num=" : "&count=") +
+               std::to_string(count < 10 ? 10 : count) + "&hl=en";
+    call.headers["Accept"] =
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+    call.headers["Accept-Language"] = "en-US,en;q=0.9";
+    call.headers["User-Agent"] =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/122.0 Safari/537.36";
+    return call;
+  }
+
+  if (cfg.provider == "deepseek") {
+    // DeepSeek's chat API with its built-in web_search tool. The MODEL does the
+    // searching and answers with sources in the text; there is no result array,
+    // so parse_response reads the answer and any `citations` it returns.
+    if (cfg.api_key.empty()) {
+      call.error = "DeepSeek search needs an API key. " +
+                   provider_hint("deepseek");
+      return call;
+    }
+    call.ok = true;
+    call.method = "POST";
+    call.url = cfg.endpoint;
+    call.headers["Content-Type"] = "application/json";
+    call.headers["Authorization"] = "Bearer " + cfg.api_key;
+    Json body = Json::object();
+    body["model"] = "deepseek-chat";
+    Json msg = Json::object();
+    msg["role"] = "user";
+    msg["content"] = std::string("Search the web and answer concisely, "
+                                 "listing the sources you used: ") + query;
+    Json messages = Json::array();
+    messages.push_back(msg);
+    body["messages"] = messages;
+    // The tool definition is what makes DeepSeek actually search instead of
+    // answering from its own weights; built field by field because the nested
+    // brace form was unreadable (and miscounted once already).
+    Json qprop = Json::object();
+    qprop["type"] = "string";
+    Json props = Json::object();
+    props["query"] = qprop;
+    Json schema = Json::object();
+    schema["type"] = "object";
+    schema["properties"] = props;
+    Json required = Json::array();
+    required.push_back("query");
+    schema["required"] = required;
+    Json fn = Json::object();
+    fn["name"] = "web_search";
+    fn["description"] = "Search the web";
+    fn["parameters"] = schema;
+    Json tool = Json::object();
+    tool["type"] = "function";
+    tool["function"] = fn;
+    Json tools = Json::array();
+    tools.push_back(tool);
+    body["tools"] = tools;
+    body["max_tokens"] = 1200;
+    call.body = body.dump();
+    return call;
+  }
 
   // custom: POST {query, count}; the user's endpoint decides the rest.
   call.ok = true;
@@ -143,12 +240,176 @@ HttpCall build_request(const Config& cfg, const std::string& query, int count) {
   call.url = cfg.endpoint;
   call.headers["Content-Type"] = "application/json";
   if (!cfg.api_key.empty()) call.headers["Authorization"] = "Bearer " + cfg.api_key;
-  Json body = Json::object();
-  body["query"] = query;
-  body["count"] = count;
-  call.body = body.dump();
+  {
+    Json body = Json::object();
+    body["query"] = query;
+    body["count"] = count;
+    call.body = body.dump();
+  }
   return call;
 }
+
+namespace {
+
+// Drop every `<...>` tag and collapse whitespace runs. A result page's text
+// nodes are all we want; the markup between them is noise.
+std::string strip_tags(const std::string& s) {
+  std::string o;
+  o.reserve(s.size());
+  bool in_tag = false;
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    if (c == '<') {
+      in_tag = true;
+      continue;
+    }
+    if (c == '>') {
+      in_tag = false;
+      // A tag boundary is word separation: "a<b>b" text is "a b".
+      if (!o.empty() && o.back() != ' ') o.push_back(' ');
+      continue;
+    }
+    if (!in_tag) o.push_back(c);
+  }
+  return o;
+}
+
+// Collapse runs of whitespace into single spaces and trim the ends.
+std::string squeeze_ws(const std::string& s) {
+  std::string o;
+  o.reserve(s.size());
+  bool space = true;  // leading whitespace is dropped by starting "in a space"
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    const bool ws = c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    if (ws) {
+      if (!space) o.push_back(' ');
+      space = true;
+      continue;
+    }
+    o.push_back(c);
+    space = false;
+  }
+  while (!o.empty() && o.back() == ' ') o.pop_back();
+  return o;
+}
+
+// Decode the handful of HTML entities a search result title/snippet contains.
+
+// Decode the handful of HTML entities a search result title/snippet contains.
+// A full entity table is not needed: the goal is readable text, not fidelity.
+std::string html_unescape(const std::string& s) {
+  std::string o;
+  o.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    if (s[i] != '&') {
+      o.push_back(s[i++]);
+      continue;
+    }
+    struct Ent { const char* name; const char* repl; };
+    static const Ent kEnts[] = {
+        {"&amp;", "&"}, {"&lt;", "<"},  {"&gt;", ">"}, {"&quot;", "\""},
+        {"&#39;", "'"}, {"&apos;", "'"}, {"&nbsp;", " "}, {"&middot;", "·"},
+        {"&#x27;", "'"}, {"&#x2F;", "/"}, {"&#47;", "/"},
+    };
+    bool done = false;
+    for (size_t k = 0; k < sizeof(kEnts) / sizeof(kEnts[0]); ++k) {
+      const size_t n = std::strlen(kEnts[k].name);
+      if (s.compare(i, n, kEnts[k].name) != 0) continue;
+      o += kEnts[k].repl;
+      i += n;
+      done = true;
+      break;
+    }
+    if (!done) o.push_back(s[i++]);
+  }
+  return o;
+}
+
+// WHERE a hook sits inside `html`. Each engine wraps a result's url, title and
+// snippet in its own markup; these are the class/tag anchors that have been
+// stable for years. A miss is not fatal - the caller skips that result.
+struct HtmlHooks {
+  std::string url_attr;   // attribute name carrying the target url
+  std::string block_open; // start of one result
+};
+
+// Pull every `<a href="...">TITLE</a>` plus the following snippet text out of a
+// result page. Intentionally simple: no DOM, no nesting rules - a result page is
+// a flat sequence of anchors, and the noise between them is what we drop.
+Parsed parse_html(const Config& cfg, const std::string& html) {
+  Parsed out;
+  const bool google = cfg.provider == "google";
+  // Google and Bing both put the target in href; Google redirects through
+  // /url?q=..., Bing through a ?u=a1... blob. Unwrap the plain ones.
+  size_t at = 0;
+  while (out.hits.size() < 10) {
+    size_t a = html.find("<a ", at);
+    if (a == std::string::npos) break;
+    size_t a_end = html.find('>', a);
+    if (a_end == std::string::npos) break;
+    at = a_end + 1;
+    const std::string tag = html.substr(a, a_end - a);
+    // href="..."
+    size_t h = tag.find("href=\"");
+    if (h == std::string::npos) continue;
+    h += 6;
+    size_t h_end = tag.find('"', h);
+    if (h_end == std::string::npos) continue;
+    std::string url = tag.substr(h, h_end - h);
+    if (url.empty() || url[0] == '#') continue;
+    // Drop the engine's own chrome: navigation, login, "more results".
+    static const char* kJunk[] = {"/preferences", "/accounts", "/policies",
+                                  "javascript:", "bing.com/ck", "microsoft.com",
+                                  "support.google.com", "google.com/advanced"};
+    bool junk = false;
+    for (size_t k = 0; k < sizeof(kJunk) / sizeof(kJunk[0]); ++k) {
+      if (url.find(kJunk[k]) != std::string::npos) { junk = true; break; }
+    }
+    if (junk) continue;
+    // Google's /url?q=<real> wrapper.
+    size_t q = url.find("/url?q=");
+    if (q != std::string::npos) {
+      url = url.substr(q + 7);
+      size_t amp = url.find('&');
+      if (amp != std::string::npos) url = url.substr(0, amp);
+    }
+    if (url.compare(0, 4, "http") != 0) continue;
+    // Title = the anchor's inner text, tags stripped.
+    size_t close = html.find("</a>", a_end);
+    if (close == std::string::npos) continue;
+    std::string title = strip_tags(html.substr(a_end + 1, close - a_end - 1));
+    title = html_unescape(title);
+    if (title.empty()) continue;
+    // Snippet: the text between this anchor and the next one, tags stripped and
+    // cut to a readable length. That IS the snippet on both engines.
+    size_t next_a = html.find("<a ", close);
+    std::string between = html.substr(close, next_a == std::string::npos
+                                                 ? std::string::npos
+                                                 : next_a - close);
+    std::string snippet = html_unescape(strip_tags(between));
+    snippet = squeeze_ws(snippet);
+    if (snippet.size() > 300) snippet = snippet.substr(0, 300) + "...";
+    if (snippet.empty() && google) snippet = title;
+    Hit hit;
+    hit.title = title;
+    hit.url = url;
+    hit.snippet = snippet;
+    out.hits.push_back(hit);
+  }
+  if (out.hits.empty()) {
+    // A page with no parsable result is almost always a consent wall or a
+    // block page; saying that is more useful than "no results".
+    out.error = cfg.provider +
+                " returned a page with no parsable results (consent wall or bot "
+                "check - try bing, or configure an API backend)";
+    return out;
+  }
+  out.ok = true;
+  return out;
+}
+
+}  // namespace
 
 Parsed parse_response(const Config& cfg, int http_status, const std::string& body) {
   Parsed out;
@@ -160,11 +421,57 @@ Parsed parse_response(const Config& cfg, int http_status, const std::string& bod
     }
     return out;
   }
+  // THE KEYLESS BACKENDS DO NOT RETURN JSON.
+  //
+  // google/bing answer with a result PAGE, so they get their own parser instead
+  // of falling into the JSON one (which reported "non-JSON (is the endpoint
+  // right?)" - a misleading message, since the endpoint was exactly right).
+  if (cfg.provider == "google" || cfg.provider == "bing") {
+    return parse_html(cfg, body);
+  }
   Json j;
   try {
     j = Json::parse(body);
   } catch (...) {
     out.error = "search backend returned non-JSON (is the endpoint right?)";
+    return out;
+  }
+  // DEEPSEEK answers with a CHAT COMPLETION, not a result list: the model
+  // searched and wrote prose, and any sources are in `citations`. One Hit whose
+  // snippet is the answer is the honest shape - pretending to have a ranked list
+  // of URLs would be a lie the model then quotes.
+  if (cfg.provider == "deepseek") {
+    std::string answer;
+    if (j.contains("choices") && j["choices"].is_array() && !j["choices"].empty()) {
+      const Json& c0 = j["choices"][0];
+      if (c0.contains("message") && c0["message"].is_object()) {
+        answer = get_str(c0["message"], "content");
+      }
+    }
+    if (answer.empty()) {
+      out.error = "deepseek returned no answer";
+      return out;
+    }
+    Hit h;
+    h.title = "DeepSeek web answer";
+    h.snippet = answer;
+    out.hits.push_back(h);
+    // Sources, when the API returns them.
+    if (j.contains("citations") && j["citations"].is_array()) {
+      for (auto& c : j["citations"]) {
+        Hit src;
+        if (c.is_string()) {
+          src.url = c.get<std::string>();
+        } else if (c.is_object()) {
+          src.title = get_str(c, "title");
+          src.url = get_str(c, "url");
+          src.snippet = get_str(c, "snippet");
+        }
+        if (src.url.empty() && src.title.empty()) continue;
+        out.hits.push_back(src);
+      }
+    }
+    out.ok = true;
     return out;
   }
   // Each provider nests results differently; try the known shapes in order and

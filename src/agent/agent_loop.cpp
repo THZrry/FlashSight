@@ -250,9 +250,10 @@ FsResult AgentLoop::append(const std::string& text) {
 // Drain BOTH guidance sources into one string. The host queue and the loop's own
 // queue are separate (a host-owned queue is listable/editable from the UI), and
 // every consumer has to read both or one of them silently loses text.
-std::string AgentLoop::drain_pending_guidance() {
+std::string AgentLoop::drain_pending_guidance(std::vector<int>* drained_ids) {
+  if (drained_ids) drained_ids->clear();
   std::string combined;
-  if (drain_steering) combined = drain_steering();
+  if (drain_steering) combined = drain_steering(drained_ids);
   if (!steering_queue_.empty()) {
     for (size_t i = 0; i < steering_queue_.size(); ++i) {
       if (!combined.empty()) combined += "\n";
@@ -266,14 +267,14 @@ std::string AgentLoop::drain_pending_guidance() {
 // Apply guidance that arrived while the turn was running: it becomes a user
 // message before the NEXT model call in the SAME turn. Starting a new turn from
 // the UI was the bug: the old turn stayed open, its tools reported into the new
-// turn, and a page switch showed the wrong live transcript.
 bool AgentLoop::apply_steering(Json* messages) {
   if (!messages) return false;
   if (suppress_steering_once_) {
     suppress_steering_once_ = false;
     return false;
   }
-  std::string combined = drain_pending_guidance();
+  std::vector<int> ids;
+  std::string combined = drain_pending_guidance(&ids);
   if (combined.empty()) return false;
   messages->push_back(Json{{"role", "user"},
                            {"content", AgentContext::wrap_user_turn(
@@ -282,11 +283,17 @@ bool AgentLoop::apply_steering(Json* messages) {
       executed_calls_.is_array() ? static_cast<size_t>(executed_calls_.size()) : 0;
   applied_steering_.push_back(combined);
   applied_steering_after_.push_back(after);
+  // THE IDS, not just the merged text: the UI removes exactly the rows that
+  // were consumed. It used to match by substring, which kept a row whose text
+  // was the prefix of another and dropped one when the text had a separator
+  // appended - both directions of the "引导偶发不消失/误消失" report.
+  Json id_arr = Json::array();
+  for (size_t i = 0; i < ids.size(); ++i) id_arr.push_back(ids[i]);
   emit("steering.applied", Json{{"sid", opts_.sid}, {"text", combined},
+                                {"ids", id_arr},
                                 {"tools", static_cast<int64_t>(after)}});
   return true;
 }
-
 const Json& AgentLoop::active_tools() const {
   if (opts_.context.tools.is_array() && !opts_.context.tools.empty()) {
     return opts_.context.tools;
@@ -2187,6 +2194,37 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
       saved_messages_ = msgs;
       saved_valid_ = true;
       return FsResult::success();
+    }
+  }
+  // GUIDANCE THAT ARRIVED AFTER THE LAST MODEL CALL IS NOT LOST.
+  //
+  // Every consumer of the queue sits INSIDE the loop (before a model call), so
+  // text pushed after the final call - or after the auto-round decision - had no
+  // reader left in this turn. The row stayed above the composer until the user
+  // typed something else, which is the reported "引导队列丢失/延迟": it looked
+  // queued forever and the model never saw it.
+  //
+  // Drain it here and hand the turn over to one more round. `auto_pending_` is
+  // the trampoline run_loop() already uses, so this does not recurse and the
+  // turn keeps its claim.
+  if (!opts_.unattended) {
+    const std::string late = drain_pending_guidance();
+    if (!late.empty()) {
+      // Start the extra round from the SAVE POINT, not from `msgs`: that is the
+      // transcript that already carries the finished answer.
+      Json base = saved_valid_ ? saved_messages_ : last_messages_;
+      if (base.is_array() && !base.empty()) {
+        current_auto_round_.store(0);
+        current_auto_reason_.clear();
+        auto_continues_ = 0;
+        turn_started_ms_ = WallClock().now_ms();
+        auto_pending_ = true;
+        auto_pending_messages_ = base;
+        auto_pending_model_ = opts_.model;
+        auto_pending_tools_ = tools;
+        emit("steering.deferred", Json{{"sid", opts_.sid}, {"text", late}});
+        return FsResult::success();
+      }
     }
   }
   current_auto_round_.store(0);

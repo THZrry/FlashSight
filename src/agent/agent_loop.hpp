@@ -279,7 +279,7 @@ class AgentLoop {
   // Drain every pending guidance source (the host's queue and this loop's own)
   // into one string. Both `apply_steering` and the end-of-turn check use it, so
   // a guidance item can never be readable from only one of them.
-  std::string drain_pending_guidance();
+  std::string drain_pending_guidance(std::vector<int>* drained_ids = nullptr);
   // 最后一轮的文本输出 / 消息数组（子代理摘要用）
   const std::string& last_text() const { return last_text_; }
   const Json& last_messages() const { return last_messages_; }
@@ -311,7 +311,9 @@ class AgentLoop {
   // Host-owned guidance queue. The host can list/edit/delete these items; the
   // loop drains them before the next model call. Empty = use the internal queue
   // (unit tests / direct AgentLoop users).
-  std::function<std::string()> drain_steering;
+  // The drained item IDS come back through the out-parameter so the UI can drop
+  // exactly those rows (see apply_steering).
+  std::function<std::string(std::vector<int>*)> drain_steering;
   // 落库一轮
   std::function<void(const Json&)> persist_turn;
   // Write the IN-FLIGHT turn to disk (a crash-safe snapshot), called every couple

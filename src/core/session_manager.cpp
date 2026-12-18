@@ -206,23 +206,118 @@ FsResult SessionManager::list_sessions(const std::string& pid) const {
       ProjectStore::of(ghc::filesystem::path(p["path"].get<std::string>())));
   Json arr = Json::array();
   for (auto& sid : sids) {
+    // META ONLY. `load_full` parses the entire transcript (with the sharded
+    // layout that is every turns/*.json shard) just to read meta, so listing a
+    // project with 30 sessions parsed 30 histories - which is why the home page
+    // filled in one session at a time. The card needs meta, the last turn's
+    // error and the seen marker, and nothing else.
     Json j;
     Json meta;
-    FsResult rr = store.load_full(sid, &j);
+    FsResult rr = store.load_head(sid, &j);
     if (!rr.ok()) continue;
     if (j.contains("meta")) meta = j["meta"];
     // A session's last turn may have failed; the project card shows that as a
-    // red status dot, so the list has to carry it (it already reads full.json).
-    if (j.contains("turns") && j["turns"].is_array() && !j["turns"].empty()) {
-      const Json& last = j["turns"][j["turns"].size() - 1];
-      std::string err = jsonutil::get<std::string>(last, "error", "");
-      if (!err.empty()) meta["lastError"] = err;
-    }
+    // red status dot. head.json carries the error of the last turn for exactly
+    // this purpose (see SessionFileStore::append_turn) - without reading turns.
+    std::string err = jsonutil::get<std::string>(j, "lastError", "");
+    if (!err.empty()) meta["lastError"] = err;
     int64_t seen = store.read_seen_ms(sid);
     if (seen > 0) meta["seenAt"] = seen;
     arr.push_back(meta);
   }
   return FsResult::success(arr);
+  return FsResult::success(arr);
+}
+
+FsResult SessionManager::search(const std::string& query, int max_per_session,
+                                int max_sessions) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  if (query.empty()) return FsResult::success(Json::array());
+  if (max_per_session <= 0) max_per_session = 3;
+  if (max_sessions <= 0) max_sessions = 40;
+  std::string lower = query;
+  for (size_t i = 0; i < lower.size(); ++i) {
+    char c = lower[i];
+    lower[i] = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+  }
+  auto ilower = [](const std::string& s) {
+    std::string o;
+    o.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+      char c = s[i];
+      o.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+    }
+    return o;
+  };
+  Json projects = proj_->list_projects().data;
+  Json out = Json::array();
+  if (!projects.is_array()) return FsResult::success(out);
+  for (size_t pi = 0; pi < projects.size(); ++pi) {
+    const Json& p = projects[pi];
+    std::string pid = jsonutil::get<std::string>(p, "pid", "");
+    std::string ppath = jsonutil::get<std::string>(p, "path", "");
+    std::string pname = jsonutil::get<std::string>(p, "name", "");
+    if (pname.empty()) pname = ppath;
+    if (pid.empty() || ppath.empty()) continue;
+    bool proj_match = ilower(pname).find(lower) != std::string::npos ||
+                      ilower(ppath).find(lower) != std::string::npos;
+    SessionFileStore store(ProjectStore::of(ghc::filesystem::path(ppath)));
+    // Same walk as list_sessions: the registry is the only thing that survives a
+    // restart, the sid->pid map does not.
+    std::vector<std::string> sids;
+    {
+      ghc::filesystem::path dir =
+          ProjectStore::of(ghc::filesystem::path(ppath)).sessions_dir;
+      std::error_code ec;
+      if (ghc::filesystem::exists(dir, ec)) {
+        for (auto& e : ghc::filesystem::directory_iterator(dir, ec)) {
+          if (ghc::filesystem::is_directory(e.path()) &&
+              ghc::filesystem::exists(e.path() / "full.json")) {
+            sids.push_back(e.path().filename().string());
+          }
+        }
+      }
+    }
+    std::sort(sids.begin(), sids.end());
+    for (size_t si = 0; si < sids.size(); ++si) {
+      if (static_cast<int>(out.size()) >= max_sessions) return FsResult::success(out);
+      const std::string& sid = sids[si];
+      Json head;
+      if (!store.load_head(sid, &head).ok()) continue;
+      Json meta = head.contains("meta") ? head["meta"] : Json::object();
+      std::string title = jsonutil::get<std::string>(meta, "title", "");
+      bool title_match = ilower(title).find(lower) != std::string::npos;
+      int64_t updated = full_mtime_ms(sid);
+      auto push = [&](const char* kind, int64_t turn, const std::string& ex) {
+        Json row = Json::object();
+        row["sid"] = sid;
+        row["title"] = title.empty() ? sid : title;
+        row["pid"] = pid;
+        row["projectName"] = pname;
+        row["projectPath"] = ppath;
+        if (updated > 0) row["updatedAt"] = updated;
+        row["matchKind"] = kind;
+        if (turn >= 0) row["turnIndex"] = turn;
+        if (!ex.empty()) row["excerpt"] = ex;
+        out.push_back(row);
+      };
+      // A title/project hit lists the session once, as a session result.
+      if (proj_match || title_match) {
+        push("session", -1, std::string());
+        continue;
+      }
+      // Otherwise look INSIDE the conversation. Content hits are capped per
+      // session: a word said fifty times is one session, not fifty rows.
+      Json hits = store.search_turns(sid, query, max_per_session);
+      if (!hits.is_array()) continue;
+      for (auto& h : hits) {
+        if (static_cast<int>(out.size()) >= max_sessions) return FsResult::success(out);
+        push("content", jsonutil::get_int(h, "turnIndex", 0),
+             jsonutil::get<std::string>(h, "excerpt", ""));
+      }
+    }
+  }
+  return FsResult::success(out);
 }
 
 FsResult SessionManager::mark_seen(const std::string& sid, int64_t ms) const {

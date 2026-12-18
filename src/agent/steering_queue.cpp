@@ -80,11 +80,13 @@ std::string SteeringQueue::drain_immediate(char sep) {
   return out;
 }
 
-std::string SteeringQueue::drain_all(char sep) {
+std::string SteeringQueue::drain_all(char sep, std::vector<SteeringItem>* drained) {
+  if (drained) drained->clear();
   std::string out;
   for (auto& it : items_) {
     if (!out.empty()) out.push_back(sep);
     out += it.text;
+    if (drained) drained->push_back(it);
   }
   items_.clear();
   return out;

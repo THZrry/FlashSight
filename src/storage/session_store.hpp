@@ -90,6 +90,13 @@ class SessionFileStore {
   // a reopened session replay the full transcript, exceed the window and fall
   // back to a lossy short view.
   ghc::filesystem::path compaction_path(const std::string& sid) const;
+  // Full-text search inside this session's TURNS. A content search cannot be
+  // answered from the head, so this reads the shards - but it stops at the first
+  // `max_hits` matches and returns a short excerpt around each, never the whole
+  // transcript. Returns [{turnIndex, role, excerpt}].
+  // NOT const: load_turns_range heals the head (turnCount) while it reads.
+  Json search_turns(const std::string& sid, const std::string& needle,
+                    int max_hits);
 
  private:
   ProjectStore ps_;

@@ -3536,11 +3536,30 @@ FS_TEST(uiapp_global_search_page) {
   });
   EXPECT_TRUE(dump_has(dom, "global-search-input") ||
               dump_has(dom, "搜索会话"));
-  // a query narrows to matching sessions and shows the project as context
-  app.update([](AppState& s) { s.search_query = "UI"; });
+  // A query is answered by the BACKEND (search.query), not by filtering the
+  // loaded titles locally: content hits need the turn shards. With no backend
+  // wired every query settles as "loaded" with zero hits, so the assertions
+  // below are about the SHAPE of the page, not about matching.
+  app.update([](AppState& s) {
+    s.search_query = "UI";
+    s.search_loaded = true;
+    AppState::SearchHit hit;
+    hit.sid = "sess_a";
+    hit.title = "UI 框架重构";
+    hit.project_name = "flashsight";
+    hit.match_kind = "session";
+    s.search_hits.push_back(hit);
+  });
   EXPECT_TRUE(dump_has(dom, "UI 框架重构"));
-  app.update([](AppState& s) { s.search_query = "zzz-no-match"; });
-  EXPECT_TRUE(dump_has(dom, "没有匹配的会话"));
+  // The results list is asserted by its CLASS: `key` is a vdom diff identity and
+  // never reaches the DOM, so asserting on it can only ever fail.
+  EXPECT_TRUE(dump_has(dom, "search-results"));
+  app.update([](AppState& s) {
+    s.search_query = "zzz-no-match";
+    s.search_hits.clear();
+    s.search_loaded = true;
+  });
+  EXPECT_TRUE(dump_has(dom, "没有匹配的会话或内容"));
   // the search entry sits beside the three title tabs
   app.update([](AppState& s) { s.search_query.clear(); s.home_tab = 1; });
   EXPECT_TRUE(dump_has(dom, "home-search-btn"));

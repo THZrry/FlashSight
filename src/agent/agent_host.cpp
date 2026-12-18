@@ -433,9 +433,15 @@ AgentLoop& AgentHost::loop_for(const std::string& sid, bool auto_mode,
   // while the turn runs, all of it lands at the next call). "Send now" is a
   // separate action that interrupts the turn and sends one item.
   std::string steer_sid = sid;
-  loop->drain_steering = [this, steer_sid]() -> std::string {
+  loop->drain_steering = [this, steer_sid](std::vector<int>* ids) -> std::string {
     std::lock_guard<std::recursive_mutex> host_lock(lock());
-    return steering_[steer_sid].drain_all('\n');
+    std::vector<SteeringItem> drained;
+    std::string text = steering_[steer_sid].drain_all('\n', &drained);
+    if (ids) {
+      ids->clear();
+      for (size_t i = 0; i < drained.size(); ++i) ids->push_back(drained[i].id);
+    }
+    return text;
   };
   loop->persist_turn = [this, hist_sid](const Json& turn) {
     persist_turn(hist_sid, turn);
@@ -899,17 +905,28 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
                     {"kind", kind}};
       emit("subagent.step", p);
     }
+    // A BLOCKING WAIT MUST NOT STOP THE GUIDANCE QUEUE.
+    //
+    // While this call waits (one step can take minutes) nothing reads the queue:
+    // every consumer sits before a MODEL call, and a blocked tool call is not
+    // one. Guidance typed during the wait therefore sat above the composer until
+    // the subagent finished - the reported "引导队列非常严重的丢失和延迟". The
+    // tool description even promised the opposite.
+    //
+    // So the wait RETURNS as soon as guidance arrives, with `pending:true`: the
+    // turn carries the user's words into the next model call, and the subagent
+    // keeps running in the background (`subagent_waitall` collects it later).
     if (wait) {
-      // Block until this subagent reports. Poll the record rather than joining
-      // the thread: the caller is the model's turn thread, and the thread's
-      // completion path takes the host lock - joining here would be the same
-      // deadlock that froze the tick.
+      // Poll the record rather than joining the thread: the caller is the model's
+      // turn thread, and the completion path takes the host lock - joining here
+      // would be the deadlock that froze the tick.
       const int64_t kPollMs = 50;
       int64_t waited = 0;
       std::string summary;
       bool done = false;
       bool failed = false;
       bool cancelled = false;
+      bool interrupted = false;
       for (;;) {
         {
           std::lock_guard<std::recursive_mutex> host_lock(lock());
@@ -919,8 +936,12 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
             failed = rec->failed;
             done = true;
           }
+          if (!done) {
+            std::map<std::string, SteeringQueue>::iterator sit = steering_.find(sid);
+            if (sit != steering_.end() && !sit->second.empty()) interrupted = true;
+          }
         }
-        if (done) break;
+        if (done || interrupted) break;
         if (cancel_flag && cancel_flag()) {
           // The parent turn was stopped while this step was blocking: cancel
           // the subagent instead of leaving the tool wait pinned to it.
@@ -939,6 +960,16 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       if (failed) res["failed"] = true;
       if (!summary.empty()) res["summary"] = summary;
       if (!step.empty()) res["step"] = step;
+      if (interrupted) {
+        // Do NOT say the step finished: it did not. `stillRunning` tells the
+        // model the subagent is alive and must be collected with
+        // `subagent_waitall` after it has dealt with the guidance.
+        res["pending"] = true;
+        res["stillRunning"] = true;
+        res["note"] =
+            "用户在你等待时发了引导，先处理引导（它已经进了本轮的下一次模型调用），"
+            "这一步仍在后台运行，稍后用 subagent_waitall 取回摘要。";
+      }
       if (out) *out = res;
       return FsResult::success(res);
     }
@@ -2245,7 +2276,8 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   // subagent) sat in the queue forever and the subagent never saw it. Wire the
   // same hook the main loop uses.
   std::string steer_id = id;
-  loop.drain_steering = [this, steer_id]() -> std::string {
+  loop.drain_steering = [this, steer_id](std::vector<int>* ids) -> std::string {
+    if (ids) ids->clear();
     std::lock_guard<std::recursive_mutex> host_lock(lock());
     return subagents_.drain_steering(steer_id);
   };
@@ -2613,9 +2645,16 @@ FsResult AgentHost::on_subagent_done(const std::string& id, const std::string& s
 
 FsResult AgentHost::steering_push(const std::string& sid, const std::string& kind,
                                   const std::string& text) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
-  SteeringKind k = (kind == "round-end") ? SteeringKind::kRoundEnd : SteeringKind::kImmediate;
-  int id = steering_[sid].push(k, text);
+  int id = 0;
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    SteeringKind k =
+        (kind == "round-end") ? SteeringKind::kRoundEnd : SteeringKind::kImmediate;
+    id = steering_[sid].push(k, text);
+  }
+  // EMIT OUTSIDE THE LOCK. `deps_.event` reaches the UI, which answers with a
+  // steering.list round trip; delivering that while holding the host lock put a
+  // UI callback between the push and the next model call - the "引导队列延迟".
   if (id <= 0) {
     return FsResult::error(
         ErrCode::kInvalidArg,

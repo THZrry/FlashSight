@@ -227,6 +227,22 @@ struct AppState {
   std::string explore_query;
   // 全局搜索（主页标签栏最右的放大镜、新建页的搜索框、左栏搜索都跳到这页）
   std::string search_query;
+  // 后端返回的搜索结果（标题/项目路径/会话内容三种命中）。搜索在后端做：
+  // 前端只有标题，内容匹配要读 turns 分片。
+  struct SearchHit {
+    std::string sid;
+    std::string title;
+    std::string pid;
+    std::string project_name;
+    std::string project_path;
+    std::string match_kind;  // "session" | "content"
+    std::string excerpt;
+    int64_t turn_index = -1;
+    int64_t updated_ms = 0;
+  };
+  std::vector<SearchHit> search_hits;
+  bool search_loaded = false;
+  std::string search_error;
   // 会话列表的排序方式："" = 最近活动，否则按标题/状态
   std::string session_sort;   // "" | "title" | "status"
   Json usage;              // usage.query result (empty => show placeholders)
@@ -1113,7 +1129,11 @@ class UiApp {
                   std::function<void(const BackendResult&)> done = nullptr,
                   bool quiet = false);
   // Pull project.list / session.list from the backend into AppState.
+  // Pull project.list / session.list from the backend into AppState.
   void load_projects();
+  // Run the cross-project search in the BACKEND (title + project path + turn
+  // text) and store the rows. Empty query clears the results.
+  void run_search(const std::string& query);
   // Pull terminal.list for the active session.
   void load_terminals(const std::string& sid, int64_t before = 0,
                       bool append = false);
