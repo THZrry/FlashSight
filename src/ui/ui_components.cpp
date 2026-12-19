@@ -899,26 +899,39 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
       // user explicitly rejected it. Memory is bounded at the source instead:
       // a turn may execute at most 200 tool calls (AgentLoop), and the caches
       // that used to duplicate these rows are bounded by bytes.
+      // ANCHORS COUNT MAIN-AGENT TOOLS ONLY.
+      //
+      // `after` used to be an index into `m.tools`, but that array gets rows
+      // INSERTED into its middle (a subagent's inner rows go right under the
+      // delegation row that started them). Every insertion shifted all later
+      // indices, so a thought or narration anchored at 3 landed above whatever
+      // tool now sat at 3 - "切页面思考渲染顺序错误". Counting only indent-0
+      // rows makes the anchor stable: a nested row changes the array, not the
+      // count.
+      size_t main_i = 0;
       for (size_t i = 0; i < m.tools.size(); ++i) {
-        // Guidance was applied after the tools that had already run; it comes
-        // before the next round's reasoning. Then the reasoning, then this
-        // round's narration (both share the tool anchor; see below).
-        flush_guidance(i);
-        // A reasoning segment that arrived after the previous tool belongs here,
-        // before the tool it led to. It also comes BEFORE this round's narration:
-        // reasoning streams during the call, the note is emitted when the call
-        // returns. Both carry the same tool anchor, so the old interim-first
-        // order inverted what the user watched happen.
-        flush_thoughts(i);
-        while (interim_at < m.interim.size()) {
-          size_t after = interim_at < m.interim_after.size()
-                             ? m.interim_after[interim_at]
-                             : interim_at;
-          if (after > i) break;
-          if (!m.interim[interim_at].empty()) {
-            inner.add(el("div", "work-note").text(m.interim[interim_at]));
+        if (m.tools[i].indent == 0) {
+          // Guidance was applied after the tools that had already run; it comes
+          // before the next round's reasoning. Then the reasoning, then this
+          // round's narration (both share the tool anchor; see below).
+          flush_guidance(main_i);
+          // A reasoning segment that arrived after the previous tool belongs here,
+          // before the tool it led to. It also comes BEFORE this round's narration:
+          // reasoning streams during the call, the note is emitted when the call
+          // returns. Both carry the same tool anchor, so the old interim-first
+          // order inverted what the user watched happen.
+          flush_thoughts(main_i);
+          while (interim_at < m.interim.size()) {
+            size_t after = interim_at < m.interim_after.size()
+                               ? m.interim_after[interim_at]
+                               : interim_at;
+            if (after > main_i) break;
+            if (!m.interim[interim_at].empty()) {
+              inner.add(el("div", "work-note").text(m.interim[interim_at]));
+            }
+            ++interim_at;
           }
-          ++interim_at;
+          ++main_i;
         }
         EventFn toggle = nullptr;
         if (on_tool_toggle) {
@@ -938,8 +951,8 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
       }
       // Trailing guidance/reasoning (no later tool to hang them on) still comes
       // BEFORE the narration that closed the same round.
-      flush_guidance(m.tools.size());
-      flush_thoughts(m.tools.size());
+      flush_guidance(main_i);
+      flush_thoughts(main_i);
       // Anything left (a turn that narrated but called no tool).
       for (; interim_at < m.interim.size(); ++interim_at) {
         if (!m.interim[interim_at].empty()) {
