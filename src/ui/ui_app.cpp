@@ -6153,6 +6153,22 @@ void UiApp::on_backend_event(const std::string& event, const Json& payload) {
     return;
   }
 
+  // THE LOOP'S OWN SNAPSHOT: the one authoritative state push.
+  //
+  // Every field the composer/sidebar derives from the loop arrives here, in one
+  // event, at the moment the loop's state changes. Before this the UI had no way
+  // to learn that `turn_active_` had flipped: it polled `session.loopState` every
+  // 2 s and guessed. That guess is what produced "一直显示请求中，实际根本没动"
+  // (a dead turn no reply ever contradicted) and the reverse (a live turn the
+  // watchdog had not caught yet).
+  //
+  // It is applied through the SAME function the poll uses, so the two can never
+  // disagree about the `stop_pending` rule.
+  if (event == "state.changed") {
+    apply_loop_snapshot(sid, payload);
+    return;
+  }
+
   // Anything that changes a session's STATUS also changes a project's dot (and
   // the sidebar rows). The dot used to be fed only by `session.list`, which was
   // fetched on load and never again - so a project looked idle while its agent
@@ -12450,6 +12466,57 @@ void UiApp::refresh_loop_state_seq(const std::string& sid, int seq, int epoch,
     }
     apply_loop_state(sid, running, suspended, compacted);
   }, true);  // watchdog; a failed poll must not pop an error toast
+}
+
+// The PUSH path: the loop's own snapshot, arriving as `state.changed`.
+//
+// The poll (`refresh_loop_state_seq`) is the FALLBACK: it exists for a missed
+// event and for a session a client opens without having seen the push. Both go
+// through `apply_loop_state` below, so the `stop_pending` rule and the
+// "parked is not running" rule are written once.
+//
+// `busy` is the authority (it IS `turn_active_`), not a guess from `state`: a
+// loop can be `kWaiting` on an ask (parked, not running) or `kRunning` with no
+// turn claimed (idle). The state string is only used to tell "suspended" and
+// "compacted" apart.
+void UiApp::apply_loop_snapshot(const std::string& sid, const Json& snap) {
+  if (sid.empty()) return;
+  const std::string state = jsonutil::get<std::string>(snap, "state", "idle");
+  const bool suspended = state == "suspended";
+  // busy is the turn claim; `suspended`/`parked` are not running by definition.
+  bool running = jsonutil::get<bool>(snap, "busy", false);
+  if (suspended) running = false;
+  const bool compacted = jsonutil::get<bool>(snap, "compacted", false);
+  apply_loop_state(sid, running, suspended, compacted);
+  // Config that lives on the loop and can change while a turn runs (the model
+  // picker writes it). Mirroring it here is what stops the composer from
+  // showing a model the loop is no longer using.
+  const std::string model = jsonutil::get<std::string>(snap, "model", "");
+  const std::string provider = jsonutil::get<std::string>(snap, "provider", "");
+  const std::string thinking = jsonutil::get<std::string>(snap, "thinking", "");
+  const std::string permission = jsonutil::get<std::string>(snap, "permission", "");
+  const bool auto_mode = jsonutil::get<bool>(snap, "autoMode", false);
+  const int auto_round = static_cast<int>(jsonutil::get_int(snap, "autoRound", 0));
+  const bool same = (st_.active_tab == sid);
+  auto write = [&](AppState& s) {
+    if (!model.empty()) s.model = model;
+    if (!provider.empty()) s.model_provider = provider;
+    if (!thinking.empty()) s.thinking = thinking;
+    if (!permission.empty()) s.permission = permission;
+    s.auto_mode = auto_mode;
+    s.auto_round = auto_round;
+  };
+  if (same) {
+    update(write);
+  } else {
+    SessionView& v = views_.get_or_create(sid);
+    if (!model.empty()) v.model = model;
+    if (!provider.empty()) v.model_provider = provider;
+    if (!thinking.empty()) v.thinking = thinking;
+    if (!permission.empty()) v.permission = permission;
+    v.auto_mode = auto_mode;
+    v.auto_round = auto_round;
+  }
 }
 
 // The single place that writes loop state, shared by the probe and the pump's

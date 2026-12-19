@@ -714,15 +714,19 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
   } else if (del == "parallel") {
     lines.push_back(zh(in)
         ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成"
-          "你的责任是**调度**：使用 `research_step` 建立todo，用 `emit_steps` 完成每一步"
+          "你的责任是**调度**：使用 `research_step` 建立todo，用 `emit_steps` 完成每一步，"
+          "**不要自己完成**，尽量使用子代理做"
         : "- **The user chose \"parallel\"**: fire independent checklist items "
           "with `emit_steps` in one go. Your job is SCHEDULING: build the todo "
-          "list with `research_step`, then complete every step with `emit_steps`.");
+          "list with `research_step`, then complete every step with `emit_steps`. "
+          "**Do not do the work yourself** - delegate to subagents whenever you "
+          "can.");
   } else {
     lines.push_back(zh(in)
-        ? "- **用户选择了「一步步做」**（默认）：逐项 `complete_step` 一步步完成"
-        : "- **The user chose \"one step at a time\"** (default): one "
-          "`complete_step` per item.");
+        ? "- **用户选择了「一步步做」**：逐项 `complete_step` 一步步完成，**不要自己完成**，尽量使用子代理做"
+        : "- **The user chose \"one step at a time\"**: one `complete_step` per "
+          "item. **Do not do the work yourself** - delegate to subagents whenever "
+          "you can.");
   }
   // 派出去的子代理继承本会话的权限档；只有 research_step 被压成只读。
   //
@@ -731,13 +735,10 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
   // 权限档，越界照样会被拒。写清楚，它就不会绕这一圈。
   lines.push_back(zh(in)
       ? "- **子代理的权限**：`complete_step` / `emit_steps` 派出的子代理继承本会话的"
-        "文件权限档（上面那一行），写操作受同一个 deny-list 约束；`research_step` "
-        "额外被压成只读，它改不了任何文件。子代理没有用户可问，所以批准门不由它触发。"
+        "文件权限，写操作受同一个 deny-list 约束"
       : "- **Subagent permissions**: agents spawned by `complete_step` / "
-        "`emit_steps` INHERIT this session's file permission level (the line "
-        "above) and are bound by the same deny list; `research_step` is "
-        "additionally clamped to read-only and cannot modify any file. A "
-        "subagent has no user to ask, so it never raises an approval gate."); 
+        "`emit_steps` INHERIT this session's file permission and are bound by the "
+        "same deny list.");
   std::string cad = st.work_cadence.empty() ? in.work_cadence : st.work_cadence;
   if (cad.empty()) cad = "report";
   if (cad == "long") {
@@ -750,8 +751,8 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
           "a decision really is theirs.");
   } else {
     lines.push_back(zh(in)
-        ? "- **用户选择了「及时汇报」**（默认）：每完成一轮就汇报，然后等用户决定下一步。"
-        : "- **The user chose \"report promptly\"** (default): report at the end "
+        ? "- **用户选择了「及时汇报」**：每完成一轮就汇报，然后等用户决定下一步。"
+        : "- **The user chose \"report promptly\"**: report at the end "
           "of each round, then wait for the user's decision.");
   }
   std::string des = st.work_design.empty() ? in.work_design : st.work_design;
@@ -765,9 +766,9 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
           "instead of deciding. Implementation detail (loops, containers) is yours.");
   } else {
     lines.push_back(zh(in)
-        ? "- **用户选择了「模型设计」**（默认）：设计细节由你自己决定并在汇报里说明理由，"
+        ? "- **用户选择了「模型设计」**：设计细节由你自己决定并在汇报里说明理由，"
           "不要为了设计选择反复询问用户。只在目标本身不明确时才问。"
-        : "- **The user chose \"model designs\"** (default): decide design details "
+        : "- **The user chose \"model designs\"**: decide design details "
           "yourself and explain the reasoning in the report; do not interrupt for "
           "design choices. Ask only when the GOAL itself is unclear.");
   }

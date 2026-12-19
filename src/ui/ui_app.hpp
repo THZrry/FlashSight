@@ -1241,6 +1241,10 @@ class UiApp {
   // The single writer of loop state (probe reply AND the pump's re-sync).
   void apply_loop_state(const std::string& sid, bool running, bool suspended,
                         bool compacted);
+  // The push path: the loop's own `state.changed` snapshot. This is the
+  // authority; the poll above is only a fallback for a missed event (and for a
+  // session opened by a client that did not see the push).
+  void apply_loop_snapshot(const std::string& sid, const Json& snap);
   // Load the session's plan document path and put a direct "规划" link on every
   // work-log header.
   void refresh_plan_path(const std::string& sid);
