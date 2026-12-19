@@ -253,7 +253,12 @@ class AgentHost {
   void set_subagent_tool_probe(std::function<void(const Json&)> fn) {
     subagent_tool_probe_ = std::move(fn);
   }
-  // 等所有子代理线程结束（测试收尾；析构也会 join）。
+  // Test hook: the tool context the host builds for a session, which is the only
+  // object carrying `subagent_op`. Production paths get one from make_ctx.
+  ToolContext test_tool_ctx(const std::string& sid, bool auto_mode) {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    return make_ctx(sid, auto_mode);
+  }
   void wait_subagents();
   // Join and drop finished subagent threads. A completed-but-unjoined
   // std::thread keeps its stack reserved for the life of the process, so

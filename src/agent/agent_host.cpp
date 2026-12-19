@@ -905,17 +905,17 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
                     {"kind", kind}};
       emit("subagent.step", p);
     }
-    // A BLOCKING WAIT MUST NOT STOP THE GUIDANCE QUEUE.
+    // A BLOCKING WAIT ENDS ON COMPLETION, CANCELLATION OR TIMEOUT - NOT ON
+    // GUIDANCE.
     //
-    // While this call waits (one step can take minutes) nothing reads the queue:
-    // every consumer sits before a MODEL call, and a blocked tool call is not
-    // one. Guidance typed during the wait therefore sat above the composer until
-    // the subagent finished - the reported "引导队列非常严重的丢失和延迟". The
-    // tool description even promised the opposite.
-    //
-    // So the wait RETURNS as soon as guidance arrives, with `pending:true`: the
-    // turn carries the user's words into the next model call, and the subagent
-    // keeps running in the background (`subagent_waitall` collects it later).
+    // This wait used to return the moment guidance arrived, with `pending:true`,
+    // so the turn could carry the user's words into its next model call. From the
+    // model's side that is a step that "returned without finishing": it re-did the
+    // step (spawning a second subagent for the same todo) or simply reported the
+    // work as failed, while the real one was still going. The guidance is consumed
+    // by the NEXT model call regardless (`apply_steering` drains the queue right
+    // after the tool group), so nothing is lost by waiting - the queue is only
+    // reported here as `guidancePending`.
     if (wait) {
       // Poll the record rather than joining the thread: the caller is the model's
       // turn thread, and the completion path takes the host lock - joining here
@@ -926,7 +926,8 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       bool done = false;
       bool failed = false;
       bool cancelled = false;
-      bool interrupted = false;
+      bool timed_out = false;
+      bool guidance_pending = false;
       for (;;) {
         {
           std::lock_guard<std::recursive_mutex> host_lock(lock());
@@ -936,12 +937,10 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
             failed = rec->failed;
             done = true;
           }
-          if (!done) {
-            std::map<std::string, SteeringQueue>::iterator sit = steering_.find(sid);
-            if (sit != steering_.end() && !sit->second.empty()) interrupted = true;
-          }
+          std::map<std::string, SteeringQueue>::iterator sit = steering_.find(sid);
+          if (sit != steering_.end() && !sit->second.empty()) guidance_pending = true;
         }
-        if (done || interrupted) break;
+        if (done) break;
         if (cancel_flag && cancel_flag()) {
           // The parent turn was stopped while this step was blocking: cancel
           // the subagent instead of leaving the tool wait pinned to it.
@@ -949,7 +948,10 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
           cancelled = true;
           break;
         }
-        if (timeout > 0 && waited >= timeout) break;
+        if (timeout > 0 && waited >= timeout) {
+          timed_out = true;
+          break;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
         waited += kPollMs;
       }
@@ -960,16 +962,22 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       if (failed) res["failed"] = true;
       if (!summary.empty()) res["summary"] = summary;
       if (!step.empty()) res["step"] = step;
-      if (interrupted) {
-        // Do NOT say the step finished: it did not. `stillRunning` tells the
-        // model the subagent is alive and must be collected with
-        // `subagent_waitall` after it has dealt with the guidance.
-        res["pending"] = true;
+      if (cancelled) res["cancelled"] = true;
+      std::string note;
+      if (timed_out) {
+        // `running` alone reads like a normal spawn result, so an unfinished step
+        // would be treated as done. Say what happened.
+        res["timedOut"] = true;
+        res["timeoutMs"] = timeout;
         res["stillRunning"] = true;
-        res["note"] =
-            "用户在你等待时发了引导，先处理引导（它已经进了本轮的下一次模型调用），"
-            "这一步仍在后台运行，稍后用 subagent_waitall 取回摘要。";
+        note += "\u7b49\u5f85\u8d85\u65f6\uff1a\u8fd9\u4e00\u6b65\u8fd8\u5728\u540e\u53f0\u8fd0\u884c\uff0c\u6ca1\u6709\u5b8c\u6210\uff1b\u7528 subagent_waitall \u7ee7\u7eed\u7b49\u3002";
       }
+      if (guidance_pending) {
+        res["guidancePending"] = true;
+        if (!note.empty()) note += "\n";
+        note += "\u7528\u6237\u5728\u4f60\u7b49\u5f85\u65f6\u53d1\u4e86\u5f15\u5bfc\uff0c\u5b83\u4f1a\u5728\u672c\u8f6e\u4e0b\u4e00\u6b21\u6a21\u578b\u8c03\u7528\u65f6\u4e00\u8d77\u9001\u5230\uff1b\u5148\u5904\u7406\u5b83\u3002";
+      }
+      if (!note.empty()) res["note"] = note;
       if (out) *out = res;
       return FsResult::success(res);
     }
@@ -1016,6 +1024,13 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       const int64_t kPollMs = 50;
       int64_t waited = 0;
       std::vector<Json> results(ids.size(), Json::object());
+      // Same contract as do_spawn / waitAll: only completion, cancellation and
+      // timeout end this wait. A steer that arrives meanwhile is reported
+      // (`guidancePending`) instead of cutting the batch short - returning early
+      // made the parent read a still-running batch as finished and re-issue it.
+      bool guidance_pending = false;
+      bool cancelled_wait = false;
+      bool timed_out = false;
       for (;;) {
         bool all_done = true;
         {
@@ -1031,21 +1046,45 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
               all_done = false;
             }
           }
+          std::map<std::string, SteeringQueue>::iterator sit = steering_.find(sid);
+          if (sit != steering_.end() && !sit->second.empty()) guidance_pending = true;
         }
         if (all_done) break;
         if (cancel_flag && cancel_flag()) {
           for (size_t i = 0; i < ids.size(); ++i) subagent_cancel(ids[i]);
+          cancelled_wait = true;
           break;
         }
-        if (timeout > 0 && waited >= timeout) break;
+        if (timeout > 0 && waited >= timeout) {
+          timed_out = true;
+          break;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
         waited += kPollMs;
       }
+      int still_running = 0;
       for (size_t i = 0; i < results.size(); ++i) {
-        if (results[i].empty()) results[i] = Json{{"id", ids[i]}, {"status", "running"}};
+        if (results[i].empty()) {
+          results[i] = Json{{"id", ids[i]}, {"status", "running"}};
+          ++still_running;
+        }
       }
       Json res = Json{{"results", Json::array()}};
       for (size_t i = 0; i < results.size(); ++i) res["results"].push_back(results[i]);
+      if (still_running > 0) res["stillRunning"] = still_running;
+      if (cancelled_wait) res["cancelled"] = true;
+      std::string note;
+      if (timed_out) {
+        res["timedOut"] = true;
+        res["timeoutMs"] = timeout;
+        note += "\u7b49\u5f85\u8d85\u65f6\uff1a\u8fd8\u6709\u6b65\u9aa4\u5728\u540e\u53f0\u8fd0\u884c\uff0c\u4e0d\u8981\u5f53\u5b83\u4eec\u5df2\u7ecf\u5b8c\u6210\u3002";
+      }
+      if (guidance_pending) {
+        res["guidancePending"] = true;
+        if (!note.empty()) note += "\n";
+        note += "\u7528\u6237\u5728\u4f60\u7b49\u5f85\u65f6\u53d1\u4e86\u5f15\u5bfc\uff0c\u5b83\u4f1a\u5728\u672c\u8f6e\u4e0b\u4e00\u6b21\u6a21\u578b\u8c03\u7528\u65f6\u4e00\u8d77\u9001\u5230\uff1b\u5148\u5904\u7406\u5b83\u3002";
+      }
+      if (!note.empty()) res["note"] = note;
       if (out) *out = res;
       return FsResult::success(res);
     }
@@ -1248,35 +1287,62 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       return FsResult::success(res);
     }
     if (op == "waitAll") {
-      // Wait for EVERY subagent still running for this session. This is what the
-      // model calls after a steer interrupted emit_steps's wait.
+      // Wait for EVERY subagent still running for this session.
+      //
+      // ENDS ON COMPLETION, CANCELLATION OR TIMEOUT ONLY.
+      //
+      // A steer used to break this wait with `interrupted:true`. From the model's
+      // side that reads like "the work stopped", so a still-running wave was
+      // treated as finished and the steps got re-issued - while the subagents kept
+      // running and their real summaries were never collected. The guidance is
+      // consumed by the NEXT model call anyway, so the wait reports it
+      // (`guidancePending`) and keeps going.
       const int64_t timeout = jsonutil::get_int(args, "timeoutMs", 0);
       int64_t waited = 0;
-      bool interrupted = false;
+      bool guidance_pending = false;
+      bool cancelled_wait = false;
+      bool timed_out = false;
       for (;;) {
-        std::vector<std::string> running;
+        bool any_running = false;
         {
           std::lock_guard<std::recursive_mutex> host_lock(lock());
           for (auto& r : subagents_.list_for_sid(sid)) {
-            if (r.status == SubagentStatus::kRunning) running.push_back(r.id);
+            if (r.status == SubagentStatus::kRunning) {
+              any_running = true;
+              break;
+            }
           }
           std::map<std::string, SteeringQueue>::iterator sit = steering_.find(sid);
-          if (sit != steering_.end() && !sit->second.empty()) interrupted = true;
+          if (sit != steering_.end() && !sit->second.empty()) guidance_pending = true;
         }
-        if (running.empty() || interrupted) break;
-        if (cancel_flag && cancel_flag()) break;
-        if (timeout > 0 && waited >= timeout) break;
+        if (!any_running) break;
+        if (cancel_flag && cancel_flag()) {
+          cancelled_wait = true;
+          break;
+        }
+        if (timeout > 0 && waited >= timeout) {
+          timed_out = true;
+          break;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         waited += 50;
       }
+      std::string note;
+      if (timed_out) note += "\u7b49\u5f85\u8d85\u65f6\uff1a\u8fd8\u6709\u5b50\u4ee3\u7406\u5728\u8fd0\u884c\uff0c\u4e0d\u8981\u5f53\u5b83\u4eec\u5df2\u7ecf\u5b8c\u6210\uff1b\u7a0d\u540e\u518d\u8c03 subagent_waitall\u3002";
+      if (guidance_pending) {
+        if (!note.empty()) note += "\n";
+        note += "\u7528\u6237\u5728\u4f60\u7b49\u5f85\u65f6\u53d1\u4e86\u5f15\u5bfc\uff0c\u5b83\u4f1a\u5728\u672c\u8f6e\u4e0b\u4e00\u6b21\u6a21\u578b\u8c03\u7528\u65f6\u4e00\u8d77\u9001\u5230\uff1b\u5148\u5904\u7406\u5b83\u3002";
+      }
       std::lock_guard<std::recursive_mutex> host_lock(lock());
       Json res = Json{{"results", Json::array()}};
+      int still_running = 0;
       for (auto& r : subagents_.list_for_sid(sid)) {
         Json row = Json{{"id", r.id}, {"todoId", 0},
                         {"status", r.failed ? "failed"
                                             : (r.status == SubagentStatus::kRunning
                                                    ? "running" : "done")}};
         if (r.failed) row["failed"] = true;
+        if (r.status == SubagentStatus::kRunning) ++still_running;
         if (!r.summary.empty()) row["summary"] = r.summary;
         std::map<std::string, Json>::const_iterator sit = subagent_steps_.find(r.id);
         if (sit != subagent_steps_.end()) {
@@ -1284,10 +1350,14 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
         }
         res["results"].push_back(row);
       }
-      if (interrupted) {
-        res["interrupted"] = true;
-        res["note"] = "a steer arrived; handle it, then call subagent_waitall again";
+      if (still_running > 0) res["stillRunning"] = still_running;
+      if (cancelled_wait) res["cancelled"] = true;
+      if (timed_out) {
+        res["timedOut"] = true;
+        res["timeoutMs"] = timeout;
       }
+      if (guidance_pending) res["guidancePending"] = true;
+      if (!note.empty()) res["note"] = note;
       if (out) *out = res;
       return FsResult::success(res);
     }

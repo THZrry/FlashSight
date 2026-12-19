@@ -525,6 +525,11 @@ std::string HistoryBuilder::project_tool_result(const std::string& name,
     // the only thing the parent ever gets from that agent.
     copy("id"); copy("kind"); copy("status"); copy("step");
     copy("summary"); copy("error"); copy("failed");
+    // How the wait ENDED. Without these a replayed transcript showed a
+    // timed-out or cancelled wait as an ordinary result, and the model treated
+    // steps that were still running as finished.
+    copy("timedOut"); copy("timeoutMs"); copy("cancelled");
+    copy("stillRunning"); copy("guidancePending"); copy("note");
     if (r.contains("results") && r["results"].is_array()) {
       out["results"] = r["results"];
     }

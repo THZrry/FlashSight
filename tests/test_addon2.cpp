@@ -1,16 +1,22 @@
 // test_addon2.cpp - addon2 后端增强单测（工具补全 / 健壮性 / 长任务 / skill）
 // 覆盖：ls 基础/详细、check_dir、regex 替换、噪声检测、写权限门、
 //       进程 todo（含子代理独立树）、中断-继续、计划评审 revise、工作流图、双语 skill
+#include <atomic>
+#include <condition_variable>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <ghc/filesystem.hpp>
 
 #include "test_framework.hpp"
 
+#include "agent/agent_host.hpp"
 #include "agent/agent_loop.hpp"
+#include "agent/history_builder.hpp"
 #include "agent/todo_graph.hpp"
 #include "agent/todo_store.hpp"
 #include "common/fs_clock.hpp"
@@ -1112,4 +1118,126 @@ FS_TEST(addon2_complete_step_is_its_own_operation) {
   EXPECT_EQ(jsonutil::get<std::string>(seen, "op", ""), std::string("research"));
   EXPECT_FALSE(seen.contains("todoId"));
   EXPECT_FALSE(seen.contains("step"));
+}
+
+// ---------- 等待只在完成/取消/超时时结束 ----------
+//
+// A steer used to END every delegation wait early (`pending:true` /
+// `interrupted:true`). The model read that as "the step returned without
+// finishing", re-did the step or reported it as failed, while the subagent kept
+// running and its real summary was never collected. The guidance reaches the next
+// model call anyway, so the wait now reports `guidancePending` and keeps going.
+struct BlockingModel {
+  std::mutex mu;
+  std::condition_variable cv;
+  bool release = false;
+  int calls = 0;
+
+  void let_go() {
+    std::lock_guard<std::mutex> lk(mu);
+    release = true;
+    cv.notify_all();
+  }
+  FsResult operator()(const ModelCallRequest&, ModelCallResult* out,
+                      const std::function<void(const std::string&)>&) {
+    std::unique_lock<std::mutex> lk(mu);
+    ++calls;
+    cv.wait_for(lk, std::chrono::seconds(10), [this] { return release; });
+    out->text = "finished";
+    out->tool_calls = Json::array();
+    return FsResult::success();
+  }
+};
+
+FS_TEST(addon2_wait_ignores_guidance_and_reports_timeout) {
+  BlockingModel model;
+  AgentHostDeps deps;
+  deps.call_model = [&model](const ModelCallRequest& r, ModelCallResult* o,
+                             const std::function<void(const std::string&)>& d) {
+    return model(r, o, d);
+  };
+  AgentHost host(std::move(deps));
+  host.register_builtin_tools(nullptr);
+  const std::string sid = "s_wait_guid";
+  std::string id;
+  ASSERT_TRUE(host.subagent_spawn(sid, "local-research", "inspect", "", 1, 0, &id).ok());
+  // Wait until the subagent is actually inside its model call.
+  for (int i = 0; i < 200; ++i) {
+    std::lock_guard<std::mutex> lk(model.mu);
+    if (model.calls > 0) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_TRUE(host.steering_push(sid, "round-end", "also check b").ok());
+
+  ToolContext ctx = host.test_tool_ctx(sid, false);
+  ASSERT_TRUE(static_cast<bool>(ctx.subagent_op));
+
+  // (1) waitAll: guidance queued, so the wait must run to its timeout instead of
+  // returning early - and it must say that it timed out.
+  const auto t0 = std::chrono::steady_clock::now();
+  FsResult w = ctx.subagent_op(Json{{"op", "waitAll"}, {"timeoutMs", 300}}, nullptr);
+  const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - t0)
+                              .count();
+  ASSERT_TRUE(w.ok());
+  EXPECT_TRUE(elapsed >= 250);
+  EXPECT_TRUE(jsonutil::get<bool>(w.data, "timedOut", false));
+  EXPECT_TRUE(jsonutil::get<bool>(w.data, "guidancePending", false));
+  EXPECT_FALSE(w.data.contains("interrupted"));
+  EXPECT_TRUE(jsonutil::get<int>(w.data, "stillRunning", 0) >= 1);
+
+  // (2) A blocking complete_step (prespawned, so no second agent) behaves the
+  // same: timeout is reported, the step is NOT presented as finished.
+  FsResult c = ctx.subagent_op(Json{{"op", "complete"}, {"task", "inspect"},
+                                    {"prespawnedId", id}, {"timeoutMs", 200}},
+                               nullptr);
+  ASSERT_TRUE(c.ok());
+  EXPECT_TRUE(jsonutil::get<bool>(c.data, "timedOut", false));
+  EXPECT_TRUE(jsonutil::get<bool>(c.data, "guidancePending", false));
+  EXPECT_FALSE(jsonutil::get<bool>(c.data, "failed", false));
+  EXPECT_EQ(jsonutil::get<std::string>(c.data, "status", ""), std::string("running"));
+  EXPECT_TRUE(c.data.contains("note"));
+
+  // (3) Once the work really finishes AND the queue is empty, the same wait
+  // reports done - no timeout, no pending guidance.
+  model.let_go();
+  host.wait_subagents();
+  {
+    Json q = host.steering_list(sid).data;
+    if (q.is_array()) {
+      for (auto& item : q) {
+        host.steering_take(sid, static_cast<int>(jsonutil::get_int(item, "id", 0)));
+      }
+    }
+  }
+  FsResult done = ctx.subagent_op(Json{{"op", "waitAll"}, {"timeoutMs", 2000}}, nullptr);
+  ASSERT_TRUE(done.ok());
+  EXPECT_FALSE(jsonutil::get<bool>(done.data, "timedOut", false));
+  EXPECT_FALSE(jsonutil::get<bool>(done.data, "guidancePending", false));
+  EXPECT_FALSE(done.data.contains("stillRunning"));
+  bool saw_done = false;
+  for (auto& row : done.data["results"]) {
+    if (jsonutil::get<std::string>(row, "id", "") == id &&
+        jsonutil::get<std::string>(row, "status", "") == "done") {
+      saw_done = true;
+    }
+  }
+  EXPECT_TRUE(saw_done);
+}
+
+// A replayed transcript must carry HOW the wait ended: a timed-out or cancelled
+// wait projected to a bare result read like a finished step.
+FS_TEST(addon2_wait_result_projection_keeps_outcome) {
+  Json r = Json{{"ok", true}, {"id", "sub_1"}, {"status", "running"},
+                {"timedOut", true}, {"timeoutMs", 300}, {"stillRunning", 1},
+                {"guidancePending", true}, {"note", "wait timed out"}};
+  std::string p = HistoryBuilder::project_tool_result("complete_step", r, "");
+  EXPECT_TRUE(p.find("timedOut") != std::string::npos);
+  EXPECT_TRUE(p.find("guidancePending") != std::string::npos);
+  EXPECT_TRUE(p.find("stillRunning") != std::string::npos);
+  Json w = Json{{"ok", true}, {"results", Json::array()}, {"cancelled", true},
+                {"timedOut", true}, {"timeoutMs", 50}};
+  std::string pw = HistoryBuilder::project_tool_result("subagent_waitall", w, "");
+  EXPECT_TRUE(pw.find("cancelled") != std::string::npos);
+  EXPECT_TRUE(pw.find("timedOut") != std::string::npos);
 }

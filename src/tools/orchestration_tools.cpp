@@ -303,17 +303,20 @@ void register_orchestration_tools(ToolRegistry* registry) {
     ToolDef def;
     def.name = "emit_steps";
     def.description =
-    def.description =
-        "\u5e76\u884c\u53d1\u5c04\u672c\u8f6e todo \u7684\u5b50\u4ee3\u7406\uff08\u6709\u5411\u56fe\u6c42\u89e3\u540e\u6309\u4f9d\u8d56\u5206\u6279\u5e76\u884c\uff09. Hand the whole checklist to the host "
+        "并行发射本轮 todo 的子代理（有向图求解后按依赖分批并行）. Hand the whole checklist to the host "
         "as a dependency graph and it launches every step in a normal subagent, "
         "in PARALLEL where the graph allows it. `deps` maps a todo id to the ids "
         "it waits for: {\"3\":[1,2]} means 3 starts only after 1 and 2 finish; an "
         "empty list means it can start immediately. Only the ids listed here are "
         "emitted - do not edit the todo list while it runs.\n\n"
+        "发射后立即返回，只报告启动了哪些 id，**不等待**子代理结束：其余波次在后台"
+        "按依赖陆续启动。需要摘要时稍后自行调 `subagent_waitall` 收集。用户的引导"
+        "不打断这个过程，引导随下一次模型调用送达。\n\n"
         "RETURNS IMMEDIATELY with the ids it started: the steps keep running in "
         "the background (they appear nested in the subagent panel), and the "
         "remaining waves are launched as their dependencies finish. Call "
-        "`subagent_waitall` right after to collect the summaries.";
+        "`subagent_waitall` yourself later to collect the summaries; a steer does "
+        "not interrupt anything, it arrives with the next model call.";
     Json params = Json::object();
     params["type"] = "object";
     Json props = Json::object();
@@ -339,10 +342,12 @@ void register_orchestration_tools(ToolRegistry* registry) {
     ToolDef def;
     def.name = "subagent_waitall";
     def.description =
-        "\u7b49\u5f85\u6240\u6709\u5df2\u53d1\u5c04\u7684\u5b50\u4ee3\u7406\u7ed3\u675f\u5e76\u8fd4\u56de\u6458\u8981. Wait for every subagent still running for "
-        "this session and return their summaries. `emit_steps` does this for you; "
-        "call it yourself only after a steer interrupted that wait (handle the "
-        "steer first, then keep waiting here).";
+        "等待所有已发射的子代理结束并返回摘要. Wait for every subagent still "
+        "running for this session and return their summaries. Call it yourself "
+        "when steps are still running (a previous wait hit `timedOut`, or the turn "
+        "stopped). The wait ends only on completion, cancellation or `timeoutMs` - "
+        "a steer does not interrupt it; the guidance is delivered with the next "
+        "model call.";
     Json params = Json::object();
     params["type"] = "object";
     params["properties"] = obj({

@@ -209,10 +209,11 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "会覆盖 B。并行步骤必须碰**不同的文件**；改同一个文件的用 `emit_steps` "
           "的依赖映射串行。工具报 hash 不匹配就是别人改过——重读再改，不要绕过校验。");
       out.push_back(
-          "- `emit_steps` 的细节：宿主求解依赖图、按波次并行派**普通子代理**，"
-          "然后自动等待全部结束。发射期间不要改 todo：中途加入的项不在图里，"
-          "不会被发射。等待期间收到引导会打断等待——先处理引导，再调 "
-          "`subagent_waitall` 继续等，不要自己动手做那些步骤。");
+          "- `emit_steps` 的细节：宿主求解依赖图、按波次并行派**普通子代理**；"
+          "它发射完就返回，后面的波次在后台继续启动，摘要要用 `subagent_waitall` 收集。"
+          "发射期间不要改 todo：中途加入的项不在图里，不会被发射。`subagent_waitall` "
+          "的等待只在完成、取消或超时时结束（超时会明确上报 `timedOut`，那些步骤仍在后台跑）；"
+          "用户引导不会打断它，会在下一次模型调用时一起送到。");
       // prompt 缓存从这一行开始失效。它和 git 状态一样是易变状态，渲染在 runtime block。
     }
   } else {
@@ -312,13 +313,15 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "dependency map. A hash mismatch means someone else changed the file - "
           "re-read and edit again, never bypass the check.");
       out.push_back(
-          "- `emit_steps` details: the host solves the dependency graph, launches "
+          "- `emit_steps` details: the host solves the dependency graph and launches "
           "a NORMAL subagent per todo in dependency waves (in parallel where the "
-          "graph allows), then waits for all of them. Do not edit the todo list "
-          "while it runs: an id added mid-run is not in the graph and will not be "
-          "emitted. If a steer arrives during the wait, the wait is interrupted - "
-          "handle the steer, then call `subagent_waitall` to keep waiting "
-          "instead of doing those steps yourself.");
+          "graph allows). It returns as soon as the steps are emitted - later waves "
+          "keep starting in the background - so collect the summaries with "
+          "`subagent_waitall`, whose wait ends ONLY on completion, cancellation or "
+          "timeout (a timeout is reported as `timedOut` and those steps are still "
+          "running in the background). A steer does NOT cut it short; it arrives "
+          "with the next model call. Do not edit the todo list while it runs: an id "
+          "added mid-run is not in the graph and will not be emitted.");
       // Work preferences (delegation/cadence) are NOT part of the prefix: the user
       // changes them mid-session, and a changed prefix drops the provider's prompt
       // cache from that line on. They are volatile, so they live in the runtime block.
