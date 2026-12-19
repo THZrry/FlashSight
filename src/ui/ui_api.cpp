@@ -47,7 +47,7 @@ UiApi::UiApi(FsApi* api) : api_(api) {
   });
   // side-panel file tree: list a dir / read a file inside the project
   reg("project.files", [api](const Json& a) {
-    return api->project_files(s(a, "pid"), s(a, "path"));
+    return api->project_files(s(a, "pid"), s(a, "path"), i(a, "offset", 0));
   });
   // Composer path completion ("/" and "./" fragments).
   reg("complete.path", [api](const Json& a) {

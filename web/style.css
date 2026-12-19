@@ -2413,7 +2413,14 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 
 /* A nested subagent card: indent + a guide line, like a nested markdown list.
    The line runs down the left edge so a child reads as belonging to the card
-   above it instead of as an unrelated sibling that happens to be indented. */
+   above it instead of as an unrelated sibling that happens to be indented.
+
+   ONE LINE PER LEVEL, not one line total. A depth-2 child used to get exactly
+   one line at its own left edge, so the tree read as a flat list of indented
+   cards - you could not tell whether it belonged to the card above it or to
+   the one above THAT. `data-level` is the tree depth (1 = child of the
+   session, 2 = grandchild, ...); each extra level adds a line 16px further
+   left, matching the `margin-left: level*16px` the card carries. */
 .subagent-card.nested {
   position: relative;
 }
@@ -2423,6 +2430,22 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   left: -9px; top: 0; bottom: 0;
   width: 1px;
   background: var(--border-strong);
+}
+.subagent-card.nested[data-level="2"]::after,
+.subagent-card.nested[data-level="3"]::after,
+.subagent-card.nested[data-level="4"]::after {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0;
+  width: 1px;
+  background: var(--border-strong);
+  left: -25px;
+}
+.subagent-card.nested[data-level="3"]::after {
+  box-shadow: -16px 0 0 0 var(--border-strong);
+}
+.subagent-card.nested[data-level="4"]::after {
+  box-shadow: -16px 0 0 0 var(--border-strong), -32px 0 0 0 var(--border-strong);
 }
 
 /* 下一轮备注：侧栏面板里的多行输入。 */

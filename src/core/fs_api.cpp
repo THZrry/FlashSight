@@ -1131,7 +1131,8 @@ FsResult FsApi::complete_path(const std::string& sid, const std::string& typed) 
   return FsResult::success(Json{{"dir", dir_part}, {"prefix", frag}, {"entries", arr}});
 }
 
-FsResult FsApi::project_files(const std::string& pid, const std::string& rel) {
+FsResult FsApi::project_files(const std::string& pid, const std::string& rel,
+                              int64_t off) {
   std::string root = path_for(pid);
   ghc::filesystem::path dir;
   if (!safe_project_path(root, rel, &dir)) {
@@ -1142,21 +1143,34 @@ FsResult FsApi::project_files(const std::string& pid, const std::string& rel) {
     return FsResult::error(ErrCode::kNotFound, "dir not found: " + rel);
   }
   Json arr = Json::array();
+  // PAGED, NOT CAPPED.
+  //
   // A single directory with hundreds of thousands of entries (a log dump, an
-  // unpacked archive) must not become a JSON array AND a DOM subtree of that
-  // size. The cap is generous for real source trees and the reply says when it
-  // cut the list, so the user knows what they are not seeing.
-  const size_t kMaxEntries = 2000;
-  bool truncated = false;
+  // unpacked archive) must not become one JSON array AND one DOM subtree of
+  // that size. It used to be cut at 2000 with a note saying so - which meant
+  // the rest was unreachable. Now the caller pages through it: `offset` skips
+  // entries, `truncated` says whether more exist, `total` is the full count.
+  const size_t kPageSize = 2000;
+  const size_t offset = static_cast<size_t>(off > 0 ? off : 0);
+  // The directory must be walked in a STABLE order or pages overlap/skip.
+  // directory_iterator order is unspecified, so collect the names first and
+  // sort them the same way the reply is sorted (dirs first, then name).
+  std::vector<std::string> names;
   for (auto& e : ghc::filesystem::directory_iterator(dir, ec)) {
-    if (arr.size() >= kMaxEntries) { truncated = true; break; }
-    std::string name = e.path().filename().string();
-    bool isdir = ghc::filesystem::is_directory(e.path(), ec);
+    names.push_back(e.path().filename().string());
+  }
+  std::sort(names.begin(), names.end());
+  const size_t total = names.size();
+  bool truncated = false;
+  for (size_t i = offset; i < names.size(); ++i) {
+    if (arr.size() >= kPageSize) { truncated = true; break; }
+    ghc::filesystem::path p = dir / names[i];
+    bool isdir = ghc::filesystem::is_directory(p, ec);
     std::error_code ec2;
     int64_t size = isdir ? 0
-                         : static_cast<int64_t>(ghc::filesystem::file_size(e.path(), ec2));
+                         : static_cast<int64_t>(ghc::filesystem::file_size(p, ec2));
     Json j = Json::object();
-    j["name"] = name;
+    j["name"] = names[i];
     j["isDir"] = isdir;
     j["size"] = size;
     arr.push_back(j);
@@ -1169,8 +1183,11 @@ FsResult FsApi::project_files(const std::string& pid, const std::string& rel) {
     return jsonutil::get<std::string>(a, "name", "") <
            jsonutil::get<std::string>(b, "name", "");
   });
-  return FsResult::success(
-      Json{{"entries", arr}, {"path", rel}, {"truncated", truncated}});
+  return FsResult::success(Json{{"entries", arr},
+                                {"path", rel},
+                                {"truncated", truncated},
+                                {"offset", static_cast<int64_t>(offset)},
+                                {"total", static_cast<int64_t>(total)}});
 }
 
 namespace {

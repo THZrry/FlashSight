@@ -94,9 +94,12 @@ struct SideTab {
   };
   std::vector<FileEntry> entries;
   bool loaded = false;
-  // The backend caps a listing (a directory can hold hundreds of thousands of
-  // entries); the panel says so instead of silently showing a slice.
+  // PAGED listing: `files_truncated` means more entries exist and can be
+  // loaded by asking for the next `files_total`-sized page. It used to be a hard
+  // cap at 2000 with no way to see the rest.
   bool files_truncated = false;
+  int64_t files_total = 0;      // total entries in this directory
+  bool files_loading = false;   // a page request is in flight
   std::string preview_path;
   std::string preview;
   // What the file IS decides the renderer: text (code / prose), image (a data
@@ -1179,7 +1182,7 @@ class UiApp {
   void load_workflows(const std::string& sid);
   // Load a file panel's directory (the panel keeps its own path/entries).
   void load_files(const std::string& tab_id, const std::string& pid,
-                  const std::string& rel);
+                  const std::string& rel, int64_t offset = 0);
   // Read one file for a preview panel.
   void preview_file(const std::string& tab_id, const std::string& rel);
   // Follow a markdown link: the backend decides (http opens the browser, a

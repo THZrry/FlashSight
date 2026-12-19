@@ -4359,10 +4359,11 @@ void UiApp::send_subagent_steer_text(const std::string& id, const std::string& t
 // its own path/entries/preview, so two file panels can sit in two different
 // directories at once.
 void UiApp::load_files(const std::string& tab_id, const std::string& pid,
-                       const std::string& rel) {
+                       const std::string& rel, int64_t offset) {
   if (pid.empty()) return;
-  call_async("project.files", Json{{"pid", pid}, {"path", rel}},
-             [this, tab_id, rel](const BackendResult& r) {
+  call_async("project.files",
+             Json{{"pid", pid}, {"path", rel}, {"offset", offset}},
+             [this, tab_id, rel, offset](const BackendResult& r) {
     std::vector<SideTab::FileEntry> rows;
     const Json& arr = r.ok && r.data.contains("entries") ? r.data["entries"] : Json::array();
     if (arr.is_array()) {
@@ -4374,16 +4375,25 @@ void UiApp::load_files(const std::string& tab_id, const std::string& pid,
         if (!e.name.empty()) rows.push_back(e);
       }
     }
+    const bool more = r.ok && jsonutil::get<bool>(r.data, "truncated", false);
+    const int64_t total = r.ok ? jsonutil::get_int(r.data, "total", 0) : 0;
     update([&](AppState& s) {
       for (size_t i = 0; i < s.side_tabs.size(); ++i) {
         if (s.side_tabs[i].id != tab_id) continue;
-        s.side_tabs[i].entries = rows;
-        s.side_tabs[i].files_truncated =
-            r.ok && jsonutil::get<bool>(r.data, "truncated", false);
-        s.side_tabs[i].path = rel;
-        s.side_tabs[i].loaded = true;
-        s.side_tabs[i].preview_path.clear();
-        s.side_tabs[i].preview.clear();
+        SideTab& t = s.side_tabs[i];
+        if (offset > 0) {
+          // APPEND the next page; keep what is already on screen.
+          t.entries.insert(t.entries.end(), rows.begin(), rows.end());
+        } else {
+          t.entries = rows;
+          t.preview_path.clear();
+          t.preview.clear();
+        }
+        t.files_truncated = more;
+        t.files_total = total;
+        t.files_loading = false;
+        t.path = rel;
+        t.loaded = true;
         return;
       }
     });
@@ -10424,7 +10434,6 @@ VNodePtr UiApp::build_side_panel() {
       }));
 
       body.add(hd);
-      body.add(hd);
       if (!row.task.empty()) {
         // THE TASK IS A USER BUBBLE, exactly like the main conversation.
         //
@@ -10476,33 +10485,45 @@ VNodePtr UiApp::build_side_panel() {
         }));
         body.add(steer);
       }
-      // Work in progress, live. This is the actual tool stream (name/input/
-      // result), not a one-line "调用 read_file" hint, and it is visible while
-      // the agent runs instead of appearing all at once when it reports.
+      // Work in progress, live — rendered as a REAL chat message, not as a
+      // bespoke block.
+      //
+      // This used to be a `sap-label` + a `work-note` div + a flat list of
+      // tool_block rows. That is the same data as the main transcript in a
+      // different shape: no bubble, no fold, no markdown, and the prose showed
+      // as one unbroken line ("气泡没被渲染出来，只有一堆线"). Handing the live
+      // state to comp::chat_message makes a running subagent look exactly like a
+      // running main turn: bubble, work-log fold, thinking, tool rows.
       if (!row.live_tools.empty() || !row.live_text.empty()) {
-        body.add(el("div", "sap-label").text(
-            tr("实时过程（运行中，最新在最后）")));
-        if (!row.live_text.empty()) {
-          body.add(el("div", "work-note work-subagent").text(row.live_text));
+        comp::ChatMsg lm;
+        lm.role = "assistant";
+        lm.text = row.live_text;
+        lm.streaming = row_running;
+        lm.work_open = true;  // you are watching it happen
+        lm.uid = next_live_uid_++;
+        lm.rev = next_msg_rev_++;
+        lm.tools = row.live_tools;
+        for (size_t k = 0; k < lm.tools.size(); ++k) {
+          std::map<size_t, bool>::const_iterator wo = det->work_open.find(k);
+          lm.tools[k].expanded = wo != det->work_open.end() ? wo->second : true;
+          lm.tools[k].rev = next_msg_rev_++;
         }
-        // The live stream is ONE running message: its own fold, and its rows
-        // expand independently (the default is expanded while it is still
-        // running - you are watching it happen).
         EventFn live_toggle = [this, sub_id](const std::string& v) {
           std::map<std::string, AppState::SubagentDetail>::iterator it =
               st_.subagent_details.find(sub_id);
           if (it == st_.subagent_details.end()) return;
-          bool& open = it->second.work_open[kLiveWorkKey];
-          open = !open;
+          if (v.empty() || v == "work") {
+            bool& open = it->second.work_open[kLiveWorkKey];
+            open = !open;
+          } else {
+            size_t tab = v.find('\t');
+            std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
+            bool& open = it->second.work_open[std::atoi(ti.c_str())];
+            open = !open;
+          }
           render();
         };
-        for (size_t k = 0; k < row.live_tools.size(); ++k) {
-          comp::ToolBlock tb = row.live_tools[k];
-          tb.expanded = det->work_open.count(kLiveWorkKey)
-                            ? det->work_open[kLiveWorkKey]
-                            : true;
-          body.add(comp::tool_block(tb, live_toggle, nullptr));
-        }
+        body.add(comp::chat_message(lm, nullptr, live_toggle, live_toggle));
       }
       if (row.transcript.is_array() && row.transcript.size() > 0) {
         // Tool results arrive as separate `role:"tool"` messages; pair them with
@@ -10708,6 +10729,10 @@ VNodePtr UiApp::build_side_panel() {
       if (level > 0) {
         card.style("margin-left", itos(level * 16) + "px");
         card.cls("nested");
+        // The CSS draws ONE guide line per level from this attribute. Without
+        // it a depth-2 card got a single line at its own edge and the tree read
+        // as a flat list of indented cards.
+        card.attr("data-level", itos(level));
       }
       if (!a.parent_id.empty() && a.parent_id != st_.active_tab) {
         card.attr("title", tr("父代理：") + a.parent_id);
@@ -10937,8 +10962,21 @@ VNodePtr UiApp::build_side_panel() {
       if (entries.empty()) {
         body.add(comp::empty_state(tr("（空目录）"), "", nullptr));
       }
+      // PAGED: a truncated listing offers the next page instead of a dead note.
+      // It used to say "only the first 2000 are listed" and stop there, so the
+      // rest of the directory was unreachable.
       if (panel && panel->files_truncated) {
-        body.add(el("div", "hint").text(tr("目录太大，只列出前 2000 项。")));
+        std::string msg = tr("已列出 ") + itos(static_cast<int>(entries.size()));
+        if (panel->files_total > 0) {
+          msg += " / " + itos(static_cast<int>(panel->files_total));
+        }
+        msg += tr(" 项");
+        body.add(comp::button(msg + " · " + tr("加载更多"),
+                              [this, panel_id, path, entries](
+                                  const std::string&) {
+          load_files(panel_id, st_.active_pid, path,
+                     static_cast<int64_t>(entries.size()));
+        }, "ghost"));
       }
       for (size_t i = 0; i < entries.size(); ++i) {
         const SideTab::FileEntry& e = entries[i];

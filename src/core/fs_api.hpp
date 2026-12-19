@@ -70,8 +70,10 @@ class FsApi {
   // project-relative path is reported back so the UI can open its preview panel.
   // Anything else (file://, custom protocols) is refused.
   FsResult open_link(const std::string& sid, const std::string& href);
-  // 侧栏文件树：列出一个目录（相对 pid 的项目根）-> {entries:[{name,isDir,size,mtime}]}
-  FsResult project_files(const std::string& pid, const std::string& rel);
+  // 侧栏文件树：列出一个目录（相对 pid 的项目根）-> {entries, truncated, offset, total}
+  // `offset` 用于分页（目录很大时拉到底继续加载，不再一刀切）。
+  FsResult project_files(const std::string& pid, const std::string& rel,
+                         int64_t off = 0);
   // Composer path completion: what does `typed` (a partial path, relative to the
   // project root, or "./"-absolute) expand to? -> {dir, prefix, entries, blocked?}
   FsResult complete_path(const std::string& sid, const std::string& typed);
