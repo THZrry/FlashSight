@@ -5919,6 +5919,26 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // fold that view back: the record stays in the subagent panel and the main
     // transcript keeps only the tool row + summary.
     std::vector<comp::ChatMsg>& msgs = is_active ? st_.messages : vp->messages;
+    // AN emit_steps WORKER'S ROW IS COMPLETED IN PLACE.
+    //
+    // It was inserted by subagent.started as a nested row under the emit_steps
+    // call; without this it would spin forever ("运行中") after the agent
+    // reported back.
+    for (size_t i = 0; i < msgs.size(); ++i) {
+      bool touched = false;
+      for (size_t k = 0; k < msgs[i].tools.size(); ++k) {
+        comp::ToolBlock& tb = msgs[i].tools[k];
+        if (tb.key != "step:" + id) continue;
+        tb.running = false;
+        tb.ok = !failed;
+        tb.summary = !summary.empty()
+                         ? summary
+                         : (failed ? std::string("failed") : std::string("done"));
+        tb.rev = next_msg_rev_++;
+        touched = true;
+      }
+      if (touched) msgs[i].rev = next_msg_rev_++;
+    }
     const std::string row_prefix = "sub:" + id + ":";
     for (size_t i = 0; i < msgs.size(); ++i) {
       bool touched = false;
@@ -5987,6 +6007,43 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         row.parent_id = jsonutil::get<std::string>(payload, "parentId", "");
         row.depth = static_cast<int>(jsonutil::get_int(payload, "depth", 1));
         subs.push_back(row);
+      }
+      // AN emit_steps WORKER GETS A NESTED ROW UNDER THE emit_steps CALL.
+      //
+      // The main log showed only the `emit_steps` call itself, so N parallel
+      // agents were invisible while they worked ("emit_steps 都没有在下面显示所有的
+      // 子代理"). Each worker now gets ONE row (indent 1) under that call,
+      // carrying its subagent id so "打开记录" reaches the transcript. Its inner
+      // tool rows are NOT inlined - N streams interleaved would bury the answer.
+      const std::string kind = jsonutil::get<std::string>(payload, "kind", "");
+      if (kind == "step") {
+        std::vector<comp::ChatMsg>& msgs =
+            is_active ? st_.messages : vp->messages;
+        comp::ChatMsg& msg =
+            ensure_turn_message(msgs, &next_live_uid_, &next_msg_rev_, now_ms());
+        long parent_at = -1;
+        for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
+          const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
+          if (cand.indent != 0) continue;
+          if (cand.name == "emit_steps") { parent_at = i; break; }
+        }
+        if (parent_at >= 0) {
+          comp::ToolBlock child;
+          child.key = "step:" + id;
+          child.name = "step";
+          child.summary = jsonutil::get<std::string>(payload, "task", "");
+          child.running = true;
+          child.indent = 1;
+          child.subagent_id = id;
+          child.rev = next_msg_rev_++;
+          long at = parent_at + 1;
+          while (at < static_cast<long>(msg.tools.size()) &&
+                 msg.tools[static_cast<size_t>(at)].indent > 0) {
+            ++at;
+          }
+          msg.tools.insert(msg.tools.begin() + at, child);
+          msg.rev = next_msg_rev_++;
+        }
       }
     }
   } else if (event == "terminal.exit") {
