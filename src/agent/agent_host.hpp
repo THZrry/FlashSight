@@ -112,12 +112,6 @@ class AgentHost {
   AgentHost(const AgentHost&) = delete;
   AgentHost& operator=(const AgentHost&) = delete;
 
-  // The ONE lock shared with FsApi. Every public method that touches loops_ /
-  // session_ctx_ / subagents_ / todos_ takes it; the turn's own callbacks take
-  // it too (recursive, so nesting is fine). It is never held across a model
-  // call - that is what keeps suspend/approve responsive while a turn runs.
-  void set_shared_mutex(std::recursive_mutex* mu) { mu_ = mu; }
-
   // 注册全部内置工具（file/term/net/vision/mcp/ask；ask 在自动模式下移除）
   void register_builtin_tools(McpRegistry* mcp);
 
@@ -291,11 +285,25 @@ class AgentHost {
 
  private:
   AgentHostDeps deps_;
-  // Shared with FsApi (see set_shared_mutex). nullptr = single-threaded use
-  // (tests), in which case the lock is simply not taken.
-  std::recursive_mutex* mu_ = nullptr;
-  // Convenience: one lock object for the whole host when no external mutex was
-  // injected. Declared before the state it guards.
+  // The host's ONE state lock, declared before the state it guards.
+  //
+  // This used to be a pointer (`mu_`) with a `set_shared_mutex` injection point,
+  // documented as "the ONE lock shared with FsApi". Nothing ever called the
+  // setter - not FsApi, not a test - so it was dead indirection that made every
+  // reader of this file believe a second layer of locking existed. It did not:
+  // `mu_` was always nullptr and `lock()` always returned `own_mu_`.
+  //
+  // One lock for ALL sessions looks heavy, but its critical sections are
+  // deliberately short: every slow operation inside them (session file reads,
+  // git child processes, todo persistence, event fan-out, subagent runs,
+  // transcript serialisation) was moved out and is visible as such at each call
+  // site. What it protects is in-memory maps (`loops_`, `subagents_`, `todos_`,
+  // `session_ctx_`, `steering_`), and a pointer-swap there is microseconds.
+  //
+  // Per-session locks would be the next step if a critical section ever grows a
+  // slow call again - not before, because `subagent_spawn` and the nested-spawn
+  // paths legitimately touch two sessions' state at once, and a wrong lock
+  // order there is a deadlock rather than a slowdown.
   std::recursive_mutex own_mu_;
   ToolRegistry tools_;
   SubagentManager subagents_;
@@ -309,7 +317,6 @@ class AgentHost {
   std::map<std::string, std::unique_ptr<AgentLoop>> loops_;
   std::map<std::string, SteeringQueue> steering_;
   std::map<std::string, OverfitDetector> overfit_;
-  // 待落库的要点（session.keypoint 事件收集；persist_turn 时写入 turn.keyPoints）
   // 待落库的要点（session.keypoint 事件收集；persist_turn 时写入 turn.keyPoints）
   std::map<std::string, std::vector<Json>> pending_keypoints_;
   // emit() 会被子代理工作线程调用，而 pending_keypoints_ 也由主线程读写，
@@ -378,11 +385,10 @@ class AgentHost {
   // 或建 Loop
   AgentLoop& loop_for(const std::string& sid, bool auto_mode,
                       const std::string& permission = "permissive");
-  // The lock every public entry point takes. Returns own_mu_ when no external
-  // mutex was injected (tests / embedded use). const so the read-only queries
+  // The lock every public entry point takes. const so the read-only queries
   // (is_running, loop_state, todo_pending) can take it too.
   std::recursive_mutex& lock() const {
-    return mu_ ? *mu_ : const_cast<std::recursive_mutex&>(own_mu_);
+    return const_cast<std::recursive_mutex&>(own_mu_);
   }
   // 工具调用上下文
   ToolContext make_ctx(const std::string& sid, bool auto_mode);
@@ -413,6 +419,17 @@ class AgentHost {
     int64_t at_ms = 0;
   };
   std::map<std::string, GitCtx> git_ctx_;
+  // BOTH CACHES HAVE THEIR OWN LOCK, because build_context runs OUTSIDE the
+  // host lock on purpose (it reads files and spawns git child processes; doing
+  // that under the shared lock made every other request wait for a send). Two
+  // sessions sending at once therefore inserted into these maps concurrently -
+  // a data race on std::map, which corrupts the tree or spins inside a
+  // rebalanced node. Same class as collect_runtime's unlocked read, and it only
+  // shows up with two sessions running.
+  //
+  // One mutex, not two: both are touched together in build_context, and neither
+  // is ever held while calling out.
+  mutable std::mutex ctx_cache_mu_;
 };
 
 }  // namespace fs

@@ -601,28 +601,58 @@ ContextInput AgentHost::build_context(const std::string& sid, bool auto_mode,
   // short TTL removes the per-send cost entirely.
   if (deps_.git_summary && !in.cwd.empty()) {
     int64_t now = deps_.clock ? deps_.clock->now_ms() : 0;
-    std::map<std::string, GitCtx>::iterator git = git_ctx_.find(in.cwd);
     const int64_t kGitTtlMs = 3000;
-    if (git == git_ctx_.end() || now <= 0 || now - git->second.at_ms > kGitTtlMs) {
-      Json g = deps_.git_summary(in.cwd);
-      GitCtx gc;
-      gc.summary = g.is_object() ? g : Json::object();
-      gc.at_ms = now;
-      git = git_ctx_.insert(std::make_pair(in.cwd, gc)).first;
-      if (git->second.summary.is_null()) git->second.summary = Json::object();
+    // LOOK UP UNDER THE LOCK, COMPUTE OUTSIDE IT.
+    //
+    // The cache read is two map lookups; the miss path spawns three child
+    // processes. Holding ctx_cache_mu_ across the spawns would serialise every
+    // session's send behind one `git status` - the very stall this cache exists
+    // to remove. So: probe under the lock, release, compute, re-take and store.
+    bool git_fresh = false;
+    Json git_cached = Json::object();
+    {
+      std::lock_guard<std::mutex> lk(ctx_cache_mu_);
+      std::map<std::string, GitCtx>::iterator git = git_ctx_.find(in.cwd);
+      if (git != git_ctx_.end() && now > 0 && now - git->second.at_ms <= kGitTtlMs) {
+        git_cached = git->second.summary;
+        git_fresh = true;
+      }
     }
-    if (git->second.summary.is_object()) in.git = git->second.summary;
+    if (!git_fresh) {
+      Json g = deps_.git_summary(in.cwd);
+      git_cached = g.is_object() ? g : Json::object();
+      if (git_cached.is_null()) git_cached = Json::object();
+      std::lock_guard<std::mutex> lk(ctx_cache_mu_);
+      GitCtx gc;
+      gc.summary = git_cached;
+      gc.at_ms = now;
+      git_ctx_[in.cwd] = gc;
+    }
+    if (git_cached.is_object()) in.git = git_cached;
   }
   if (deps_.project_instructions && !in.cwd.empty()) {
-    auto cit = project_ctx_.find(in.cwd);
-    if (cit == project_ctx_.end()) {
-      ProjectCtx pc;
-      pc.instructions = deps_.project_instructions(in.cwd);
-      if (deps_.instructions_source) pc.source = deps_.instructions_source(in.cwd);
-      cit = project_ctx_.insert(std::make_pair(in.cwd, pc)).first;
+    std::string instr, src;
+    bool hit = false;
+    {
+      std::lock_guard<std::mutex> lk(ctx_cache_mu_);
+      auto cit = project_ctx_.find(in.cwd);
+      if (cit != project_ctx_.end()) {
+        instr = cit->second.instructions;
+        src = cit->second.source;
+        hit = true;
+      }
     }
-    in.project_instructions = cit->second.instructions;
-    in.instructions_source = cit->second.source;
+    if (!hit) {
+      instr = deps_.project_instructions(in.cwd);
+      if (deps_.instructions_source) src = deps_.instructions_source(in.cwd);
+      std::lock_guard<std::mutex> lk(ctx_cache_mu_);
+      ProjectCtx pc;
+      pc.instructions = instr;
+      pc.source = src;
+      project_ctx_[in.cwd] = pc;
+    }
+    in.project_instructions = instr;
+    in.instructions_source = src;
   }
   if (deps_.setting) {
     Json tools_map = deps_.setting(pid, "environment.cliTools", Json::object());
@@ -1401,7 +1431,7 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
 // STATE UNDER THE LOCK, DISK AND EVENTS OUTSIDE IT.
 //
 // Every op used to run save_todos() (a file write) and emit() while holding the
-// host lock - the mutex shared with FsApi. A checklist tweak therefore blocked
+// host lock - the host lock. A checklist tweak therefore blocked
 // every other session's interrupt / loopState / steering for the duration of a
 // disk write, and the UI froze on "请求中". The mutation is O(n) in memory; the
 // persistence and the broadcast are not, so they moved out.
