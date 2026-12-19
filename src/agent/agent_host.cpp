@@ -1000,7 +1000,15 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
                 std::chrono::steady_clock::now().time_since_epoch()).count());
         waited += (t1 - t0);
       }
-      Json res = Json{{"id", id}, {"kind", kind},
+      // NO `kind` IN THE RESULT.
+      //
+      // The preset name is an INTERNAL detail: it decides read-only vs writable
+      // and which checklist behaviour applies. Returning it to the model made
+      // it look like a parameter the model could set - and a model that sees
+      // `kind: complete-step` in a result will try passing it back. The tool
+      // layer already erases any caller-supplied `kind` for complete_step /
+      // research_step; not echoing it closes the loop.
+      Json res = Json{{"id", id},
                       {"status", cancelled ? "cancelled"
                                            : (failed ? "failed"
                                                      : (done ? "done" : "running"))}};
@@ -1026,7 +1034,7 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       if (out) *out = res;
       return FsResult::success(res);
     }
-    Json res = Json{{"id", id}, {"kind", kind}, {"status", "running"}};
+    Json res = Json{{"id", id}, {"status", "running"}};
     if (!step.empty()) res["step"] = step;
     if (out) *out = res;
     return FsResult::success(res);
@@ -2207,16 +2215,46 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     g_in_subagent_thread = true;
     Json out = Json::object();
     FsResult rr = FsResult::success();
-    // A throw inside a std::thread terminates the PROCESS. run_turn is guarded,
+    // A THROW INSIDE A std::thread TERMINATES THE PROCESS. run_turn is guarded,
     // but a failure before/after it (context build, persistence) must still
     // produce a subagent.done and a failed step instead of a silent hang.
-    try {
-      rr = run_subagent(req, seed, &out);
-    } catch (const std::exception& e) {
-      rr = FsResult::error(ErrCode::kInternal,
-                           std::string("subagent internal error: ") + e.what());
-    } catch (...) {
-      rr = FsResult::error(ErrCode::kInternal, "subagent internal error");
+    //
+    // RETRY THE TRANSPORT FAILURES. A subagent is UNATTENDED: nobody is there
+    // to press 继续, and its failure ends the step (and in auto mode the whole
+    // run). The provider layer already retries inside one model call, but a
+    // failure that ESCAPES it (the loop gave up, a tool's network call died, a
+    // transient 5xx that exhausted the budget) used to end the step on the
+    // first occurrence. Re-running the whole step is the only recovery the
+    // parent has, so do it here where the parent's intent is still known.
+    //
+    // Only TRANSPORT failures are retried: a permission denial, a bad argument
+    // or an invalid preset will fail identically on every attempt, and retrying
+    // them just burns the budget before reporting the same error.
+    const int kSubagentRetries = 2;
+    for (int attempt = 0;; ++attempt) {
+      out = Json::object();
+      try {
+        rr = run_subagent(req, seed, &out);
+      } catch (const std::exception& e) {
+        rr = FsResult::error(ErrCode::kInternal,
+                             std::string("subagent internal error: ") + e.what());
+      } catch (...) {
+        rr = FsResult::error(ErrCode::kInternal, "subagent internal error");
+      }
+      if (rr.ok()) break;
+      const bool transport = rr.code == ErrCode::kNetwork ||
+                             rr.code == ErrCode::kTimeout;
+      if (!transport || attempt >= kSubagentRetries) break;
+      // Cancelled by the user (or shutdown) while failing: do not retry.
+      if (shutting_down_.load()) break;
+      {
+        std::lock_guard<std::recursive_mutex> host_lock(lock());
+        const SubagentRecord* rec = subagents_.find(sub_id);
+        if (rec && rec->status == SubagentStatus::kCancelled) break;
+      }
+      // Back off a little: an immediate retry against a relay that just
+      // dropped the connection usually drops it again.
+      std::this_thread::sleep_for(std::chrono::milliseconds(500 * (attempt + 1)));
     }
     // A FAILED STEP MUST TELL THE PARENT WHY, IN ITS OWN SUMMARY.
     //
@@ -2614,18 +2652,45 @@ FsResult AgentHost::subagent_follow_up(const std::string& id, const std::string&
   // that would never finish, and a second follow-up was refused with "subagent
   // still running" (that is the reported 重新唤起卡住). run_subagent's own body
   // is guarded, but the guard is inside it; this call site needs its own.
-  try {
-    rr = run_subagent(req, seed, &out);
-  } catch (const std::exception& e) {
-    rr = FsResult::error(ErrCode::kInternal,
-                         std::string("subagent follow-up threw: ") + e.what());
-  } catch (...) {
-    rr = FsResult::error(ErrCode::kInternal, "subagent follow-up threw");
+  // Same retry rule as the spawn path: a follow-up is unattended too, and a
+  // transport failure that escaped the provider's own retry budget used to end
+  // it on the first occurrence. Only network/timeout are retried - anything
+  // else would fail identically.
+  for (int attempt = 0;; ++attempt) {
+    out = Json::object();
+    try {
+      rr = run_subagent(req, seed, &out);
+    } catch (const std::exception& e) {
+      rr = FsResult::error(ErrCode::kInternal,
+                           std::string("subagent follow-up threw: ") + e.what());
+    } catch (...) {
+      rr = FsResult::error(ErrCode::kInternal, "subagent follow-up threw");
+    }
+    if (rr.ok()) break;
+    const bool transport = rr.code == ErrCode::kNetwork ||
+                           rr.code == ErrCode::kTimeout;
+    if (!transport || attempt >= 2) break;
+    if (shutting_down_.load()) break;
+    {
+      std::lock_guard<std::recursive_mutex> host_lock(lock());
+      const SubagentRecord* rec = subagents_.find(id);
+      if (rec && rec->status == SubagentStatus::kCancelled) break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(500 * (attempt + 1)));
   }
   g_in_subagent_thread = prev_flag;
-  std::string summary = rr.ok() ? jsonutil::get<std::string>(out, "summary", "")
-                                : (rr.message.empty() ? "subagent failed" : rr.message);
-  if (summary.empty()) summary = "subagent finished without a summary";
+  // Same contract as the spawn path: the summary is the ONLY thing the caller
+  // sees, so a failure has to carry its code and reason, not a bare message.
+  std::string summary;
+  if (rr.ok()) {
+    summary = jsonutil::get<std::string>(out, "summary", "");
+    if (summary.empty()) summary = "subagent finished without a summary";
+  } else {
+    std::string why = rr.message.empty() ? std::string("unknown error") : rr.message;
+    summary = "\u5b50\u4ee3\u7406\u5931\u8d25\uff08\u9519\u8bef\u7801 " +
+              std::to_string(static_cast<int>(rr.code)) + "\uff09\uff1a" + why +
+              "\n\u8fd9\u662f\u8fd9\u4e00\u6b65\u7684\u7ed3\u679c\uff0c\u4e3b\u4ee3\u7406\u9700\u8981\u77e5\u9053\u5b83\u6ca1\u6709\u5b8c\u6210\u3002";
+  }
   Json full = out.contains("full") ? out["full"] : Json::object();
   {
     // complete_with_summary both writes the summary AND moves the record out of
