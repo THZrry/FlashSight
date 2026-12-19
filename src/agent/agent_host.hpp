@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -326,6 +327,46 @@ class AgentHost {
   // and every subagent's external_cancel read it; a subagent is not in loops_,
   // so interrupt() alone could never stop one.
   std::atomic<bool> shutting_down_{false};
+  // ---- wait/notify for subagent completion -----------------------------------
+  //
+  // `subagent_spawn` (slot wait), `do_spawn` (single wait) and `waitAll` used to
+  // POLL: sleep 20-50 ms, re-take the host lock, re-scan the records. With N
+  // parallel steps that is N threads waking 20-50 times a second, each one
+  // grabbing the same host lock that every other session's request needs - a
+  // fixed CPU burn that grows with parallelism, plus up to 50 ms of latency on
+  // every completion. Nothing about that is a "wait".
+  //
+  // Now a waiter releases the host lock and sleeps on `subagent_cv_`. Every
+  // place that can change a record's status (complete / cancel / fail / switch
+  // to follow-up / shutdown) bumps `subagent_gen_` and notifies, so a waiter
+  // wakes exactly when the set it is waiting on may have changed.
+  //
+  // The generation counter, not the predicate, is what the waiter compares: a
+  // condition variable is allowed to wake spuriously, and re-checking "is it
+  // done" needs the host lock (which would serialise the very waiters this
+  // exists to decouple). The counter is atomic, so the check is lock-free.
+  std::mutex subagent_wait_mu_;
+  std::condition_variable subagent_cv_;
+  std::atomic<uint64_t> subagent_gen_{0};
+  // Wake every waiter. Callers may hold the host lock (it is never taken here),
+  // so this can sit inside an existing critical section.
+  void notify_subagent_waiters() {
+    subagent_gen_.fetch_add(1);
+    { std::lock_guard<std::mutex> lk(subagent_wait_mu_); }
+    subagent_cv_.notify_all();
+  }
+  // Block until a record changed or `timeout_ms` elapsed (0 = no timeout).
+  // MUST be called with NO host lock held; it only takes the (tiny)
+  // wait mutex. Returns false on timeout.
+  bool wait_for_subagent_change(uint64_t seen_gen, int64_t timeout_ms) {
+    std::unique_lock<std::mutex> lk(subagent_wait_mu_);
+    auto changed = [this, seen_gen]() { return subagent_gen_.load() != seen_gen; };
+    if (timeout_ms <= 0) {
+      subagent_cv_.wait(lk, changed);
+      return true;
+    }
+    return subagent_cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms), changed);
+  }
   // 子代理执行线程（spawn 非阻塞：模型拿到 id 后可以继续做别的）。
   // 每项带子代理 id：线程跑完但没 join 时仍占着栈，reap_subagent_threads()
   // 依据记录状态把它们 join 掉并移出（否则每条子代理都泄漏一份线程栈）。

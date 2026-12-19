@@ -959,6 +959,8 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       bool timed_out = false;
       bool guidance_pending = false;
       for (;;) {
+        // Same read-gen-then-check order as waitAll (see there).
+        const uint64_t gen = subagent_gen_.load();
         {
           std::lock_guard<std::recursive_mutex> host_lock(lock());
           const SubagentRecord* rec = subagents_.find(id);
@@ -978,12 +980,25 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
           cancelled = true;
           break;
         }
-        if (timeout > 0 && waited >= timeout) {
-          timed_out = true;
-          break;
+        int64_t slice = kPollMs;
+        if (timeout > 0) {
+          const int64_t left = timeout - waited;
+          if (left <= 0) {
+            timed_out = true;
+            break;
+          }
+          slice = left < kPollMs ? left : kPollMs;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
-        waited += kPollMs;
+        // Bounded slice, not a busy sleep: the wait ends the moment this record
+        // changes (notify_subagent_waiters) or the slice / timeout expires.
+        const int64_t t0 = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        wait_for_subagent_change(gen, slice);
+        const int64_t t1 = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        waited += (t1 - t0);
       }
       Json res = Json{{"id", id}, {"kind", kind},
                       {"status", cancelled ? "cancelled"
@@ -1333,6 +1348,15 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       bool cancelled_wait = false;
       bool timed_out = false;
       for (;;) {
+        // READ THE GENERATION FIRST, THEN CHECK.
+        //
+        // Order matters: a completion that lands between "I looked" and "I
+        // sleep" would be lost if we read the counter after checking (the
+        // notify would fire while nobody waited, and the predicate's later
+        // re-check would already have a stale gen). Reading it before the
+        // locked check guarantees any change after the check bumps a number we
+        // are not matching yet, so wait() returns immediately.
+        const uint64_t gen = subagent_gen_.load();
         bool any_running = false;
         {
           std::lock_guard<std::recursive_mutex> host_lock(lock());
@@ -1350,12 +1374,24 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
           cancelled_wait = true;
           break;
         }
-        if (timeout > 0 && waited >= timeout) {
-          timed_out = true;
-          break;
+        int64_t slice = 0;
+        if (timeout > 0) {
+          const int64_t left = timeout - waited;
+          if (left <= 0) {
+            timed_out = true;
+            break;
+          }
+          // Never sleep past the deadline; wake early on any record change.
+          slice = left < 500 ? left : 500;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        waited += 50;
+        const int64_t t0 = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        wait_for_subagent_change(gen, slice);
+        const int64_t t1 = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        waited += (t1 - t0);
       }
       std::string note;
       if (timed_out) note += "\u7b49\u5f85\u8d85\u65f6\uff1a\u8fd8\u6709\u5b50\u4ee3\u7406\u5728\u8fd0\u884c\uff0c\u4e0d\u8981\u5f53\u5b83\u4eec\u5df2\u7ecf\u5b8c\u6210\uff1b\u7a0d\u540e\u518d\u8c03 subagent_waitall\u3002";
@@ -1886,7 +1922,6 @@ FsResult AgentHost::set_next_round_note(const std::string& sid,
   }
   it->second->set_next_round_note(note);
   return FsResult::success(Json{{"queued", !note.empty()}});
-  return FsResult::success(Json{{"queued", !note.empty()}});
 }
 // addon2：子代理引导（子代理没有轮的概念，只需当前引导）
 //
@@ -1956,6 +1991,11 @@ void AgentHost::abort_all() {
   }
   // Subagent threads are not in loops_; their loops read shutting_down_ through
   // Options::external_cancel. Wake continuations use a main loop and are covered.
+  //
+  // Every blocked subagent wait re-checks shutting_down_ on wake, so they must
+  // be woken here: a waiter asleep on the condition variable would otherwise
+  // only notice the shutdown when its next timeout slice happened to expire.
+  notify_subagent_waiters();
 }
 
 FsResult AgentHost::resume(const std::string& sid) {
@@ -2093,7 +2133,26 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     if (shutting_down_.load()) {
       return FsResult::error(ErrCode::kCancelled, "shutting down");
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    // Wait for a slot to be RELEASED rather than re-checking every 20 ms.
+    //
+    // A slot frees when a subagent finishes, and that path notifies this
+    // condition variable, so the spawn starts the moment a slot opens instead
+    // of up to 20 ms later. The timeout bounds the wait so shutdown and the
+    // caller's budget are still honoured.
+    int64_t slice = 20;
+    if (wait_ms > 0) {
+      const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - started)
+                              .count();
+      const int64_t left = static_cast<int64_t>(wait_ms - waited);
+      if (left > 0 && left < slice) slice = left;
+    }
+    std::unique_lock<std::mutex> lk(subagent_wait_mu_);
+    // Re-check the generation INSIDE the wait so a release between the check
+    // above and this call cannot be missed.
+    const uint64_t gen = subagent_gen_.load();
+    subagent_cv_.wait_for(lk, std::chrono::milliseconds(slice),
+                          [this, gen]() { return subagent_gen_.load() != gen; });
   }
   if (out_id) *out_id = id;
   // Snapshot the parent's environment now: a subagent inherits the workspace,
@@ -2195,6 +2254,10 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
           before && before->status == SubagentStatus::kCancelled;
       subagents_.complete_with_summary(sub_id, summary, full,
                                        failed && !cancelled);
+      // A waiter is blocked on this exact transition - wake it now. Doing this
+      // inside the lock is safe: notify_subagent_waiters only bumps an atomic
+      // and notifies, it never takes the host lock.
+      notify_subagent_waiters();
       // Snapshot the finished record while holding the lock, then persist it
       // OUTSIDE the lock: this is file IO, and holding the host lock across it
       // would block every other agent call (the same rule that fixed the
@@ -2290,7 +2353,6 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   if (subagent_tool_probe_) subagent_tool_probe_(tools);
 
   AgentLoop::Options opts;
-  opts.sid = id;
   opts.sid = id;
   opts.cwd = ctx.cwd;
   opts.model = ctx.model;
@@ -2470,8 +2532,17 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
 }
 
 FsResult AgentHost::subagent_cancel(const std::string& id) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
-  return subagents_.cancel(id);
+  FsResult r;
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    r = subagents_.cancel(id);
+  }
+  // A cancelled record is no longer kRunning: whoever waits on it has to look
+  // again. Notified outside the lock because cancel() may report "was not
+  // running", in which case no waiter needs a wake, but the extra notify is
+  // harmless and keeps the invariant "every status change notifies".
+  if (r.ok()) notify_subagent_waiters();
+  return r;
 }
 
 // Continue a finished subagent with more work.
@@ -2562,6 +2633,9 @@ FsResult AgentHost::subagent_follow_up(const std::string& id, const std::string&
     std::lock_guard<std::recursive_mutex> host_lock(lock());
     subagents_.complete_with_summary(id, summary, full, !rr.ok());
   }
+  // The follow-up ended: a `do_spawn`/`waitAll` blocked on this record must
+  // stop waiting.
+  notify_subagent_waiters();
   emit("subagent.done", Json{{"sid", route}, {"id", id}, {"kind", kind},
                              {"summary", summary}, {"followUp", true},
                              {"parentId", parent}});
