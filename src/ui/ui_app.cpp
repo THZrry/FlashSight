@@ -12529,10 +12529,26 @@ void UiApp::apply_loop_snapshot(const std::string& sid, const Json& snap) {
     //
     // Compare before writing: these are arrays, and a snapshot arrives every
     // 80 ms during a turn.
-    if (snap.contains("steering") && snap["steering"].is_array() &&
-        st_.steering_items != snap["steering"]) {
-      st_.steering_items = snap["steering"];
-      dirty = true;
+    //
+    // STEERING IS MERGED, NOT REPLACED. The send path shows the user's text
+    // immediately as a row with id -1 and adopts the real id when the reply
+    // arrives; a snapshot that replaced the whole list would delete a row whose
+    // send is still in flight ("输入了偶发不插入", and its buttons addressed an
+    // id the queue never had). Same rule as refresh_steering: real items win,
+    // placeholders survive.
+    if (snap.contains("steering") && snap["steering"].is_array()) {
+      Json merged = Json::array();
+      const Json& from_snap = snap["steering"];
+      for (size_t i = 0; i < from_snap.size(); ++i) merged.push_back(from_snap[i]);
+      for (size_t i = 0; i < st_.steering_items.size(); ++i) {
+        const Json& old = st_.steering_items[i];
+        if (jsonutil::get_int(old, "id", 0) > 0) continue;
+        merged.push_back(old);
+      }
+      if (st_.steering_items != merged) {
+        st_.steering_items = merged;
+        dirty = true;
+      }
     }
     if (snap.contains("todos") && snap["todos"].is_array()) {
       std::vector<AppState::TodoItem> items = parse_todo_items(snap["todos"]);
