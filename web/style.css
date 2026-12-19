@@ -57,8 +57,8 @@
   --sel: #d6e4fb;
   --hover: rgba(16, 18, 24, .05);
   --active: rgba(16, 18, 24, .09);
-  --code-bg: #1b1d23;
-  --code-text: #d6d8de;
+  --code-bg: #f6f8fa;
+  --code-text: #24292f;
   --titlebar: #eceef2;
   --warn-bg: #fff5d9;
   --warn-text: #6a5200;
@@ -1422,7 +1422,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .article h1.md-h { font-size: 18px; }
 .article h2.md-h { font-size: 16px; }
 .article h3.md-h { font-size: 14.5px; }
-.article ul.md-list, .article ol.md-list { margin: 0 0 10px; padding-left: 22px; }
+.article ul.md-ul, .article ol.md-ol { margin: 0 0 10px; padding-left: 22px; }
 .article li { margin: 2px 0; }
 /* blockquote: a left rule and muted text. `> 注意` is how the model marks a
    caveat, and without styling it read as an ordinary paragraph. */
@@ -1565,7 +1565,6 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
    The ui.codeHighlight setting is honoured HERE, not in the renderer: with the
    attribute off every token class inherits the block's own colour. That way
    toggling the setting costs one attribute write instead of re-highlighting
-   (and re-parsing) every block in the transcript. */
 .hl-kw { color: #c678dd; }              /* keyword / control flow */
 .hl-ty { color: #e5c07b; }              /* built-in type */
 .hl-st { color: #98c379; }              /* string */
@@ -1578,6 +1577,27 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .hl-me { color: #56b6c2; }              /* markdown marker / diff header */
 .hl-ad { color: #98c379; }              /* diff added */
 .hl-de { color: #e06c75; }              /* diff removed */
+
+/* LIGHT MODE CODE COLOURS.
+   The one-dark palette above was used for BOTH modes on the theory that code
+   blocks always sit on a dark surface. That made light mode's code blocks look
+   like dark holes in a white page ("浅色模式代码没有变成相应的浅色配色").
+   Now --code-bg is light in light mode, so the tokens need their own palette:
+   GitHub-light-ish, chosen for contrast on #f6f8fa. */
+:root[data-mode="light"] .hl-kw { color: #cf222e; }
+:root[data-mode="light"] .hl-ty { color: #953800; }
+:root[data-mode="light"] .hl-st { color: #0a3069; }
+:root[data-mode="light"] .hl-nu { color: #0550ae; }
+:root[data-mode="light"] .hl-cm { color: #6e7781; }
+:root[data-mode="light"] .hl-pp { color: #953800; }
+:root[data-mode="light"] .hl-fn { color: #8250df; }
+:root[data-mode="light"] .hl-at { color: #0550ae; }
+:root[data-mode="light"] .hl-tg { color: #116329; }
+:root[data-mode="light"] .hl-me { color: #0550ae; }
+:root[data-mode="light"] .hl-ad { color: #116329; }
+:root[data-mode="light"] .hl-de { color: #cf222e; }
+/* The setting turns highlighting OFF: every token inherits the block's own
+   colour. Must come AFTER the palettes above or the light-mode rules win. */
 [data-code-highlight="0"] .hl-kw,
 [data-code-highlight="0"] .hl-ty,
 [data-code-highlight="0"] .hl-st,

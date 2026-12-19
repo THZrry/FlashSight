@@ -1398,7 +1398,11 @@ static std::vector<H> build_markdown_blocks(const std::string& text,
     }
     // list (group consecutive items)
     if (ln.size() >= 2 && (ln.compare(0, 2, "- ") == 0 || ln.compare(0, 2, "* ") == 0)) {
-      H ul = el("ul", "md-list");
+      // `md-ul` / `md-ol`, NOT `md-list`: that class is the MODEL LIST panel
+      // (max-height 300px, overflow auto, a border). Reusing it here put every
+      // markdown bullet list inside a 300px scrollable box with a frame around it
+      // - "无序列表似乎会放进单独的 div 里，长了会变成可滚动，外面还有一层边框".
+      H ul = el("ul", "md-ul");
       while (i < lines.size() && lines[i].size() >= 2 &&
              (lines[i].compare(0, 2, "- ") == 0 || lines[i].compare(0, 2, "* ") == 0)) {
         H li = el("li");
@@ -1411,7 +1415,7 @@ static std::vector<H> build_markdown_blocks(const std::string& text,
     }
     // ordered list
     if (ln.size() >= 3 && ln[0] >= '0' && ln[0] <= '9' && ln[1] == '.' ) {
-      H ol = el("ol", "md-list");
+      H ol = el("ol", "md-ol");
       while (i < lines.size() && lines[i].size() >= 3 && lines[i][0] >= '0' &&
              lines[i][0] <= '9' && lines[i][1] == '.') {
         H li = el("li");
