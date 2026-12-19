@@ -451,9 +451,30 @@ AgentLoop& AgentHost::loop_for(const std::string& sid, bool auto_mode,
       merged["wakes"] = wakes;
       // The plan document is a FILE: read it outside the lock (it is a
       // directory scan + JSON parse).
+      //
+      // THROTTLED. `state.changed` fires at most every 80 ms while a turn
+      // streams, and PlanStore::get scans the plans directory and reads the
+      // markdown - doing that 12 times a second would put a directory scan in
+      // the middle of every streaming tick. The plan is not a per-tick value:
+      // it changes when the model writes it, which a todo/plan event already
+      // announces. One read per 2 s is plenty for the UI's "规划" link, and the
+      // cached copy is reused in between.
       if (deps_.plan_get) {
-        Json plan = deps_.plan_get(sid);
-        if (plan.is_object()) merged["plan"] = plan;
+        const int64_t now = deps_.clock ? deps_.clock->now_ms()
+                                        : WallClock().now_ms();
+        bool fresh = false;
+        {
+          std::lock_guard<std::mutex> lk(plan_cache_mu_);
+          if (plan_cache_sid_ != sid || now - plan_cache_ms_ > 2000 ||
+              now <= 0) {
+            plan_cache_ = deps_.plan_get(sid);
+            plan_cache_sid_ = sid;
+            plan_cache_ms_ = now;
+            fresh = true;
+          }
+          if (plan_cache_.is_object()) merged["plan"] = plan_cache_;
+        }
+        (void)fresh;
       }
     }
     emit(e, merged);

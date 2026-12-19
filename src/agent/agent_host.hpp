@@ -471,6 +471,14 @@ class AgentHost {
   // One mutex, not two: both are touched together in build_context, and neither
   // is ever held while calling out.
   mutable std::mutex ctx_cache_mu_;
+  // The plan document as last read for the state snapshot. `state.changed`
+  // fires up to every 80 ms during a turn, and PlanStore::get scans the plans
+  // directory and reads the markdown - so the snapshot reuses this copy for 2 s
+  // instead of putting a directory scan in every streaming tick.
+  mutable std::mutex plan_cache_mu_;
+  Json plan_cache_ = Json::object();
+  std::string plan_cache_sid_;
+  int64_t plan_cache_ms_ = 0;
 };
 
 }  // namespace fs
