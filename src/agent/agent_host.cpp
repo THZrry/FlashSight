@@ -1950,7 +1950,68 @@ FsResult AgentHost::continue_task(const std::string& sid, const std::string& gui
                              "a turn is already running; stop it first");
     }
   }
+  // RESTART THE SUBAGENTS THAT DIED WHILE THIS SESSION WAS DOWN.
+  //
+  // A quota error or a relay drop ends every running subagent at once. When the
+  // user continues, those agents are gone from the panel and nothing re-runs
+  // them - the steps they were doing are silently lost. Restart them BEFORE the
+  // turn starts so their results are waiting when it asks.
+  //
+  // Unlocked: this spawns threads and emits events, and continue_task itself
+  // runs outside the lock.
+  restart_failed_subagents(sid);
   return loop->continue_task(guidance, suppress_queue_once);
+}
+
+int AgentHost::restart_failed_subagents(const std::string& sid) {
+  // Collect the transport-failed records under the lock, then restart outside.
+  std::vector<std::string> ids;
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    std::vector<SubagentRecord> recs = subagents_.list_for_sid(sid);
+    for (size_t i = 0; i < recs.size(); ++i) {
+      if (!recs[i].failed) continue;
+      // Only transport-shaped failures: a compile error or a permission denial
+      // would fail identically on a retry.
+      const std::string& s = recs[i].summary;
+      const bool transport = s.find("\u9519\u8bef\u7801 11") != std::string::npos ||
+                             s.find("\u9519\u8bef\u7801 12") != std::string::npos ||
+                             s.find("network") != std::string::npos ||
+                             s.find("timeout") != std::string::npos ||
+                             s.find("quota") != std::string::npos ||
+                             s.find("balance") != std::string::npos;
+      if (!transport) continue;
+      ids.push_back(recs[i].id);
+    }
+  }
+  int restarted = 0;
+  for (size_t i = 0; i < ids.size(); ++i) {
+    // follow_up with the original task re-opens the record and seeds it with
+    // its previous transcript, so the panel row continues instead of spawning
+    // a second unrelated agent.
+    std::string task;
+    {
+      std::lock_guard<std::recursive_mutex> host_lock(lock());
+      const SubagentRecord* rec = subagents_.find(ids[i]);
+      if (!rec) continue;
+      task = rec->task;
+    }
+    if (task.empty()) continue;
+    // Run on its own thread: follow_up blocks for a whole subagent loop, and
+    // continue_task must not wait for it (the main turn is about to start).
+    std::string id = ids[i];
+    {
+      std::lock_guard<std::mutex> lk(subagent_mu_);
+      subagent_threads_.push_back(SubagentThread{id, std::thread([this, id, task]() {
+        subagent_follow_up(id, task);
+      })});
+    }
+    ++restarted;
+  }
+  if (restarted > 0) {
+    emit("subagent.restarted", Json{{"sid", sid}, {"count", restarted}});
+  }
+  return restarted;
 }
 
 void AgentHost::set_session_model(const std::string& sid, const std::string& model,

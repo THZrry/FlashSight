@@ -186,7 +186,19 @@ class AgentHost {
   // with its previous transcript, so the panel row continues rather than
   // spawning a second unrelated agent. Returns the run's summary.
   FsResult subagent_follow_up(const std::string& id, const std::string& text);
-
+  // RESTART the subagents of this session that died on a TRANSPORT failure.
+  //
+  // A quota error (or a dropped connection that exhausted the retry budget) ends
+  // every running subagent at once. When the user continues the task, those
+  // agents are gone from the panel and nothing re-runs them - so the steps they
+  // were doing are silently lost ("额度不足断掉，所有 subagent 都没了，继续应该
+  // 尝试重启它们"). Called from continue_task, before the turn starts.
+  //
+  // Only `failed` records are restarted, and only when the failure looks
+  // transport-shaped (a network/timeout error code in the summary). A step that
+  // failed on its own merits (compile error, permission denied) would fail
+  // again identically.
+  int restart_failed_subagents(const std::string& sid);
   // ----- 唤醒事件（终端退出/定时器/子代理完成）-----
   FsResult on_terminal_exit(const std::string& sid, const std::string& tid, int exit_code);
   FsResult on_timer_tick();
