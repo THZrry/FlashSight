@@ -341,7 +341,7 @@ std::vector<WorkflowDef> builtin_workflows() {
     s.id = "step_check";
     s.name = "校验";
     s.parallel = false;
-    s.agents.push_back(WorkflowAgent{"check-files", "分析改动并改错", "", ""});
+    s.agents.push_back(WorkflowAgent{"local-research", "分析改动并改错", "", ""});
     d.steps.push_back(s);
   }
   v.push_back(d);

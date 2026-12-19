@@ -1193,10 +1193,15 @@ FsResult AgentLoop::execute_tool(const std::string& name, const Json& args) {
   // `summary` is a HUMAN display label, not data. Serializing it into the model
   // content charged the model for text meant for the transcript. Every tool's
   // label is now derived by the UI (ui_tool_display.cpp) from name/args/detail.
-  // A SUBAGENT's summary is the deliverable of a complete-step, so that one is
-  // kept: it is the answer the main agent asked for.
+  //
+  // A DELEGATION'S summary is the deliverable: it is the answer the parent
+  // asked for, and for research_step it is the ONLY thing the parent ever gets
+  // back. This list must name EVERY delegation tool - research_step and
+  // emit_steps were missing, so their summaries were erased here and the main
+  // agent received "a subagent finished" with no report at all.
   const bool summary_is_payload =
-      name.rfind("subagent_", 0) == 0 || name == "complete_step";
+      name.rfind("subagent_", 0) == 0 || name == "complete_step" ||
+      name == "research_step" || name == "emit_steps";
   if (!summary_is_payload) result.erase("summary");
   pending_tool_results_.push_back(
       Json{{"name", name}, {"args", args}, {"id", current_call_id_},

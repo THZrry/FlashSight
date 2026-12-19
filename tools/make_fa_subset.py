@@ -36,7 +36,12 @@ WANTED = [
     'arrow-right-arrow-left', 'user-lock', 'lock', 'lock-open', 'house',
     'grip-vertical', 'folder-plus',
     # 思考档位: one distinct glyph per level (see thinking_icon()).
-    'lightbulb', 'bell-slash',
+    # EVERY name that function can return must be here: a codepoint in FALLBACK
+    # without a WANTED entry produces no CSS rule, so the button renders blank.
+    # That is exactly what happened - only brain (medium) and
+    # wand-magic-sparkles (auto) survived, every other level was an empty box.
+    'lightbulb', 'bell-slash', 'power-off', 'feather', 'gauge', 'gauge-high',
+    'fire', 'infinity', 'brain', 'wand-magic-sparkles',
     # 工作偏好的三个轴 + 选项图标 (ui_app.cpp)，以及杂项行图标。
     # 漏在这里 = 子集里没有规则 = 按钮上是个空白（字体本身含全部字形，
     # 只是 CSS 没给 codepoint）。

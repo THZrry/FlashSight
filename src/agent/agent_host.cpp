@@ -1119,7 +1119,10 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       // READ-ONLY research. A research agent that can write is a research agent
       // that will "fix" what it was asked to inspect, and it must never tick a
       // checklist item - the plan and the todo list belong to the caller.
-      return do_spawn("local-research", args, /*force_wait=*/true, out);
+      //
+      // Its own preset (`research`), NOT `local-research`: that name now means
+      // a normal writable agent, and research_step must stay read-only.
+      return do_spawn("research", args, /*force_wait=*/true, out);
     }
     if (op == "complete") {
       // Implementation work: writable, and it owns its checklist item.
@@ -1127,8 +1130,22 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
     }
     if (op == "spawn") {
       // The generic preset spawn. A kind IS meaningful here - that is the whole
-      // point - and an unknown one is rejected by the preset table.
+      // point.
+      //
+      // The two INTERNAL presets are rejected: `complete-step` and `step` are
+      // the agents behind complete_step / emit_steps, and those tools carry
+      // guarantees (checklist ownership, wait semantics) that a raw spawn does
+      // not. A model that could spawn them directly would get a subagent that
+      // ticks a checklist item it never claimed, or one that looks like a
+      // parallel worker but is not tracked by any graph.
       std::string kind = jsonutil::get<std::string>(args, "kind", "research");
+      if (kind == "complete-step" || kind == "step") {
+        return FsResult::error(
+            ErrCode::kInvalidArg,
+            "kind \"" + kind +
+                "\" is internal to complete_step / emit_steps; use that tool, "
+                "or pick local-research / readonly-research / research / explore");
+      }
       return do_spawn(kind, args, /*force_wait=*/false, out);
     }
     if (op == "waitMany") {

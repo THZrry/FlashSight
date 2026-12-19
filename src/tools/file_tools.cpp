@@ -95,17 +95,48 @@ bool pick_edit_text(const Json& e, std::initializer_list<const char*> keys,
   }
   return false;
 }
+// Line count of a replacement snippet. A trailing newline is a terminator, not
+// an extra empty line (the caller writes "a\nb\n" for two lines).
+int snippet_lines(const std::string& s) {
+  if (s.empty()) return 0;
+  int n = 1;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '\n') ++n;
+  }
+  if (s[s.size() - 1] == '\n') --n;
+  return n < 1 ? 1 : n;
+}
+
+// TWO ACCEPTED SHAPES for one edit:
+//
+//   {start, end, newText}      - replace lines [start, end] with newText
+//   {start, replaced, content} - replace the text `replaced` (which the caller
+//                                says starts at `start`) with `content`
+//
+// The second one is what the model actually knows: it has the text in front of
+// it, not the line count. It is also SAFER: `replaced` is checked against the
+// file, so a stale line number is caught here instead of silently replacing the
+// wrong lines - which is the failure this tool kept producing. Pass `replaced`
+// as "" (or omit it) to insert without deleting.
 Json normalize_edit_file_args(const Json& args) {
   Json out = args;
   auto norm_one = [](const Json& e) -> Json {
     if (!e.is_object()) return e;
     int start = 0, end = 0;
-    std::string text;
+    std::string text, replaced;
     bool have_start = pick_edit_int(e, {"start", "startLine", "startline", "start_line"}, &start);
     bool have_end = pick_edit_int(e, {"end", "endLine", "endline", "end_line"}, &end);
     bool have_text = pick_edit_text(e, {"newText", "text", "new_text", "content"}, &text);
+    bool have_replaced =
+        pick_edit_text(e, {"replaced", "oldText", "old_text", "expect"}, &replaced);
     Json n = Json::object();
     if (have_start) n["start"] = start;
+    if (have_replaced) {
+      // `replaced` fixes the range: it starts at `start` and spans as many lines
+      // as the snippet has. An explicit `end` must agree with it.
+      n["expect"] = replaced;
+      if (!have_end) end = start + snippet_lines(replaced) - 1;
+    }
     if (have_end) n["end"] = end;
     if (have_text) n["newText"] = text;
     // Preserve nothing else: an unknown source key must still be rejected.
@@ -117,17 +148,24 @@ Json normalize_edit_file_args(const Json& args) {
     out["edits"] = norm;
     return out;
   }
-  // Flat single edit: {path, hash, start, end, newText} (or aliases).
+  // Flat single edit: {path, hash, start, end, newText} or {start, replaced,
+  // content} (or their aliases).
   int start = 0, end = 0;
-  std::string text;
-  if (pick_edit_int(out, {"start", "startLine", "startline", "start_line"}, &start) &&
-      pick_edit_int(out, {"end", "endLine", "endline", "end_line"}, &end) &&
-      pick_edit_text(out, {"newText", "text", "new_text", "content"}, &text)) {
+  std::string text, replaced;
+  bool have_start = pick_edit_int(out, {"start", "startLine", "startline", "start_line"}, &start);
+  bool have_text = pick_edit_text(out, {"newText", "text", "new_text", "content"}, &text);
+  bool have_replaced =
+      pick_edit_text(out, {"replaced", "oldText", "old_text", "expect"}, &replaced);
+  bool have_end = pick_edit_int(out, {"end", "endLine", "endline", "end_line"}, &end);
+  if (have_start && have_text && (have_end || have_replaced)) {
+    if (have_replaced && !have_end) end = start + snippet_lines(replaced) - 1;
     Json e = Json{{"start", start}, {"end", end}, {"newText", text}};
+    if (have_replaced) e["expect"] = replaced;
     // Remove every alias from the top level so only_keys does not reject them.
     const char* drop[] = {"start", "startLine", "startline", "start_line",
                           "end", "endLine", "endline", "end_line",
-                          "newText", "text", "new_text", "content"};
+                          "newText", "text", "new_text", "content",
+                          "replaced", "oldText", "old_text", "expect"};
     for (const char* k : drop) out.erase(k);
     out["edits"] = Json::array({e});
   }
@@ -746,17 +784,21 @@ void register_file_tools(ToolRegistry* registry) {
     ToolDef def;
     def.name = "edit_file";
     def.description =
-        "Args EXACTLY: path, hash (required; from read_file), "
-        "edits:[{start,end,newText}] (start/end both required, 1-based inclusive). "
-        "The range is replaced unconditionally as long as `hash` matches - there "
-        "is NO expected-text comparison. Multiple edits use the original line "
-        "numbers and are applied bottom-up. A single edit may also be sent flat "
-        "as {path, hash, start, end, newText}; startLine/endLine/text are accepted "
-        "aliases. FIELD ORDER CARRIES NO MEANING: the schema is serialised "
-        "alphabetically, so the keys arrive as end, newText, start - that is a "
-        "storage detail, not an argument order. AFTER ANY EDIT the line numbers "
-        "below the change shift: re-read the file before another edit. Unknown "
-        "fields are rejected (do not send count/ranges/expect).";
+        "Args: path, hash (required; from read_file), edits:[...]. "
+        "TWO ACCEPTED SHAPES for one edit:\n"
+        "  1. {start, end, newText} - replace lines [start, end] (1-based inclusive)\n"
+        "  2. {start, replaced, content} - replace the text `replaced` with "
+        "`content`. PREFER THIS ONE: you already have the text you are replacing, "
+        "and `replaced` is checked against the file, so a stale line number is "
+        "caught instead of silently replacing the wrong lines. `replaced` starts "
+        "at line `start` and spans as many lines as it has; omit `end` (an "
+        "explicit `end` must agree with it). Send replaced=\"\" to insert without "
+        "deleting.\n"
+        "Multiple edits use the original line numbers and are applied bottom-up. "
+        "A single edit may also be sent flat as {path, hash, start, replaced, "
+        "content}. FIELD ORDER CARRIES NO MEANING: the schema is serialised "
+        "alphabetically. AFTER ANY EDIT the line numbers below the change shift: "
+        "re-read the file before another edit. Unknown fields are rejected.";
     Json params = Json::object();
     params["type"] = "object";
     Json props = Json::object();
@@ -767,11 +809,15 @@ void register_file_tools(ToolRegistry* registry) {
     edit["type"] = "object";
     edit["properties"] = Json{
         {"start", Json{{"type", "integer"}, {"description", "起始行（1-based，含；必填）"}}},
-        {"end", Json{{"type", "integer"}, {"description", "结束行（含；必填）"}}},
+        {"end", Json{{"type", "integer"},
+                     {"description", "结束行（含）；给了 replaced 时可省略"}}},
         {"newText", Json{{"type", "string"},
                          {"description", "替换后的内容；空串=删除这些行"}}},
+        {"replaced", Json{{"type", "string"},
+                          {"description", "要被替换的原文（会与文件校对）；空串=插入"}}},
+        {"content", Json{{"type", "string"}, {"description", "newText 的别名"}}},
     };
-    edit["required"] = Json::array({"start", "end", "newText"});
+    edit["required"] = Json::array({"start"});
     props["edits"] = Json{{"type", "array"}, {"items", edit},
                           {"description", "要应用的行替换列表"}};
     props["lineEnding"] = Json{{"type", "string"},
@@ -867,11 +913,11 @@ void register_file_tools(ToolRegistry* registry) {
           if (!e.is_object()) {
             return FsResult::error(ErrCode::kInvalidArg, "each edit must be an object");
           }
-          if (!only_keys(e, {"start", "end", "newText"}, &bad)) {
+          if (!only_keys(e, {"start", "end", "newText", "expect"}, &bad)) {
             return FsResult::error(
                 ErrCode::kInvalidArg,
                 "edit " + std::to_string(edit_index) + ": " + bad +
-                    "; expected exactly {start, end, newText}");
+                    "; expected {start, end, newText} or {start, replaced, content}");
           }
           if (!e.contains("start") || !e["start"].is_number() ||
               !e.contains("end") || !e["end"].is_number()) {
@@ -900,6 +946,28 @@ void register_file_tools(ToolRegistry* registry) {
               std::vector<std::string>(lines.begin() + (start - 1),
                                        lines.begin() + end),
               eol, false);
+          // `expect` (from {start, replaced, content}) is checked against the
+          // file. A stale line number is the failure this tool kept producing:
+          // the range no longer holds the text the caller saw, and replacing it
+          // blindly corrupts the file. Refuse and hand back what IS there.
+          if (e.contains("expect") && e["expect"].is_string()) {
+            std::string expect = e["expect"].get<std::string>();
+            std::string want = join_text(split_text(expect).lines, eol, false);
+            if (want != actual) {
+              FsResult r = FsResult::error(
+                  ErrCode::kInvalidArg,
+                  "edit " + std::to_string(edit_index) +
+                      ": the text at lines " + std::to_string(start) + "-" +
+                      std::to_string(end) + " is not what `replaced` says; re-read "
+                      "the file and use the current line numbers");
+              r.data = Json{{"path", rel},
+                            {"currentHash", cur_hash},
+                            {"expectedHash", want_hash},
+                            {"stale", true},
+                            {"actual", utf8::truncate(actual, 2000)}};
+              return r;
+            }
+          }
           std::string new_text = jsonutil::get<std::string>(e, "newText", "");
           std::vector<std::string> bw = balance_warnings(new_text);
           for (size_t w = 0; w < bw.size(); ++w) {

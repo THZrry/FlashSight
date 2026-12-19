@@ -236,7 +236,9 @@ FS_TEST(read_only_agent_has_no_write_tools) {
     seen_tools.push_back(tools);
   });
   std::string id;
-  host.subagent_spawn("s_ro", "local-research", "inspect the tree", "", 1, 0, &id);
+  // `readonly-research` is the read-only preset; `local-research` is a normal
+  // writable agent (it has to run scripts in practice).
+  host.subagent_spawn("s_ro", "readonly-research", "inspect the tree", "", 1, 0, &id);
   host.wait_subagents();
 
   ASSERT_TRUE(!seen_tools.empty());

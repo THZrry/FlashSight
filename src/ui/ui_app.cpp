@@ -6094,6 +6094,21 @@ void UiApp::on_backend_event(const std::string& event, const Json& payload) {
   SlowEventLog slow_event_log(event);
   ++event_count_;
   std::string sid = jsonutil::get<std::string>(payload, "sid", "");
+  // *** A SUBAGENT'S EVENT IS NEVER THE MAIN SESSION'S STATE. ***
+  //
+  // A subagent runs its own AgentLoop, and that loop emits the SAME lifecycle
+  // events as the main one (state.changed, loop.interrupted, turn.started,
+  // turn.done, ...), tagged with fromSubagent + subagentId. Everything below
+  // this line treats those names as the MAIN loop's state, so a subagent
+  // finishing a round cleared the main turn's `turn_running` (the composer
+  // button flickered between 发送 and 中止), and a subagent that hit a network
+  // error raised the main session's "会话已中断" bar even though the main turn
+  // carried on. Route them to the subagent handler before anything else looks
+  // at the event name.
+  if (jsonutil::get<bool>(payload, "fromSubagent", false)) {
+    apply_session_event(sid, event, payload);
+    return;
+  }
   if (event == "server.moved") {
     // The Web page is served BY the listener that is moving. The PAGE follows
     // it (web/index.html: window.__fsServerMoved): only the page can probe the

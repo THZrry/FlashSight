@@ -517,10 +517,18 @@ UiApi::UiApi(FsApi* api) : api_(api) {
     return api->set_thinking_lang(s(a, "lang", "auto"));
   });
   // available subagent presets (settings > subagents)
+  //
+  // `complete-step` and `step` are INTERNAL: they are the agents behind
+  // complete_step / emit_steps, and those tools are the public interface. A
+  // row here would offer a switch that does nothing useful (the tools pick
+  // their own preset) and would suggest the model can be told to use them.
   reg("subagent.presets", [](const Json&) {
     Json arr = Json::array();
     std::vector<PresetAgent> presets = builtin_preset_agents();
     for (size_t i = 0; i < presets.size(); ++i) {
+      if (presets[i].name == "complete-step" || presets[i].name == "step") {
+        continue;
+      }
       Json j = Json::object();
       j["name"] = presets[i].name;
       j["description"] = presets[i].description;

@@ -725,7 +725,14 @@ FS_TEST(subagent_cancel_keeps_record_and_can_continue) {
   EXPECT_TRUE(mgr.find(id)->status == SubagentStatus::kRunning);
 }
 
-// ---------- 预置代理 7 个（含 addon1.md 5 个）----------
+// ---------- 预置代理表 ----------
+//
+// check-files / round-plan / return are GONE: the first was never used, the
+// second was replaced by research_step + the plan rules, and the third is not
+// something the model calls (it is an internal end-of-run step).
+//
+// local-research is now a NORMAL writable agent (it has to run scripts in
+// practice); the read-only one is readonly-research.
 FS_TEST(preset_agents_cover_addon1) {
   auto v = builtin_preset_agents();
   auto has = [&v](const std::string& n) {
@@ -735,23 +742,23 @@ FS_TEST(preset_agents_cover_addon1) {
     return false;
   };
   EXPECT_TRUE(has("local-research"));
+  EXPECT_TRUE(has("readonly-research"));
+  EXPECT_TRUE(has("research"));
   EXPECT_TRUE(has("complete-step"));
-  EXPECT_TRUE(has("return"));
-  EXPECT_TRUE(has("round-plan"));
-  EXPECT_TRUE(has("check-files"));
-  // complete-step/round-plan 不支持并行
+  EXPECT_TRUE(has("step"));
+  EXPECT_FALSE(has("return"));
+  EXPECT_FALSE(has("round-plan"));
+  EXPECT_FALSE(has("check-files"));
+  // complete-step is the inline single-step agent: it does not run in parallel.
   for (auto& p : v) {
-    if (p.name == "complete-step" || p.name == "round-plan") {
-      EXPECT_FALSE(p.parallel);
-    }
+    if (p.name == "complete-step") EXPECT_FALSE(p.parallel);
   }
-  // round-plan 阻塞
+  // local-research inherits the session's permission; readonly-research and
+  // research cannot write at all.
   for (auto& p : v) {
-    if (p.name == "round-plan") EXPECT_TRUE(p.blocking);
-  }
-  // local-research 只读
-  for (auto& p : v) {
-    if (p.name == "local-research") EXPECT_TRUE(p.read_only);
+    if (p.name == "local-research") EXPECT_FALSE(p.read_only);
+    if (p.name == "readonly-research") EXPECT_TRUE(p.read_only);
+    if (p.name == "research") EXPECT_TRUE(p.read_only);
   }
 }
 

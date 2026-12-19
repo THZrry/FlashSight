@@ -160,7 +160,10 @@ void register_orchestration_tools(ToolRegistry* registry) {
         "`research_step` (investigate) or `complete_step` (implement one item) "
         "instead - those tools ARE their agent, so no preset name is involved. "
         "Use this one only when you need a preset neither of them is: "
-        "check-files (analyse specific files), explore, round-plan. "
+        "local-research (writable research), readonly-research (cannot write), "
+        "research (read-only, the agent behind research_step), explore. "
+        "complete-step and step are INTERNAL to complete_step / emit_steps and "
+        "are rejected here. "
         "The transcript stays out of this conversation; you get a summary back. "
         "task \u5fc5\u987b\u81ea\u5305\u542b\uff08\u5b50\u4ee3\u7406\u770b\u4e0d\u5230\u672c\u4f1a\u8bdd\uff09. The task must be self-contained.";
     Json params = Json::object();
@@ -168,7 +171,7 @@ void register_orchestration_tools(ToolRegistry* registry) {
     params["properties"] = obj({
         {"kind", obj({{"type", "string"},
                       {"description",
-                       "\u9884\u7f6e\u4ee3\u7406\u540d\uff1acheck-files|research|explore|round-plan\uff08\u7f3a\u7701 research\uff09"}})},
+                       "\u9884\u7f6e\u4ee3\u7406\u540d\uff1alocal-research|readonly-research|research|explore\uff08\u7f3a\u7701 research\uff09"}})},
         {"task", obj({{"type", "string"},
                       {"description", "\u76ee\u6807 + \u5df2\u77e5\u4fe1\u606f + \u9a8c\u6536\u6807\u51c6 goal + facts + acceptance"}})},
         {"step", obj({{"type", "string"},

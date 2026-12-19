@@ -295,21 +295,25 @@ int SubagentManager::prune_finished(const std::string& sid, size_t keep) {
 
 std::vector<PresetAgent> builtin_preset_agents() {
   std::vector<PresetAgent> v;
-  // addon1.md 5 个 + research/explore（agent-loop.md 6）
-  v.push_back(PresetAgent{"local-research", "只读检查本地代码库（找 bug、代码分析、文件行数据）",
+  // local-research: a NORMAL subagent. In practice it has to read files, write
+  // scratch scripts and run them, so it inherits the session's permission like
+  // any other agent. The read-only variant is `readonly-research` below.
+  v.push_back(PresetAgent{"local-research", "本地调研（可读写、可执行命令）",
+                          true, false, false, true, ""});
+  // The ORIGINAL local-research: cannot write at all (see read_only_tool).
+  v.push_back(PresetAgent{"readonly-research", "只读检查本地代码库（找 bug、代码分析、文件行数据）",
                           true, false, true, true, ""});
+  // research_step's own agent. Read-only: it answers a question and the plan /
+  // todo list stay the main agent's job.
+  v.push_back(PresetAgent{"research", "调研（只读子代理，结果回主代理）",
+                          true, false, true, true, ""});
+  v.push_back(PresetAgent{"explore", "通用探索（预置）", true, false, false, true, ""});
+  // complete_step's agent and emit_steps' parallel worker. Both are INTERNAL:
+  // the tools that use them are the public interface, so they are hidden from
+  // the settings list (see ui_api subagent.presets) and rejected by
+  // subagent_spawn.
   v.push_back(PresetAgent{"complete-step", "分派完成本轮对话的 step，返回结果+摘要，不支持并行",
                           false, false, false, true, ""});
-  v.push_back(PresetAgent{"return", "子代理多轮后返回摘要（输出结束自动执行，不给模型）",
-                          true, false, false, true, ""});
-  v.push_back(PresetAgent{"round-plan", "本轮规划（阻塞不并行，直接主会话显示，可对接 opencode 惯例）",
-                          false, true, false, true, ""});
-  v.push_back(PresetAgent{"check-files", "指定文件分析改错（重构用），返回摘要",
-                          true, false, false, true, ""});
-  v.push_back(PresetAgent{"research", "通用研究（预置）", true, false, false, true, ""});
-  v.push_back(PresetAgent{"explore", "通用探索（预置）", true, false, false, true, ""});
-  // emit_steps 的并行工：一个 todo 项的实现工作。可写（不是只读预置），
-  // 也不是 complete-step（那个是主代理内联用的单项）。
   v.push_back(PresetAgent{"step", "并行发射的一个清单项（emit_steps）",
                           false, false, false, true, ""});
   return v;
