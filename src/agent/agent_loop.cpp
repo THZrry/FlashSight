@@ -70,6 +70,80 @@ void AgentLoop::set_overfit_enabled(bool on) {
 
 void AgentLoop::emit(const std::string& event, const Json& payload) {
   if (opts_.event) opts_.event(event, payload);
+  // STATE-CLASS EVENTS CARRY A FRESH SNAPSHOT.
+  //
+  // Hooking it here (instead of at each of the ~40 places that mutate a flag)
+  // means no future edit can forget to publish: any of these events is by
+  // definition a state transition, so the snapshot goes out with it. Streaming
+  // deltas are excluded - they are content, not state, and they are the only
+  // high-frequency events.
+  if (is_state_event(event)) flush_state_if_due(true);
+}
+
+// Events that mean "the loop's state changed". Deliberately a deny-list of the
+// content streams rather than an allow-list of state events: a NEW state event
+// added later then publishes automatically, which is the failure mode we are
+// fixing (turn_active_ had no event at all for exactly this reason).
+bool AgentLoop::is_state_event(const std::string& e) {
+  return e != "stream.delta" && e != "thinking.delta" &&
+         e != "assistant.interim" && e != "tool.start" && e != "tool.update" &&
+         e != "state.changed";
+}
+
+// The ONE authoritative state of this agent, as a value.
+//
+// Every field here used to be published (or not) by its own scattered emit -
+// or not at all. The gap that mattered most: `turn_active_` is the authority on
+// "is a turn in flight", and it published NOTHING, so the UI polled a 2 s
+// watchdog to guess. A snapshot cannot drift from the truth, because it IS the
+// truth at the moment it is taken.
+Json AgentLoop::snapshot() const {
+  Json j = Json::object();
+  j["sid"] = opts_.sid;
+  // ---- run state (authority) ----
+  j["busy"] = turn_active_.load();
+  j["state"] = loop_state_str(state_.load());
+  j["parked"] = parked_.load();
+  j["suspendPending"] = suspend_requested_.load();
+  j["abortPending"] = abort_requested_.load();
+  j["saved"] = saved_valid_.load();
+  j["autoRound"] = current_auto_round_.load();
+  j["autoReason"] = current_auto_reason_;
+  {
+    // live_running_ is plain bool guarded by live_mu_ (the .load() above was a
+    // mistake: it is not atomic).
+    std::lock_guard<std::mutex> lk(live_mu_);
+    j["live"] = live_running_;
+  }
+  j["model"] = opts_.model;
+  j["provider"] = opts_.provider;
+  j["thinking"] = opts_.thinking;
+  j["permission"] = opts_.permission;
+  j["autoMode"] = opts_.context.auto_mode;
+  // ---- context water level ----
+  j["contextLimit"] = context_limit.load();
+  j["promptTokens"] = last_in_tokens_;
+  j["lastOutTokens"] = last_out_tokens_;
+  j["compacted"] = compact_pending_;
+  return j;
+}
+
+void AgentLoop::publish_state(bool urgent) {
+  state_dirty_.store(true);
+  flush_state_if_due(urgent);
+}
+
+// Coalesced publish: streaming calls this on every delta, but the UI only needs
+// one state frame per tick. `force` (an urgent change: send / interrupt /
+// suspend) bypasses the coalescing so the button state flips immediately.
+void AgentLoop::flush_state_if_due(bool force) {
+  if (!state_dirty_.load()) return;
+  const int64_t now = WallClock().now_ms();
+  const int64_t kEvery = 80;  // ms
+  if (!force && now - last_state_pub_ms_.load() < kEvery) return;
+  if (!state_dirty_.exchange(false)) return;
+  last_state_pub_ms_.store(now);
+  emit("state.changed", snapshot());
 }
 
 void AgentLoop::suspend() {
@@ -103,7 +177,7 @@ void AgentLoop::interrupt() {
     // saved_messages_ already holds the transcript up to the gated call; it is
     // what 继续 resumes from, so it is kept (not cleared) here.
     parked_ = true;
-    state_ = LoopState::kIdle;
+    set_state(LoopState::kIdle);
     {
       std::lock_guard<std::mutex> lk(live_mu_);
       live_running_ = false;
@@ -144,7 +218,7 @@ FsResult AgentLoop::resume_task() {
   suspend_requested_ = false;
   abort_requested_ = false;
   saved_valid_ = false;
-  state_ = LoopState::kPlanning;
+  set_state(LoopState::kPlanning);
   emit("loop.resumed", Json{{"sid", opts_.sid}, {"guidance", ""}});
   return run_loop(msgs, opts_.model, active_tools());
 }
@@ -223,7 +297,7 @@ FsResult AgentLoop::send(const std::string& text) {
   // A non-terminal `state_` with the claim in our hand is a STALE state (a
   // failed turn, an abandoned gate). Reset it and run.
   if (state_ != LoopState::kIdle && state_ != LoopState::kTurnDone) {
-    state_ = LoopState::kTurnDone;
+    set_state(LoopState::kTurnDone);
   }
   // A SUSPENDED turn is continued with the new text as guidance. Starting a
   // fresh turn here would rebuild the history from disk, which does not contain
@@ -741,7 +815,7 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
         messages->push_back(msg);
         continue;
       }
-      state_ = LoopState::kWaiting;
+      set_state(LoopState::kWaiting);
       gate_messages_ = *messages;
       gate_calls_ = calls;
       gate_index_ = last_ask;  // resume after the LAST collected ask
@@ -792,7 +866,7 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
       // Park the whole group: approving runs this call and then continues with
       // the remaining ones (they are part of the same assistant message and
       // must all be answered).
-      state_ = LoopState::kWaiting;
+      set_state(LoopState::kWaiting);
       gate_messages_ = *messages;
       gate_calls_ = calls;
       gate_index_ = i;
@@ -822,7 +896,7 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
       // keep the transcript so the user can continue.
       saved_messages_ = *messages;
       saved_valid_ = true;
-      state_ = LoopState::kTurnDone;
+      set_state(LoopState::kTurnDone);
       return tr;
     }
     // execute_tool appended to pending_tool_results_; drain it into messages.
@@ -898,7 +972,7 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
       saved_valid_ = true;
       saved_user_text_ = last_user_text_;
       parked_ = true;
-      state_ = LoopState::kIdle;
+      set_state(LoopState::kIdle);
       {
         std::lock_guard<std::mutex> lk(live_mu_);
         live_running_ = false;
@@ -928,7 +1002,7 @@ FsResult AgentLoop::approve(bool yes) {
   // Nothing was gated (ask-style wait): just leave the waiting state. Re-running
   // the model here would duplicate a request that was never blocked.
   if (gate_calls_.is_array() && gate_calls_.empty() && pending_tool_.empty()) {
-    state_ = LoopState::kPlanning;
+    set_state(LoopState::kPlanning);
     return FsResult::success();
   }
   Json messages = gate_messages_.is_array() ? gate_messages_ : saved_messages_;
@@ -958,7 +1032,7 @@ FsResult AgentLoop::approve(bool yes) {
                                    {"detail", denied.dump(2)}});
   } else {
     current_call_id_ = pending_call_id_;
-    state_ = LoopState::kToolCalling;
+    set_state(LoopState::kToolCalling);
     FsResult tr = execute_tool(pending_tool_, pending_args_);
     for (auto& res : pending_tool_results_) {
       Json body = res.contains("result") ? res["result"] : Json::object();
@@ -970,7 +1044,7 @@ FsResult AgentLoop::approve(bool yes) {
     if (!tr.ok()) {
       saved_messages_ = messages;
       saved_valid_ = true;
-      state_ = LoopState::kTurnDone;
+      set_state(LoopState::kTurnDone);
       return tr;
     }
   }
@@ -986,7 +1060,7 @@ FsResult AgentLoop::approve(bool yes) {
   gate_index_ = 0;
   gate_messages_ = Json::array();
   if (!rest.empty()) {
-    state_ = LoopState::kToolCalling;
+    set_state(LoopState::kToolCalling);
     FsResult r = run_tool_group(rest, &messages);
     if (!r.ok() || state_ == LoopState::kWaiting || state_ == LoopState::kIdle) {
       if (state_ == LoopState::kWaiting) {
@@ -1000,7 +1074,7 @@ FsResult AgentLoop::approve(bool yes) {
   // Feed everything back to the model and continue the turn.
   saved_messages_ = messages;
   saved_valid_ = true;
-  state_ = LoopState::kPlanning;
+  set_state(LoopState::kPlanning);
   return run_loop(messages, opts_.model, active_tools());
 }
 
@@ -1080,7 +1154,7 @@ FsResult AgentLoop::answer_ask(int ask_id, const std::string& selection) {
   gate_messages_ = Json::array();
   saved_messages_ = messages;
   saved_valid_ = true;
-  state_ = LoopState::kPlanning;
+  set_state(LoopState::kPlanning);
   return run_loop(messages, opts_.model, active_tools());
 }
 
@@ -1187,7 +1261,7 @@ FsResult AgentLoop::run_turn(const std::string& user_text) {
 }
 
 FsResult AgentLoop::run_turn_impl(const std::string& user_text) {
-  state_ = LoopState::kPlanning;
+  set_state(LoopState::kPlanning);
   // A stop flag from the PREVIOUS turn must not leak into this one. 中止 sets it
   // and the loop clears it when it observes it - but if the turn had already
   // parked (a gate, an idle loop), nobody was left to observe it, and the next
@@ -1445,7 +1519,7 @@ FsResult AgentLoop::fail_turn(const std::string& error) {
     persist_failed_turn(error, partial);
   } catch (...) {
   }
-  state_ = LoopState::kTurnDone;
+  set_state(LoopState::kTurnDone);
   {
     std::lock_guard<std::mutex> lk(live_mu_);
     live_running_ = false;
@@ -1504,7 +1578,7 @@ bool AgentLoop::persist_failed_turn(const std::string& error,
 }
 
 FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const Json& tools) {
-  state_ = LoopState::kPlanning;
+  set_state(LoopState::kPlanning);
   {
     // Publish the turn as "live" so a reopened tab can render the in-flight
     // answer instead of showing nothing until it lands.
@@ -1540,7 +1614,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
     saved_user_text_ = last_user_text_;
     parked_ = true;
     suspend_requested_ = false;
-    state_ = LoopState::kIdle;
+    set_state(LoopState::kIdle);
     {
       std::lock_guard<std::mutex> lk(live_mu_);
       live_running_ = false;
@@ -1566,7 +1640,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
     if (persist_live) persist_live(opts_.sid, Json{{"running", false}});
     emit("loop.interrupted", Json{{"sid", opts_.sid}, {"resumable", true},
                                   {"error", why}});
-    state_ = LoopState::kTurnDone;
+    set_state(LoopState::kTurnDone);
     return r;
   }
 
@@ -1624,7 +1698,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
       // model call in the same turn; it must not be turned into a new
       // conversation with the old turn left open.
       if (apply_steering(&messages)) {
-        state_ = LoopState::kPlanning;
+        set_state(LoopState::kPlanning);
         maybe_compact();
         ModelCallResult next;
         FsResult nr = call_model_once(messages, tools, &next);
@@ -1640,7 +1714,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
           if (persist_live) persist_live(opts_.sid, Json{{"running", false}});
           emit("loop.interrupted", Json{{"sid", opts_.sid}, {"resumable", true},
                                         {"error", why}});
-          state_ = LoopState::kTurnDone;
+          set_state(LoopState::kTurnDone);
           return nr;
         }
         result = next;
@@ -1664,7 +1738,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
                 "done and where the task stands before continuing.";
       break;
     }
-    state_ = LoopState::kToolCalling;
+    set_state(LoopState::kToolCalling);
 
     // Same call repeated verbatim: the model is stuck (usually because it never
     // saw a result). Stop the loop and end the turn with an explanation - an
@@ -1807,7 +1881,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
       if (persist_live) persist_live(opts_.sid, Json{{"running", false}});
       emit("loop.interrupted", Json{{"sid", opts_.sid}, {"resumable", true},
                                     {"error", why}});
-      state_ = LoopState::kTurnDone;
+      set_state(LoopState::kTurnDone);
       return nr;
     }
     result = next;
@@ -1980,7 +2054,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
                          {"startedAt", turn_started_ms_}, {"endedAt", ended_ms},
                          {"usage", usage}, {"autoRound", this_auto_round},
                          {"stopReason", result.stop_reason}});
-  state_ = LoopState::kTurnDone;
+  set_state(LoopState::kTurnDone);
   saved_valid_ = false;
   {
     // The answer is on disk now, so the live snapshot must stop serving it:
@@ -2069,7 +2143,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
     if (opts_.max_auto_continues <= 0 ||
         auto_continues_ < opts_.max_auto_continues) {
       ++auto_continues_;
-      state_ = LoopState::kIdle;
+      set_state(LoopState::kIdle);
       // Announce the round BEFORE it starts. Without this the next round's text
       // simply appeared under the previous answer with no marker, and the session
       // list showed nothing while it ran - the "稀里糊涂" report.
@@ -2384,7 +2458,7 @@ FsResult AgentLoop::continue_task(const std::string& guidance,
   parked_ = false;
   suspend_requested_ = false;
   abort_requested_ = false;
-  state_ = LoopState::kPlanning;
+  set_state(LoopState::kPlanning);
   emit("loop.resumed", Json{{"sid", opts_.sid}, {"guidance", guidance}});
   return run_loop(msgs, opts_.model, active_tools());
 }

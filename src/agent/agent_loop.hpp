@@ -133,6 +133,20 @@ class AgentLoop {
   // atomic: the turn runs on its own thread while the UI polls state() to paint
   // the status dot. A plain enum read there is a data race.
   LoopState state() const { return state_.load(); }
+
+  // ---- 统一状态快照 -------------------------------------------------------
+  // 状态只有一个来源：LOOP。它每次改变后发布**整份**快照，不是增量补丁。
+  //
+  // 为什么是整份：以前每个状态字段各自发一条事件（或压根不发），前端因此
+  // 只能猜测——`turn_active_` 是判忙的唯一权威，却零事件，UI 只好用 2s 看门狗
+  // 轮询；`state_` 有 11 处迁移不发事件；`loop_state()` 与 `any_running()` 甚至
+  // 用相反的判据。整份快照让“前端看到的”和“Loop 持有的”在结构上无法分叉。
+  //
+  // 发布时机：任何会改变下列字段的地方调 publish_state()。URGENT 只在“用户
+  // 刚刚操作过、必须立刻回显”时用（中止/挂起/发送），其余合并到一个 tick 内
+  // 发一次，避免流式输出把事件队列灌满。
+  Json snapshot() const;
+  void publish_state(bool urgent = false);
   bool suspend_requested() const { return suspend_requested_.load(); }
   bool has_saved_context() const { return saved_valid_.load(); }
   // A turn is IN FLIGHT. This is the ONE predicate the host uses to decide
@@ -152,20 +166,42 @@ class AgentLoop {
   // paths (see run_turn / continue_task / resume_task).
   bool begin_turn() {
     bool expected = false;
-    return turn_active_.compare_exchange_strong(expected, true);
+    bool ok = turn_active_.compare_exchange_strong(expected, true);
+    if (ok) publish_state(true);  // URGENT: the send button must flip NOW
+    return ok;
   }
-  void end_turn() { turn_active_.store(false); }
+  void end_turn() {
+    turn_active_.store(false);
+    publish_state(true);  // URGENT: nothing else tells the UI the turn ended
+  }
 
   // 会话级属性更新（FsApi 读 sessionSettings 后传入）
-  void set_permission(const std::string& perm) { opts_.permission = perm; }
+  // 每个 setter 都发布快照：这些值以前只在下一轮 send 时才被前端看到。
+  void set_permission(const std::string& perm) {
+    if (opts_.permission == perm) return;
+    opts_.permission = perm;
+    publish_state(true);
+  }
   void set_thinking_lang(const std::string& lang) { opts_.thinking_lang = lang; }
-  void set_model(const std::string& m) { opts_.model = m; }
+  void set_model(const std::string& m) {
+    if (opts_.model == m) return;
+    opts_.model = m;
+    publish_state(true);
+  }
   // The PROVIDER is part of the model's identity: two providers can serve the
   // same model id, and the request must go to the one the user picked. Empty =
   // resolve by model name (backward compatible).
-  void set_provider(const std::string& p) { opts_.provider = p; }
+  void set_provider(const std::string& p) {
+    if (opts_.provider == p) return;
+    opts_.provider = p;
+    publish_state(true);
+  }
   const std::string& provider() const { return opts_.provider; }
-  void set_thinking(const std::string& t) { opts_.thinking = t; }
+  void set_thinking(const std::string& t) {
+    if (opts_.thinking == t) return;
+    opts_.thinking = t;
+    publish_state(true);
+  }
   // The model this loop will send. Read by the host when it builds the context
   // and by subagents (which inherit the parent's model): `context().model` is
   // NOT it - a fresh loop has an empty ContextInput until set_context(), so
@@ -183,7 +219,11 @@ class AgentLoop {
     opts_.history.tools = tools;
   }
   const HistoryBuilder::Options& history_options() const { return opts_.history; }
-  void set_auto_mode(bool on) { opts_.context.auto_mode = on; }
+  void set_auto_mode(bool on) {
+    if (opts_.context.auto_mode == on) return;
+    opts_.context.auto_mode = on;
+    publish_state(true);
+  }
   void set_overfit_enabled(bool on);
   void set_cwd(const std::string& cwd) { opts_.cwd = cwd; }
   // Provider tool list (neutral). Kept on the loop so a resumed turn can reuse
@@ -198,7 +238,10 @@ class AgentLoop {
   // 上下文窗口（水位显示用）。atomic: read by the UI thread while the turn runs.
   std::atomic<int64_t> context_limit{0};
   // 用户点"压缩"/UI 提示时置位：下一轮构建 history 时强制压缩一次。
-  void request_compress() { compress_requested_.store(true); }
+  void request_compress() {
+    compress_requested_.store(true);
+    publish_state(true);
+  }
   // User-invoked `/compact`: compress the durable history NOW, with an optional
   // extra instruction woven into the summarizer prompt. Returns an error when
   // there is no history to fold or the summarizer fails.
@@ -485,17 +528,17 @@ class AgentLoop {
   FsResult call_model_once(const Json& messages, const Json& tools,
                            ModelCallResult* out);
   void emit(const std::string& event, const Json& payload);
+  void flush_state_if_due(bool force = false);
+  static bool is_state_event(const std::string& e);
   bool is_high_risk(const std::string& tool) const;
   bool needs_approval(const std::string& tool, const Json& args) const;
   // 自动模式：规划/清单未闭合则再跑一轮（有上限）
   bool should_auto_continue(std::string* why);
   // Tool list actually in force: context.tools wins, history.tools is the
-  // legacy fallback. Both the prompt index and the provider list use this.
   const Json& active_tools() const;
   // 上下文水位 + 本轮状态块
   std::string runtime_block();
   // Model-backed summary of the whole session. Empty on failure (caller falls
-  // back to the deterministic digest).
   std::string summarize_session(const std::string& material,
                                 const std::string& hint = std::string());
   // Compact the IN-MEMORY messages after a call crosses the watermark. Used
@@ -508,6 +551,18 @@ class AgentLoop {
   bool compress_durable_history(Json* rebuilt, bool force = false,
                                 const std::string& hint = std::string());
   bool compact_pending_ = false;
+
+  // ---- 统一状态快照 -------------------------------------------------------
+  // 合并发布：流式输出期间 publish_state 会被高频调用，但快照只在下一个
+  // tick 发一次。urgent=true 跳过合并（用户刚操作，必须立刻回显）。
+  // 所有 state_ 写入的唯一入口：改完立刻发布快照（80ms 合并）。原来 25 处
+  // 直接赋值里有 11 处不发任何事件，前端只能靠轮询。
+  void set_state(LoopState s) {
+    state_.store(s);
+    publish_state(false);
+  }
+  mutable std::atomic<bool> state_dirty_{false};
+  std::atomic<int64_t> last_state_pub_ms_{0};
 };
 
 }  // namespace fs
