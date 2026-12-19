@@ -14562,6 +14562,25 @@ VNodePtr UiApp::build_settings() {
       o.title = tr("自定义");
       o.desc = tr("任意接受 {query,count} 的接口");
       sp.push_back(o);
+      // 三个内置的兑底后端。google / bing 不需要 key（直接读公开结果页），
+      // 质量不如 API 后端，但胜在配了就能用；deepseek 需要 key，答案质量
+      // 好得多。后端早就支持这三个（search_backend.cpp），这里不列出来
+      // 用户根本选不到。
+      o.value = "bing";
+      o.icon = "magnifying-glass";
+      o.title = "Bing";
+      o.desc = tr("免 key，读公开结果页；质量一般但能兜底");
+      sp.push_back(o);
+      o.value = "google";
+      o.icon = "magnifying-glass";
+      o.title = "Google";
+      o.desc = tr("免 key，读公开结果页；常被要求验证，默认不推荐");
+      sp.push_back(o);
+      o.value = "deepseek";
+      o.icon = "robot";
+      o.title = "DeepSeek";
+      o.desc = tr("需要 API key，由模型自己搜索并回答");
+      sp.push_back(o);
       std::string provider = sv_str(st_.settings_values, "search.provider", "");
       body.add(comp::choice_list(sp, provider, [this](const std::string& v) {
         set_setting("search.provider", v);
@@ -14575,7 +14594,11 @@ VNodePtr UiApp::build_settings() {
               [this](const std::string& v) { set_setting("search.endpoint", v); }),
               tr("完整 URL（必填）")));
         }
-        if (provider != "searxng" && provider != "custom") {
+        // 只有真的需要 key 的后端才问 key。google / bing 是免 key 的公开
+        // 结果页，给它们一个必填感的 API key 框只会让人以为配错了。
+        const bool needs_key = (provider != "searxng" && provider != "custom" &&
+                                provider != "bing" && provider != "google");
+        if (needs_key) {
           body.add(comp::field("API key", comp::text_input(
               sv_str(st_.settings_values, "search.apiKey", ""), "…",
               [this](const std::string& v) { set_setting("search.apiKey", v); }),

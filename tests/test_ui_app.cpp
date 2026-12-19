@@ -1520,6 +1520,27 @@ FS_TEST(uiapp_history_settings_keep_only_the_threshold_knobs) {
   EXPECT_FALSE(dump_has(dom, "recentTurns"));
 }
 
+// 设置页必须列出后端支持的每一个搜索后端。
+//
+// 后端（search_backend.cpp）早就支持 google / bing / deepseek，但设置页的
+// 选项列表里没有它们 —— 用户根本选不到，于是“免 key 的兑底搜索”和
+// “DeepSeek 搜索”实际上都不存在。这类“后端支持但 UI 不暴露”的缺口只能
+// 用测试钉住。
+FS_TEST(uiapp_search_settings_offer_every_backend) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.open_modal_page("settings");
+  app.update([](AppState& s) { s.settings_nav = "network"; });
+  EXPECT_TRUE(dump_has(dom, "Bing"));
+  EXPECT_TRUE(dump_has(dom, "Google"));
+  EXPECT_TRUE(dump_has(dom, "DeepSeek"));
+  EXPECT_TRUE(dump_has(dom, "Tavily"));
+  EXPECT_TRUE(dump_has(dom, "Brave Search"));
+  EXPECT_TRUE(dump_has(dom, "SearXNG"));
+}
+
 // A settings page that only writes keys nobody reads is a lie. The browser and
 // "computer control" pages were exactly that (no driver, no mouse/keyboard
 // tools); the proxy "mode" selector was too (the network layer applies
