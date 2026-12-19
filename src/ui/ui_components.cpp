@@ -754,8 +754,12 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
   for (size_t i = 0; i < m.thoughts.size(); ++i) {
     if (!text_is_blank(m.thoughts[i].text)) { has_thought = true; break; }
   }
+  // `guidance` MUST be here too: a turn where the user injected guidance but
+  // the model has not called a tool yet (and produced no reasoning) has no
+  // other work - without this the whole work block is skipped and the guidance
+  // simply does not appear ("引导不显示").
   bool has_work = !text_is_blank(m.thinking) || has_thought || !m.tools.empty() ||
-                  !m.interim.empty() || !m.notices.empty();
+                  !m.interim.empty() || !m.notices.empty() || !m.guidance.empty();
   if (has_work) {
     int nfail = 0;
     for (size_t i = 0; i < m.tools.size(); ++i) if (!m.tools[i].ok) ++nfail;
@@ -1223,7 +1227,6 @@ H tool_block_cached(const ToolBlock& b, EventFn on_toggle,
   const size_t kMaxCachedBytes = 12 * 1024 * 1024;
   const size_t row_bytes = b.name.size() + b.summary.size() + b.detail.size() +
                            b.input.size() + b.subagent_id.size() + b.icon.size();
-  // `gen` is part of the identity: a cached VNode may only be reused while the
   // surrounding rows are CONTINUOUSLY attached. When the work fold closes, the
   // rows are exit-animated and removed; handing the same VNode back on reopen
   // made the diff think it was still in the tree, so the fold opened once and
@@ -1234,7 +1237,8 @@ H tool_block_cached(const ToolBlock& b, EventFn on_toggle,
                     std::to_string(b.detail.size()) + ":" +
                     std::to_string(b.input.size()) + ":" +
                     std::to_string(b.subagent_id.size()) + ":" +
-                    std::to_string(b.icon.size()) + "#" +
+                    std::to_string(b.icon.size()) + ":" +
+                    std::to_string(b.indent) + "#" +
                     (b.expanded ? "1" : "0") + (b.running ? "r" : "") +
                     (b.ok ? "" : "x");
   std::map<std::string, H>::iterator it = cache.find(key);
