@@ -405,7 +405,59 @@ AgentLoop& AgentHost::loop_for(const std::string& sid, bool auto_mode,
     Json cp = deps_.setting(opts.pid, "history.compressAtPct", Json(80));
     if (cp.is_number()) opts.history.compress_at_pct = static_cast<int>(cp.get<int64_t>());
   }
-  opts.event = [this](const std::string& e, const Json& p) { emit(e, p); };
+  // `state.changed` IS THE ONE STATE PUSH, and it must carry EVERYTHING the UI
+  // mirrors. The loop's own snapshot has the run state and the config; the
+  // steering queue, the checklist, the subagent list, the pending wakes and the
+  // plan document live on the HOST, so they are merged in here.
+  //
+  // Without this the UI learned them from five separate events (steering.queued,
+  // todo.updated, subagent.started/done, wake.scheduled, plan.updated) - each
+  // one a place to forget, and none of them replayed when a session is opened
+  // while the state already exists.
+  //
+  // Reads happen under the host lock; the EMIT does not. This runs on every
+  // stream tick, and delivering an event while holding the lock is the pattern
+  // that made every other session wait behind one turn's deltas.
+  opts.event = [this](const std::string& e, const Json& p) {
+    if (e != "state.changed" || !p.is_object()) {
+      emit(e, p);
+      return;
+    }
+    Json merged = p;
+    const std::string sid = jsonutil::get<std::string>(p, "sid", "");
+    if (!sid.empty()) {
+      Json steering = Json::array();
+      Json todos = Json::array();
+      Json subs = Json::array();
+      Json wakes = Json::array();
+      {
+        std::lock_guard<std::recursive_mutex> host_lock(lock());
+        std::map<std::string, SteeringQueue>::iterator sit = steering_.find(sid);
+        if (sit != steering_.end()) steering = sit->second.to_json();
+        todos = todos_.to_json(sid);
+        for (auto& r : subagents_.list_for_sid(sid)) subs.push_back(r.to_json());
+        std::vector<PendingWake> pw = wakes_.pending_for_sid(sid);
+        for (size_t i = 0; i < pw.size(); ++i) {
+          Json w = Json::object();
+          w["source"] = wake_source_str(pw[i].source);
+          w["atMs"] = pw[i].at_ms;
+          w["ref"] = pw[i].ref;
+          wakes.push_back(w);
+        }
+      }
+      merged["steering"] = steering;
+      merged["todos"] = todos;
+      merged["subagents"] = subs;
+      merged["wakes"] = wakes;
+      // The plan document is a FILE: read it outside the lock (it is a
+      // directory scan + JSON parse).
+      if (deps_.plan_get) {
+        Json plan = deps_.plan_get(sid);
+        if (plan.is_object()) merged["plan"] = plan;
+      }
+    }
+    emit(e, merged);
+  };
   opts.external_cancel = [this]() { return shutting_down_.load(); };
   auto loop = std::unique_ptr<AgentLoop>(new AgentLoop(std::move(opts)));
   loop->call_model = [this](const ModelCallRequest& req, ModelCallResult* out,

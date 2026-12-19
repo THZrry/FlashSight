@@ -12522,6 +12522,32 @@ void UiApp::apply_loop_snapshot(const std::string& sid, const Json& snap) {
     apply(st_.permission, permission);
     apply_bool(st_.auto_mode, auto_mode);
     apply_int(st_.auto_round, auto_round);
+    // THE QUEUES TRAVEL WITH THE SNAPSHOT TOO. They used to arrive only as
+    // separate events (steering.queued / todo.updated / subagent.started), so a
+    // session opened while the state already existed showed an empty guidance
+    // bar and an empty checklist until something happened to push again.
+    //
+    // Compare before writing: these are arrays, and a snapshot arrives every
+    // 80 ms during a turn.
+    if (snap.contains("steering") && snap["steering"].is_array() &&
+        st_.steering_items != snap["steering"]) {
+      st_.steering_items = snap["steering"];
+      dirty = true;
+    }
+    if (snap.contains("todos") && snap["todos"].is_array()) {
+      std::vector<AppState::TodoItem> items = parse_todo_items(snap["todos"]);
+      // TodoItem has no operator==: compare the three fields that matter.
+      bool same_todos = items.size() == st_.todos.size();
+      for (size_t i = 0; same_todos && i < items.size(); ++i) {
+        same_todos = items[i].id == st_.todos[i].id &&
+                     items[i].done == st_.todos[i].done &&
+                     items[i].task == st_.todos[i].task;
+      }
+      if (!same_todos) {
+        st_.todos = items;
+        dirty = true;
+      }
+    }
     if (dirty) render();
   } else {
     SessionView& v = views_.get_or_create(sid);
