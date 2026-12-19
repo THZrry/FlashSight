@@ -12498,24 +12498,39 @@ void UiApp::apply_loop_snapshot(const std::string& sid, const Json& snap) {
   const bool auto_mode = jsonutil::get<bool>(snap, "autoMode", false);
   const int auto_round = static_cast<int>(jsonutil::get_int(snap, "autoRound", 0));
   const bool same = (st_.active_tab == sid);
-  auto write = [&](AppState& s) {
-    if (!model.empty()) s.model = model;
-    if (!provider.empty()) s.model_provider = provider;
-    if (!thinking.empty()) s.thinking = thinking;
-    if (!permission.empty()) s.permission = permission;
-    s.auto_mode = auto_mode;
-    s.auto_round = auto_round;
+  // WRITE ONLY WHAT CHANGED, and do not repaint when nothing did.
+  //
+  // `state.changed` fires at most every 80 ms while a turn streams, and
+  // `update()` renders the whole shell. Rendering on a snapshot that carried no
+  // news is pure cost: it is a per-tick full tree diff during exactly the
+  // phase (long tool-heavy turns) where the UI must stay responsive. So compare
+  // first and only take the update() path on a real difference.
+  bool dirty = false;
+  auto apply = [&](std::string& dst, const std::string& src) {
+    if (!src.empty() && dst != src) { dst = src; dirty = true; }
+  };
+  auto apply_bool = [&](bool& dst, bool src) {
+    if (dst != src) { dst = src; dirty = true; }
+  };
+  auto apply_int = [&](int& dst, int src) {
+    if (dst != src) { dst = src; dirty = true; }
   };
   if (same) {
-    update(write);
+    apply(st_.model, model);
+    apply(st_.model_provider, provider);
+    apply(st_.thinking, thinking);
+    apply(st_.permission, permission);
+    apply_bool(st_.auto_mode, auto_mode);
+    apply_int(st_.auto_round, auto_round);
+    if (dirty) render();
   } else {
     SessionView& v = views_.get_or_create(sid);
-    if (!model.empty()) v.model = model;
-    if (!provider.empty()) v.model_provider = provider;
-    if (!thinking.empty()) v.thinking = thinking;
-    if (!permission.empty()) v.permission = permission;
-    v.auto_mode = auto_mode;
-    v.auto_round = auto_round;
+    apply(v.model, model);
+    apply(v.model_provider, provider);
+    apply(v.thinking, thinking);
+    apply(v.permission, permission);
+    apply_bool(v.auto_mode, auto_mode);
+    apply_int(v.auto_round, auto_round);
   }
 }
 
@@ -12534,16 +12549,26 @@ void UiApp::apply_loop_state(const std::string& sid, bool running, bool suspende
     v.context_compacted = compacted;
     return;
   }
-  update([&](AppState& s) {
-    s.suspended = suspended;
-    if (s.stop_pending && running) running = false;
-    if (!running) s.stop_pending = false;
-    s.turn_running = running;
-    s.context_compacted = compacted;
-    // The backend is the authority: a parked/idle loop has no auto round in
-    // flight. Clearing here also recovers from a missed turn.done/auto.halted.
-    if (!running) s.auto_round = 0;
-  });
+  // Same rule as apply_loop_snapshot: a snapshot that carried no news must not
+  // cost a full repaint. `state.changed` arrives at most every 80 ms during a
+  // turn, so rendering unconditionally here would peg the UI at 12 fps of tree
+  // diffs for no visible change.
+  bool dirty = false;
+  auto set_bool = [&](bool& dst, bool src) {
+    if (dst != src) { dst = src; dirty = true; }
+  };
+  set_bool(st_.suspended, suspended);
+  if (st_.stop_pending && running) running = false;
+  if (!running) st_.stop_pending = false;
+  set_bool(st_.turn_running, running);
+  set_bool(st_.context_compacted, compacted);
+  // The backend is the authority: a parked/idle loop has no auto round in
+  // flight. Clearing here also recovers from a missed turn.done/auto.halted.
+  if (!running && st_.auto_round != 0) {
+    st_.auto_round = 0;
+    dirty = true;
+  }
+  if (dirty) render();
   if (!running) flush_pending_now(sid);
 }
 

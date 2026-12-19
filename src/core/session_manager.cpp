@@ -226,7 +226,6 @@ FsResult SessionManager::list_sessions(const std::string& pid) const {
     arr.push_back(meta);
   }
   return FsResult::success(arr);
-  return FsResult::success(arr);
 }
 
 FsResult SessionManager::search(const std::string& query, int max_per_session,
