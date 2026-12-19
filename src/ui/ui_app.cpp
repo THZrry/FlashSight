@@ -4283,7 +4283,7 @@ VNodePtr UiApp::build_complete_menu() {
       const AppState::CommandRow& c = st_.command_menu[visible[pos]];
       H it = el("div", static_cast<int>(pos) == idx ? "complete-item sel"
                                                     : "complete-item");
-      it.add(el("span", "complete-name").text("/" + c.name));
+      if (static_cast<int>(pos) == idx) it.key("complete-sel");
       if (!c.title.empty() && c.title != c.name) {
         it.add(el("span", "complete-title").text(c.title));
       }
@@ -4307,7 +4307,7 @@ VNodePtr UiApp::build_complete_menu() {
       bool is_dir2 = st_.complete_items[i].second;
       H it = el("div", static_cast<int>(pos) == idx ? "complete-item sel"
                                                     : "complete-item");
-      it.add(el("i", is_dir2 ? "fa fa-folder" : "fa fa-file"));
+      if (static_cast<int>(pos) == idx) it.key("complete-sel");
       it.add(el("span", "complete-name").text(st_.complete_items[i].first +
                                               (is_dir2 ? "/" : "")));
       size_t n = pos;
@@ -6636,6 +6636,15 @@ void UiApp::render() {
     // before the browser paints. Doing it in a later tick is what made a return
     // visit show the top of the transcript and jump afterwards.
     split.mark_void("hist_scroll", [this] { apply_pending_history_scroll(); });
+    // Keep the keyboard-selected completion row on screen. The menu is a
+    // scrollable box (max-height 260px); without this the selection walked off
+    // the bottom and the list looked frozen — the "一直按下往下走但超过视口不会
+    // 滚动" report. One row of margin so the next item is already visible.
+    split.mark_void("complete_scroll", [this] {
+      if (st_.complete_kind == AppState::CompleteKind::kNone) return;
+      VNodePtr sel = find_by_key(tree_, "complete-sel");
+      if (sel && sel->dom.valid()) dom_.scroll_item_into_view(sel->dom);
+    });
     // drop handlers from the previous generation (ids are monotonic, so no
     // collision with the still-bound listeners of the current tree)
     std::vector<int> live;
@@ -10106,9 +10115,15 @@ VNodePtr UiApp::build_side_panel() {
     t.title = st_.side_tabs[i].title;
     t.closable = true;
     if (st_.side_tabs[i].kind == "subagents") {
+      // RUNNING count, not "every agent this session ever spawned".
+      //
+      // The badge used to count `!pending` - the rows currently in the list,
+      // which is only what arrived since the panel was opened. That number was
+      // neither the session's total nor how many are working, so it read as a
+      // random number that changed when you switched tabs.
       int n = 0;
       for (size_t k = 0; k < st_.subagents.size(); ++k) {
-        if (!st_.subagents[k].pending) ++n;
+        if (st_.subagents[k].status == "running") ++n;
       }
       t.badge = n > 0 ? n : -1;
     }
@@ -17173,15 +17188,44 @@ void UiApp::handle_drop(const std::string& kind, const std::string& value) {
     toast(tr("请先打开一个会话"));
     return;
   }
-  if (kind == "url") {
+  if (kind == "url" || kind == "text") {
     // A link IS text: it belongs in the message, where it can be read in context.
+    //
+    // Selected text dragged into the window used to fall through to the
+    // ATTACHMENT branch below (it is not a dir and not a url), so dragging a
+    // sentence to quote it added a chip called "hello world" - the "拖拽文字会被
+    // 当作附件" report. Only a real file path is an attachment.
+    std::string insert = value;
+    if (kind == "text") {
+      // A dragged file from Explorer arrives as text/plain too; that one IS an
+      // attachment. Recognise it by the shape of a path (drive letter or a
+      // leading slash / backslash) and only then treat it as a file.
+      const bool looks_path =
+          (insert.size() > 2 && insert[1] == ':' &&
+           ((insert[0] >= 'A' && insert[0] <= 'Z') ||
+            (insert[0] >= 'a' && insert[0] <= 'z'))) ||
+          (!insert.empty() && (insert[0] == '/' || insert[0] == '\\'));
+      if (looks_path) {
+        update([&](AppState& s) {
+          bool dup = false;
+          for (size_t k = 0; k < s.attachments.size(); ++k) {
+            if (s.attachments[k] == insert) dup = true;
+          }
+          if (!dup) s.attachments.push_back(insert);
+        });
+        toast(tr("已添加附件"));
+        return;
+      }
+    }
     update([&](AppState& s) {
-      if (!s.session_input.empty() && s.session_input.back() != ' ') s.session_input += ' ';
-      s.session_input += value;
+      if (!s.session_input.empty() && s.session_input.back() != ' ') {
+        s.session_input += ' ';
+      }
+      s.session_input += insert;
     });
     VNodePtr ta = find_by_key(tree_, "session-input");
     if (ta && ta->dom.valid()) dom_.set_attr(ta->dom, "value", st_.session_input);
-    toast(tr("已插入链接"));
+    toast(kind == "url" ? tr("已插入链接") : tr("已插入文本"));
     return;
   }
   // A dropped FILE is an attachment, not text: it becomes a chip like an

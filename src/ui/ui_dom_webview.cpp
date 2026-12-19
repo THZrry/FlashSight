@@ -581,6 +581,31 @@ const char* kGlueJs = R"JS(
         try { el.scrollIntoView({ block: 'start', behavior: 'auto' }); }
         catch (e) { try { el.scrollIntoView(true); } catch (e2) {} }
         return;
+      // Scroll the nearest scrollable ancestor just enough to show `el`, with
+      // ONE row of margin below. A keyboard list (the completion menu) needs
+      // this: scrolling only when the row is already clipped means the last
+      // visible row is always the one about to be lost, so the selection walks
+      // off the bottom and the list looks frozen.
+      case 'scrollItemIntoView': {
+        if (!el) return;
+        var box = el.parentElement;
+        while (box && box !== document.body) {
+          var oy = getComputedStyle(box).overflowY;
+          if (oy === 'auto' || oy === 'scroll') break;
+          box = box.parentElement;
+        }
+        if (!box || box === document.body) return;
+        var itemH = el.offsetHeight || 0;
+        var margin = itemH;
+        var top = el.offsetTop;
+        var bottom = top + itemH;
+        if (top - margin < box.scrollTop) {
+          box.scrollTop = Math.max(0, top - margin);
+        } else if (bottom + margin > box.scrollTop + box.clientHeight) {
+          box.scrollTop = bottom + margin - box.clientHeight;
+        }
+        return;
+      }
       case 'scrollPin':
         if (!el) return;
         // `a` is an ENABLE flag ("1"), not a callback id: the host keeps one
@@ -1865,6 +1890,9 @@ class WebViewDom : public IDom {
   // one-frame-behind mirror), so message anchoring falls back to pixels.
   void scroll_into_view(Node node) override {
     call("scrollIntoView", idx(node), 0, "", "");
+  }
+  void scroll_item_into_view(Node node) override {
+    call("scrollItemIntoView", idx(node), 0, "", "");
   }
   void bind_scroll_edges(Node node,
                          std::function<void(bool, bool)> cb) override {

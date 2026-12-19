@@ -146,6 +146,12 @@ class IDom {
   }
   // Put `node` at the top of its scrollable ancestor.
   virtual void scroll_into_view(Node node) { (void)node; }
+  // Scroll the nearest scrollable ancestor just enough to show `node`, keeping
+  // ONE item of margin below it. A keyboard-driven list (the composer's
+  // completion menu) uses this: scrolling only when the item is already clipped
+  // means the last visible row is always the one you are about to lose, so the
+  // selection walks off the bottom and the list looks frozen.
+  virtual void scroll_item_into_view(Node node) { (void)node; }
 
   // --- content / attributes ---
   virtual void set_text(Node node, const std::string& text) = 0;

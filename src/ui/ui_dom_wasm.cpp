@@ -122,6 +122,29 @@ EM_JS(void, fs_dom_scroll_into_view, (int node_id), {
   catch (e) { try { el.scrollIntoView(true); } catch (e2) {} }
 });
 
+// Scroll the nearest scrollable ancestor just enough to show the node, keeping
+// ONE row of margin below (see IDom::scroll_item_into_view).
+EM_JS(void, fs_dom_scroll_item_into_view, (int node_id), {
+  var el = globalThis.__fsNodes[node_id];
+  if (!el) return;
+  var box = el.parentElement;
+  while (box && box !== document.body) {
+    var oy = getComputedStyle(box).overflowY;
+    if (oy === 'auto' || oy === 'scroll') break;
+    box = box.parentElement;
+  }
+  if (!box || box === document.body) return;
+  var itemH = el.offsetHeight || 0;
+  var margin = itemH;
+  var top = el.offsetTop;
+  var bottom = top + itemH;
+  if (top - margin < box.scrollTop) {
+    box.scrollTop = Math.max(0, top - margin);
+  } else if (bottom + margin > box.scrollTop + box.clientHeight) {
+    box.scrollTop = bottom + margin - box.clientHeight;
+  }
+});
+
 EM_JS(void, fs_dom_off, (int node_id, int kind), {  var h = globalThis.__fsHandlers[node_id];
   if (h && h[kind]) {
     var el = globalThis.__fsNodes[node_id];
@@ -1579,6 +1602,9 @@ class WasmDom : public IDom {
   }
   void scroll_into_view(Node node) override {
     fs_dom_scroll_into_view(static_cast<int>(node.id));
+  }
+  void scroll_item_into_view(Node node) override {
+    fs_dom_scroll_item_into_view(static_cast<int>(node.id));
   }
 
   void set_scroll_top(Node node, int top) override {
