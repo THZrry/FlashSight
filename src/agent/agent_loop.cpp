@@ -2144,6 +2144,16 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
         auto_continues_ < opts_.max_auto_continues) {
       ++auto_continues_;
       set_state(LoopState::kIdle);
+      // SET THE ROUND BEFORE ANNOUNCING IT.
+      //
+      // `emit("auto.next")` publishes a state.changed snapshot right after it
+      // (AgentLoop::emit), and the snapshot carries `current_auto_round_`. It
+      // used to be stored hundreds of lines later, so the snapshot that
+      // accompanied the announcement still said 0 - and the UI, which applies
+      // the snapshot after the event, cleared the round it had just set. The
+      // round divider stayed but the session dot stopped spinning.
+      current_auto_round_.store(auto_continues_);
+      current_auto_reason_ = auto_why;
       // Announce the round BEFORE it starts. Without this the next round's text
       // simply appeared under the previous answer with no marker, and the session
       // list showed nothing while it ran - the "稀里糊涂" report.
@@ -2211,8 +2221,6 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
       // The nudge is the stored prompt for THIS round; mark it as a system round
       // so a reload does not present "Continue." as something the user typed.
       last_user_text_ = nudge;
-      current_auto_round_.store(auto_continues_);
-      current_auto_reason_ = auto_why;
       turn_started_ms_ = WallClock().now_ms();
       // Hand the next round to the run_loop() trampoline instead of recursing.
       auto_pending_ = true;
