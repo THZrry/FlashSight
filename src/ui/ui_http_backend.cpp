@@ -143,6 +143,20 @@ EM_JS(void, fs_api_sse_close, (), {
   }
 });
 
+// Build the stream URL. EventSource cannot set request headers, so the token
+// the page keeps for fetch() has no way to reach /api/stream that way - the
+// remote page's stream was rejected with 401 and the SSE error handler reported
+// a dead connection right after startup. The server accepts ?token= on that one
+// endpoint for exactly this reason.
+EM_JS(void, fs_api_sse_url, (const char* base, char* out, int cap), {
+  var url = UTF8ToString(base);
+  try {
+    var t = (typeof window.__fsToken === 'function') ? window.__fsToken() : '';
+    if (t) url += (url.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(t);
+  } catch (e) {}
+  stringToUTF8(url, out, cap);
+});
+
 // One SSE frame, dispatched to the UI subscribers. Same shape as one element of
 // the polling response, so the app side does not care which transport is used.
 // (Defined after HttpBackend: it needs the complete type.)
@@ -206,14 +220,25 @@ class HttpBackend : public IUiBackend {
   void poll() override {
     if (!sse_started_) {
       sse_started_ = true;
-      fs_api_sse_open("/api/stream");
+      char url[512];
+      fs_api_sse_url("/api/stream", url, static_cast<int>(sizeof(url)));
+      fs_api_sse_open(url);
     }
   }
-
   // diagnostics (debug export)
   int subscriber_count() const { return static_cast<int>(subs_.size()); }
   int64_t last_event_id() const { return last_event_id_; }
   int delivered() const { return delivered_; }
+
+  // The page's login flow can finish AFTER this stream opened (the first pump
+  // tick runs while the password gate is still up). That attempt carried no
+  // token, was answered 401, and EventSource keeps retrying the SAME url - so a
+  // remote page stayed offline after a successful login. The page calls
+  // fs_api_sse_reopen() once a token exists: close and reopen with it.
+  void reopen_stream() {
+    sse_started_ = false;
+    poll();
+  }
 
  private:
   std::map<int, BackendDone> pending_;
@@ -222,6 +247,19 @@ class HttpBackend : public IUiBackend {
   int delivered_ = 0;
   bool sse_started_ = false;
 };
+
+// The page's login flow can finish AFTER the backend opened its stream (the
+// stream is opened by the first pump tick, which runs while the password gate is
+// still up). That first attempt carried no token, was answered 401, and
+// EventSource keeps retrying the SAME url - so a remote page stayed offline
+// after a successful login. The page calls this once a token exists: close and
+// reopen with the token in the query string.
+extern "C" EMSCRIPTEN_KEEPALIVE void fs_api_sse_reopen() {
+  if (!g_backend) return;
+  HttpBackend* b = static_cast<HttpBackend*>(g_backend);
+  fs_api_sse_close();
+  b->reopen_stream();
+}
 
 extern "C" EMSCRIPTEN_KEEPALIVE void fs_api_sse_event(const char* json) {
   if (!g_backend || !json) return;

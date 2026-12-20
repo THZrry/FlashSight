@@ -236,11 +236,20 @@ void UiServer::configure(httplib::Server& svr) {
       }
       std::string auth = req.get_header_value("Authorization");
       const std::string prefix = "Bearer ";
-      if (auth.size() > prefix.size() &&
-          auth.compare(0, prefix.size(), prefix) == 0 &&
-          impl_->valid_token_locked(auth.substr(prefix.size()))) {
+      bool ok = auth.size() > prefix.size() &&
+                auth.compare(0, prefix.size(), prefix) == 0 &&
+                impl_->valid_token_locked(auth.substr(prefix.size()));
+      // EventSource cannot send request headers, so the page's event stream
+      // authenticates with ?token=. Accept it ONLY on the stream endpoint: every
+      // other route keeps the header requirement, which is why a token in a URL
+      // (and therefore in a proxy log) cannot be replayed against data routes.
+      if (!ok && req.path == "/api/stream" && req.has_param("token")) {
+        ok = impl_->valid_token_locked(req.get_param_value("token"));
+      }
+      if (ok) {
         return httplib::Server::HandlerResponse::Unhandled;
-      }      res.status = 401;
+      }
+      res.status = 401;
       res.set_header("WWW-Authenticate", "Bearer");
       res.set_content("{\"ok\":false,\"code\":\"unauthorized\","
                       "\"message\":\"password required\"}",

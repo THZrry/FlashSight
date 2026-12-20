@@ -9,6 +9,9 @@
 #include <emscripten.h>
 #include <emscripten/eventloop.h>
 
+#include <cstdio>
+#include <exception>
+
 namespace fs {
 namespace ui {
 
@@ -34,13 +37,41 @@ void fs_ui_term_tick(void* /*user_data*/) {
 }  // namespace
 
 // Called from index.html once the wasm runtime is ready.
-extern "C" EMSCRIPTEN_KEEPALIVE void fs_ui_start() {
-  if (g_app) return;
-  IDom* dom = make_platform_dom();
-  g_state = AppState::make();
-  g_backend = make_platform_backend();
-  g_app = new UiApp(*dom, g_state, g_backend);
-  g_app->mount();
+//
+// Returns 0 on success and a non-zero code on failure. It must NOT let an
+// exception escape: emscripten turns a C++ exception into a JS CppException,
+// which has no `message`, and the page's window.onerror then printed the
+// useless "Uncaught [object Object]" a remote user reported. The reason is
+// written into g_last_error so the page can show something actionable.
+extern "C" EMSCRIPTEN_KEEPALIVE const char* fs_ui_last_error();
+
+namespace {
+char g_last_error[512] = {0};
+}  // namespace
+
+extern "C" EMSCRIPTEN_KEEPALIVE const char* fs_ui_last_error() {
+  return g_last_error;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int fs_ui_start() {
+  if (g_app) return 0;
+  g_last_error[0] = '\0';
+  try {
+    IDom* dom = make_platform_dom();
+    g_state = AppState::make();
+    g_backend = make_platform_backend();
+    g_app = new UiApp(*dom, g_state, g_backend);
+    g_app->mount();
+  } catch (const std::exception& e) {
+    std::snprintf(g_last_error, sizeof(g_last_error), "%s", e.what());
+    g_app = nullptr;
+    return 1;
+  } catch (...) {
+    std::snprintf(g_last_error, sizeof(g_last_error),
+                  "unknown exception during mount");
+    g_app = nullptr;
+    return 2;
+  }
   // Event pump. One non-overlapping local request per tick, and it is what makes
   // a streamed reply appear token by token: at 250ms the text arrived in visible
   // lumps, so the cadence is now ~8/sec.
@@ -48,6 +79,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void fs_ui_start() {
   // The terminal gets its own, much tighter cadence (~20/sec). It is a no-op
   // unless the drawer is open on a running terminal, so the idle cost is zero.
   emscripten_set_interval(fs_ui_term_tick, 50, nullptr);
+  return 0;
 }
 
 // Switch top-level tab by id ("home", "settings", "s1"...).

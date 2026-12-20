@@ -70,12 +70,60 @@
     }
     box.textContent = String(msg || 'unknown error');
   }
+  // A thrown value is not necessarily an Error. Emscripten hands C++ exceptions
+  // to JS as a CppException object with no `message`, and `'' + obj` prints
+  // "[object Object]" - which is exactly the useless "startup error: Uncaught
+  // [object Object]" a remote user saw. Produce something actionable instead:
+  // the exception pointer, then whatever numeric/string fields exist.
+  function describe(err) {
+    if (err === null || err === undefined) return 'unknown error';
+    if (typeof err === 'string') return err;
+    if (err instanceof Error) return err.message || String(err);
+    try {
+      // A C++ exception arrives as emscripten's CppException, which is NOT an
+      // Error (it has only `excPtr`). getExceptionMessage is the runtime's own
+      // decoder: it reads the thrown object's type and what() out of the wasm
+      // heap and frees the string. Without it the page could only ever say
+      // "[object Object]".
+      if (err.excPtr !== undefined) {
+        if (typeof Module !== 'undefined' && Module.getExceptionMessage) {
+          try {
+            var info = Module.getExceptionMessage(err.excPtr);
+            var what = (info && info[1]) || '';
+            var type = (info && info[0]) || '';
+            if (type || what) {
+              return 'C++ exception: ' + (type ? type + ': ' : '') + what;
+            }
+          } catch (e2) {}
+        }
+        return 'C++ exception (excPtr=' + err.excPtr + '); check the browser ' +
+               'console for the wasm stack';
+      }
+      if (err.message) return String(err.message);
+      var parts = [];
+      for (var k in err) {
+        if (!Object.prototype.hasOwnProperty.call(err, k)) continue;
+        var v = err[k];
+        if (typeof v === 'string' || typeof v === 'number' ||
+            typeof v === 'boolean') {
+          parts.push(k + '=' + v);
+        }
+      }
+      if (parts.length) return parts.join(', ');
+      var keys = Object.keys(err);
+      return keys.length ? 'object{' + keys.join(',') + '}' : 'object{}';
+    } catch (e) {
+      return 'unprintable error';
+    }
+  }
+  window.__fsDescribeError = describe;
   window.addEventListener('error', function (e) {
-    showFatal('FlashSight startup error: ' + (e.message || e.type) +
+    showFatal('FlashSight startup error: ' +
+              describe(e.error || e.message || e.type) +
               (e.filename ? ' @ ' + e.filename + ':' + e.lineno : ''));
   });
   window.addEventListener('unhandledrejection', function (e) {
-    showFatal('FlashSight promise error: ' + (e.reason && e.reason.message || e.reason));
+    showFatal('FlashSight promise error: ' + describe(e.reason));
   });
 
   // ---- token plumbing -----------------------------------------------------
@@ -138,13 +186,39 @@
     }
     window.__fsUiStarted = true;
     try {
-      window.Module._fs_ui_start();
+      var rc = window.Module._fs_ui_start();
+      if (rc) {
+        window.__fsUiStarted = false;
+        var why = '';
+        try {
+          if (window.Module._fs_ui_last_error) {
+            why = UTF8ToString(window.Module._fs_ui_last_error());
+          }
+        } catch (e3) {}
+        showFatal('UI start failed (code ' + rc + ')' + (why ? ': ' + why : ''));
+      }
     } catch (e) {
-      showFatal('UI start failed: ' + ((e && e.message) || e));
-      throw e;
+      // Do NOT rethrow. `throw e` re-raised the CppException into the window's
+      // error handler, which is what printed "Uncaught [object Object]" on top
+      // of the real message. The box below already says what happened.
+      window.__fsUiStarted = false;
+      showFatal('UI start failed: ' + describe(e));
     }
   }
   window.__fsStartApp = startApp;
+
+  // The stream is opened by the first pump tick, which may run before a token
+  // exists (the password gate / the auth probe are asynchronous). That attempt
+  // carries no token and is answered 401, and EventSource keeps retrying the
+  // SAME url - so a remote page stayed offline after a successful login. Close
+  // and reopen it whenever a token becomes available.
+  function reopenStream() {
+    try {
+      if (window.Module && window.Module._fs_api_sse_reopen) {
+        window.Module._fs_api_sse_reopen();
+      }
+    } catch (e) {}
+  }
 
   form.addEventListener('submit', function (ev) {
     ev.preventDefault();
@@ -160,6 +234,7 @@
         if (j && j.ok) {
           token = (j.data && j.data.token) || '';
           try { sessionStorage.setItem(TOKEN_KEY, token); } catch (e) {}
+          reopenStream();
           startApp();
         } else {
           showGate('密码不正确');
@@ -177,6 +252,9 @@
     .then(function (j) {
       var d = (j && j.data) || {};
       if (!d.required || d.authed) {
+        // A stored token that is still valid: the stream may already have been
+        // opened without it (page reloaded into the gate, then accepted).
+        if (token) reopenStream();
         startApp();
       } else {
         showGate('');

@@ -559,9 +559,9 @@ target("fs_ui_wasm")
     set_extension(".js")
     add_ldflags("-lembind", "-sALLOW_MEMORY_GROWTH=1", "-sDISABLE_EXCEPTION_CATCHING=0",
                 "--no-entry", {force = true})
-    add_ldflags("-sEXPORTED_FUNCTIONS=_fs_ui_start,_fs_ui_show,_fs_ui_fire_event,_fs_ui_fire,_fs_ui_drop,_fs_ui_split,_fs_ui_vsplit,_fs_ui_key,_fs_ui_key_input,_fs_ui_cell_size,_fs_ui_file_pick,_fs_ui_scroll_pin,_fs_ui_scroll_edges,_fs_ui_timeout,_fs_api_done,_fs_api_sse_event,_fs_ui_backend_debug,_fs_ui_debug,_malloc,_free",
+    add_ldflags("-sEXPORTED_FUNCTIONS=_fs_ui_start,_fs_ui_last_error,_fs_ui_show,_fs_ui_fire_event,_fs_ui_fire,_fs_ui_drop,_fs_ui_split,_fs_ui_vsplit,_fs_ui_key,_fs_ui_key_input,_fs_ui_cell_size,_fs_ui_file_pick,_fs_ui_scroll_pin,_fs_ui_scroll_edges,_fs_ui_timeout,_fs_api_done,_fs_api_sse_event,_fs_api_sse_reopen,_fs_ui_backend_debug,_fs_ui_debug,_malloc,_free",
                 {force = true})
-    add_ldflags("-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,UTF8ToString,stringToUTF8,lengthBytesUTF8",
+    add_ldflags("-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,UTF8ToString,stringToUTF8,lengthBytesUTF8,getExceptionMessage",
                 {force = true})
     -- Nothing to pack here: the packing runs in fs_ui's before_build (see there
     -- for why after_build here was too late to invalidate fs_ui's sources).
