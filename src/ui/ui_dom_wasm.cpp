@@ -82,7 +82,30 @@ EM_JS(void, fs_dom_boot, (), {
     document.addEventListener('auxclick', function (ev) {
       if (ev.button === 1) ev.preventDefault();
     }, true);
-    // A vertical wheel over the tab strip scrolls it SIDEWAYS: the strip is the
+    // Text selection helpers. Both adapters need the same two questions:
+    // "is this point inside the current selection?" (asked on contextmenu, to
+    // decide whether the menu offers a styled copy) and "drop the selection"
+    // (asked when the press landed outside it).
+    globalThis.__fsSelectionAt = function (x, y) {
+      try {
+        var sel = window.getSelection ? window.getSelection() : null;
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+        for (var i = 0; i < sel.rangeCount; ++i) {
+          var rects = sel.getRangeAt(i).getClientRects();
+          for (var r = 0; r < rects.length; ++r) {
+            var b = rects[r];
+            if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return true;
+          }
+        }
+        return false;
+      } catch (e) { return false; }
+    };
+    globalThis.__fsClearSelection = function () {
+      try {
+        var sel = window.getSelection ? window.getSelection() : null;
+        if (sel && sel.removeAllRanges) sel.removeAllRanges();
+      } catch (e) {}
+    };
     // only horizontally scrolling bar in the app, and a wheel is all most mice
     // have. Horizontal wheels / trackpads keep their native behaviour.
     document.addEventListener('wheel', function (ev) {
@@ -247,8 +270,15 @@ EM_JS(void, fs_dom_bind, (int node_id, int kind, int hid), {
         }
       } else if (name === 'contextmenu') {
         // The menu opens AT the pointer, so the value is "x\ty" in viewport
-        // coordinates (every other event sends the element's text).
-        v = String(evt.clientX | 0) + "\t" + String(evt.clientY | 0);
+        // coordinates (every other event sends the element's text). The third
+        // field says whether the press landed INSIDE the current text
+        // selection: only then does the menu offer a styled "copy selection".
+        // A press anywhere else DROPS the selection first, which is what every
+        // native app does - and what the user asked for ("其他地方取消选中并弹出菜单").
+        var inside = globalThis.__fsSelectionAt(evt.clientX, evt.clientY) ? 1 : 0;
+        if (!inside) globalThis.__fsClearSelection();
+        v = String(evt.clientX | 0) + "\t" + String(evt.clientY | 0) + "\t" +
+            inside;
       } else if (name === 'click' && evt.target && evt.target.closest) {
         // A markdown link: report its TARGET, not the label. The anchor carries
         // data-href and no real href (a real one would navigate the app window
@@ -985,6 +1015,40 @@ EM_JS(void, fs_dom_copy_text, (const char* text), {
   }
 });
 
+// Copy the current selection WITH its formatting. navigator.clipboard.write with
+// a ClipboardItem is the only web API that puts text/html on the clipboard, and
+// it needs a secure context (http://127.0.0.1 counts) plus a user gesture (the
+// menu click is one). Returns 0 when there is no selection or the API is
+// missing, so the caller falls back to copying plain text.
+EM_JS(int, fs_dom_copy_selection, (), {
+  try {
+    var sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return 0;
+    var range = sel.getRangeAt(0);
+    var frag = range.cloneContents();
+    var box = document.createElement('div');
+    box.appendChild(frag);
+    var html = box.innerHTML;
+    var plain = sel.toString();
+    if (!html && !plain) return 0;
+    if (navigator.clipboard && navigator.clipboard.write &&
+        typeof ClipboardItem === 'function') {
+      var item = new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([plain], { type: 'text/plain' })
+      });
+      navigator.clipboard.write([item]).catch(function () {
+        // The styled write can be refused (permission); plain text still works.
+        if (plain && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(plain).catch(function () {});
+        }
+      });
+      return 1;
+    }
+    return 0;
+  } catch (e) { return 0; }
+});
+
 // Run a browser edit command against the focused field. The app draws its own
 // context menu over text fields (the native one is suppressed), so cut / copy /
 // paste / select-all have to be reachable from a menu item.
@@ -1618,10 +1682,10 @@ class WasmDom : public IDom {
   int client_height(Node node) override {
     return fs_dom_client_height(static_cast<int>(node.id));
   }
-
   void copy_text(const std::string& text) override {
     fs_dom_copy_text(text.c_str());
   }
+  bool copy_selection() override { return fs_dom_copy_selection() != 0; }
   void open_url(const std::string& url) override {
     // A new tab is the browser equivalent of "open in the system browser".
     emscripten::val::global("window").call<emscripten::val>(

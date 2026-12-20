@@ -4113,6 +4113,10 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
   pointer-events: auto;
   display: flex; flex-direction: column;
   animation: anim-pop .1s ease-out;
+  /* The menu itself must never become part of a selection: pressing an item is
+     a press outside the copied text, and a drag across the labels would leave a
+     stray selection behind after the menu closes. */
+  user-select: none;
 }
 .ctx-item {
   display: flex; align-items: center; gap: 8px;

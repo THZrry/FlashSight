@@ -174,6 +174,31 @@ const char* kGlueJs = R"JS(
     if (ev.button === 1) ev.preventDefault();
   }, true);
 
+  // Text selection helpers. Both adapters need the same two questions: "is this
+  // point inside the current selection?" (asked on contextmenu, to decide
+  // whether the menu offers a styled copy) and "drop the selection" (asked when
+  // the press landed outside it).
+  globalThis.__fsSelectionAt = function (x, y) {
+    try {
+      var sel = window.getSelection ? window.getSelection() : null;
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+      for (var i = 0; i < sel.rangeCount; ++i) {
+        var rects = sel.getRangeAt(i).getClientRects();
+        for (var r = 0; r < rects.length; ++r) {
+          var b = rects[r];
+          if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return true;
+        }
+      }
+      return false;
+    } catch (e) { return false; }
+  };
+  globalThis.__fsClearSelection = function () {
+    try {
+      var sel = window.getSelection ? window.getSelection() : null;
+      if (sel && sel.removeAllRanges) sel.removeAllRanges();
+    } catch (e) {}
+  };
+
   // A vertical wheel over the tab strip scrolls it SIDEWAYS: the strip is the
   // only horizontally scrolling bar in the app, and a wheel is all most mice
   // have. Horizontal wheels / trackpads keep their native behaviour.
@@ -317,7 +342,12 @@ const char* kGlueJs = R"JS(
     // viewport coordinates. Sending the element's text (what every other event
     // does) gave the menu no position to open at.
     if (name === 'contextmenu') {
-      return String(evt.clientX | 0) + '\t' + String(evt.clientY | 0);
+      // The third field says whether the press landed INSIDE the current text
+      // selection: only then does the menu offer a styled "copy selection". A
+      // press anywhere else DROPS the selection first, as in every native app.
+      var inside = globalThis.__fsSelectionAt(evt.clientX, evt.clientY) ? 1 : 0;
+      if (!inside) globalThis.__fsClearSelection();
+      return String(evt.clientX | 0) + '\t' + String(evt.clientY | 0) + '\t' + inside;
     }
     // A markdown link reports its TARGET, not its label. The anchor carries
     // data-href and no real href (a real one would navigate the window away from
@@ -918,28 +948,36 @@ const char* kGlueJs = R"JS(
           post('fs_ui_key', [mods + k]);
         });
         return;
-      case 'copy':
-        // execCommand FIRST (synchronous, works without a clipboard permission
-        // prompt); the async API's rejection was unhandled before, so a failed
-        // writeText left the button doing nothing.
+      case 'copySelection':
+        // Copy the selection WITH formatting. navigator.clipboard.write with a
+        // ClipboardItem is the only API that puts text/html on the clipboard;
+        // the plain-text path is the fallback when the engine refuses.
         (function () {
-          var ok = false;
-          try {
-            var ta = document.createElement('textarea');
-            ta.value = a;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.focus();
-            ta.select();
-            ok = document.execCommand('copy');
-            document.body.removeChild(ta);
-          } catch (e) {}
-          if (!ok && navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(a).catch(function () {});
+          var sel = window.getSelection ? window.getSelection() : null;
+          if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+          var box = document.createElement('div');
+          box.appendChild(sel.getRangeAt(0).cloneContents());
+          var html = box.innerHTML;
+          var plain = sel.toString();
+          if (navigator.clipboard && navigator.clipboard.write &&
+              typeof ClipboardItem === 'function') {
+            try {
+              var item = new ClipboardItem({
+                'text/html': new Blob([html], { type: 'text/html' }),
+                'text/plain': new Blob([plain], { type: 'text/plain' })
+              });
+              navigator.clipboard.write([item]).catch(function () {
+                if (plain && navigator.clipboard.writeText) {
+                  navigator.clipboard.writeText(plain).catch(function () {});
+                }
+              });
+              return;
+            } catch (e) {}
           }
+          if (plain) post('fs_ui_copy_plain', [plain]);
         })();
         return;
+      case 'copy':
       case 'execEdit':
         // Runs a browser edit command against the field the menu was opened on.
         // The app draws its own menu over text fields, so cut/copy/paste/
@@ -1928,6 +1966,12 @@ class WebViewDom : public IDom {
 
   // ---- clipboard / files -------------------------------------------------
 
+  bool copy_selection() override {
+    // The styled write happens in JS (ClipboardItem); a plain fallback comes
+    // back through fs_ui_copy_plain -> on_copy_plain -> copy_text().
+    call("copySelection", 0, 0, "", "");
+    return true;
+  }
   void copy_text(const std::string& text) override {
 #ifdef _WIN32
     // Copy in-process. The JS path used navigator.clipboard.writeText (a
@@ -2513,6 +2557,18 @@ void cb_global_key(const char* /*id*/, const char* req, void* /*arg*/) {
   }
 }
 
+// The styled clipboard write was refused; the engine handed back the plain text
+// so the host can put it on the clipboard itself (WebView2 cannot do it from a
+// script-initiated path).
+void cb_copy_plain(const char* /*id*/, const char* req, void* /*arg*/) {
+  WebViewDom* d = WebViewDom::g_dom;
+  if (!d) return;
+  try {
+    Json j = Json::parse(req ? req : "[]");
+    d->copy_text(arg_str(j, 0));
+  } catch (...) {
+  }
+}
 void cb_window_resize(const char* /*id*/, const char* req, void* /*arg*/) {
   WebViewDom* d = WebViewDom::g_dom;
   if (!d) return;
@@ -2540,6 +2596,7 @@ void WebViewDom::install_bindings() {
   webview_bind(w_, "fs_ui_file_pick", cb_file_pick, nullptr);
   webview_bind(w_, "fs_ui_key", cb_global_key, nullptr);
   webview_bind(w_, "fs_ui_resize", cb_window_resize, nullptr);
+  webview_bind(w_, "fs_ui_copy_plain", cb_copy_plain, nullptr);
 }
 
 }  // namespace

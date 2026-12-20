@@ -561,6 +561,16 @@ class WhaleDom : public IDom {
     // copy works even though the engine has no element value/selection API.
     whaleui_clipboard_set_text(text.c_str());
   }
+  bool copy_selection() override {
+    // WhaleUI's clipboard is plain text only (no HTML flavour), but it DOES
+    // expose the window selection, so the styled path degrades to copying the
+    // selected text rather than to copying the whole message.
+    if (!win_) return false;
+    const char* sel = whaleui_window_selected_text(win_);
+    if (!sel || !*sel) return false;
+    whaleui_clipboard_set_text(sel);
+    return true;
+  }
   void open_url(const std::string& url) override {
 #ifdef _WIN32
     std::system(("start \"\" \"" + url + "\"").c_str());

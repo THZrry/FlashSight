@@ -343,6 +343,28 @@ std::string itos(int v) {
   return std::string(buf);
 }
 
+// "<x>\t<y>[\t<selected>]" - the wire format every adapter uses for a
+// context-menu event. The third field is optional (the WhaleUI adapter has no
+// selection API) and says whether the press landed inside a text selection.
+struct CtxHit {
+  int x = 0;
+  int y = 0;
+  bool selected = false;
+};
+CtxHit parse_ctx_hit(const std::string& v) {
+  CtxHit h;
+  size_t t1 = v.find('\t');
+  if (t1 == std::string::npos) return h;
+  h.x = std::atoi(v.substr(0, t1).c_str());
+  size_t t2 = v.find('\t', t1 + 1);
+  if (t2 == std::string::npos) {
+    h.y = std::atoi(v.substr(t1 + 1).c_str());
+    return h;
+  }
+  h.y = std::atoi(v.substr(t1 + 1, t2 - t1 - 1).c_str());
+  h.selected = v.substr(t2 + 1) == "1";
+  return h;
+}
 // Cut text for DISPLAY at a UTF-8 character boundary. Half a CJK character is
 // invalid UTF-8, and these strings go straight to the DOM adapter (which
 // re-encodes them), so a cut inside a sequence paints a replacement glyph.
@@ -893,7 +915,6 @@ AppState AppState::make() {
   // project/session/terminal/subagent lists are loaded from the backend
   return s;
 }
-
 // ===========================================================================
 // UiApp
 // ===========================================================================
@@ -7358,19 +7379,17 @@ H UiApp::build_tab_strip() {
       [this](const std::string& k) { close_tab(k); },
       [this](const std::string&) { open_new_tab(); },
       [this](const std::string& v) {
-    // "<tabKey>\t<x>\t<y>" - the key is prepended by tab_strip because one
-    // handler serves every tab.
+    // "<tabKey>\t<x>\t<y>\t<selected>" - the key is prepended by tab_strip
+    // because one handler serves every tab.
     size_t t1 = v.find('\t');
     if (t1 == std::string::npos) return;
     std::string key = v.substr(0, t1);
-    size_t t2 = v.find('\t', t1 + 1);
-    int x = std::atoi(v.substr(t1 + 1, t2 == std::string::npos ? std::string::npos
-                                                               : t2 - t1 - 1).c_str());
-    int y = t2 == std::string::npos ? 0 : std::atoi(v.substr(t2 + 1).c_str());
+    CtxHit hit = parse_ctx_hit(v.substr(t1 + 1));
     update([&](AppState& s) {
       s.ctx_open = true;
-      s.ctx_x = x;
-      s.ctx_y = y;
+      s.ctx_x = hit.x;
+      s.ctx_y = hit.y;
+      s.ctx_has_selection = hit.selected;
       s.ctx_kind = "tab";
       s.ctx_id = key;
     });
@@ -7714,13 +7733,12 @@ VNodePtr UiApp::build_nav_rail() {
       });
       // Right-click a session in the rail: same menu as the project card row.
       row.on(EventKind::kContextMenu, [this, sid](const std::string& v) {
-        size_t t = v.find('\t');
-        int x = std::atoi(v.substr(0, t).c_str());
-        int y = t == std::string::npos ? 0 : std::atoi(v.substr(t + 1).c_str());
+        CtxHit hit = parse_ctx_hit(v);
         update([&](AppState& s2) {
           s2.ctx_open = true;
-          s2.ctx_x = x;
-          s2.ctx_y = y;
+          s2.ctx_x = hit.x;
+          s2.ctx_y = hit.y;
+          s2.ctx_has_selection = hit.selected;
           s2.ctx_kind = "session";
           s2.ctx_id = sid;
         });
@@ -8277,13 +8295,12 @@ VNodePtr UiApp::build_home_projects() {
       // conventional path, and with the browser menu suppressed it would
       // otherwise do nothing.
       row.on(EventKind::kContextMenu, [this, sid](const std::string& v) {
-        size_t t = v.find('\t');
-        int x = std::atoi(v.substr(0, t).c_str());
-        int y = t == std::string::npos ? 0 : std::atoi(v.substr(t + 1).c_str());
+        CtxHit hit = parse_ctx_hit(v);
         update([&](AppState& s2) {
           s2.ctx_open = true;
-          s2.ctx_x = x;
-          s2.ctx_y = y;
+          s2.ctx_x = hit.x;
+          s2.ctx_y = hit.y;
+          s2.ctx_has_selection = hit.selected;
           s2.ctx_kind = "session";
           s2.ctx_id = sid;
         });
@@ -8921,22 +8938,18 @@ VNodePtr UiApp::build_session() {
       if (i >= 0) turn_action(static_cast<size_t>(i), v);
     },
                                [this, uid](const std::string& v) {
-      // "<x>\t<y>" from the DOM adapter. The menu content depends on WHAT was
-      // clicked, so the message body and its turn id are captured here - the
-      // menu itself only knows the state fields.
+      // "<x>\t<y>\t<selected>" from the DOM adapter. The menu content depends on
+      // WHAT was clicked, so the message body and its turn id are captured here
+      // - the menu itself only knows the state fields.
       int i = find_message_by_uid(uid);
       if (i < 0) return;
-      int x = 0, y = 0;
-      size_t tab = v.find('\t');
-      if (tab != std::string::npos) {
-        x = std::atoi(v.substr(0, tab).c_str());
-        y = std::atoi(v.substr(tab + 1).c_str());
-      }
+      CtxHit hit = parse_ctx_hit(v);
       comp::ChatMsg m = st_.messages[static_cast<size_t>(i)];
       update([&](AppState& s) {
         s.ctx_open = true;
-        s.ctx_x = x;
-        s.ctx_y = y;
+        s.ctx_x = hit.x;
+        s.ctx_y = hit.y;
+        s.ctx_has_selection = hit.selected;
         s.ctx_kind = "message";
         s.ctx_id = m.turn_id;
         s.ctx_label = m.text;
@@ -9162,13 +9175,15 @@ VNodePtr UiApp::build_session() {
   // app's own edit menu. The browser's menu is suppressed globally, so without
   // this a right-click in the input did nothing at all.
   comp_box.on(EventKind::kContextMenu, [this](const std::string& v) {
-    size_t t = v.find('\t');
-    int x = std::atoi(v.substr(0, t).c_str());
-    int y = t == std::string::npos ? 0 : std::atoi(v.substr(t + 1).c_str());
+    CtxHit hit = parse_ctx_hit(v);
     update([&](AppState& s) {
       s.ctx_open = true;
-      s.ctx_x = x;
-      s.ctx_y = y;
+      s.ctx_x = hit.x;
+      s.ctx_y = hit.y;
+      // A selection inside the textarea is handled by the edit commands
+      // (cut/copy/paste) below, not by the styled page-selection path, so the
+      // flag is cleared here on purpose.
+      s.ctx_has_selection = false;
       s.ctx_kind = "composer";
       s.ctx_id.clear();
       s.ctx_label.clear();
@@ -15226,10 +15241,26 @@ VNodePtr UiApp::build_overlays() {
     };
     auto sep = [&]() { menu.add(el("div", "ctx-sep")); };
 
+    // A press INSIDE an existing selection gets the styled copy first: the user
+    // picked specific text, and "copy" must mean that text WITH its formatting
+    // (headings, bold, code) rather than the message's raw source. The plain
+    // "copy whole message" item stays below it. This is the one item that is
+    // not per-kind: a selection can span any message, tab label or the sidebar.
+    if (st_.ctx_has_selection) {
+      item(tr("复制选中内容"), "clipboard", [this]() {
+        if (!dom_.copy_selection()) {
+          toast(tr("没有选中内容"));
+          return;
+        }
+        toast(tr("已复制"));
+      });
+      sep();
+    }
+
     if (st_.ctx_kind == "message") {
       std::string text = st_.ctx_label;   // the message body, captured on click
       std::string turn_id = st_.ctx_id;
-      item(tr("复制"), "copy", [this, text]() {
+      item(tr("复制整条消息"), "copy", [this, text]() {
         dom_.copy_text(text);
         toast(tr("已复制"));
       });

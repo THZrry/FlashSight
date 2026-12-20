@@ -1260,6 +1260,11 @@ const Entry kEnTable[] = {
     {"第三方引用", "Third-party"},
     {"库名称", "Library"},
     {"开源地址", "Source"},
+
+    // ---- 右键菜单 ----
+    {"复制选中内容", "Copy selection"},
+    {"复制整条消息", "Copy whole message"},
+    {"没有选中内容", "Nothing is selected"},
 };
 
 const int kEnCount = static_cast<int>(sizeof(kEnTable) / sizeof(kEnTable[0]));

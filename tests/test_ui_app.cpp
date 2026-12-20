@@ -176,6 +176,26 @@ static int click_hid_in(const VNodePtr& n, const std::string& cls,
   return 0;
 }
 
+// First handler of the given event kind on the first node carrying `cls`.
+// Context-menu handlers are the only consumers; unlike buttons they are bound
+// to a container (the message wrapper), not to something with a label.
+static int ctx_hid_in(const VNodePtr& n, const std::string& cls) {
+  if (!n) return 0;
+  std::string classes;
+  for (size_t i = 0; i < n->attrs.size(); ++i) {
+    if (n->attrs[i].key == "class") classes = n->attrs[i].value;
+  }
+  if (classes.find(cls) != std::string::npos) {
+    for (size_t i = 0; i < n->events.size(); ++i) {
+      if (n->events[i].kind == EventKind::kContextMenu) return n->events[i].hid;
+    }
+  }
+  for (size_t i = 0; i < n->children.size(); ++i) {
+    int hid = ctx_hid_in(n->children[i], cls);
+    if (hid) return hid;
+  }
+  return 0;
+}
 FS_TEST(uiapp_mounts_home) {
   NullDom dom;
   AppState st = AppState::make();
@@ -6545,4 +6565,58 @@ FS_TEST(uiapp_long_input_is_marked_for_folding) {
   for (int i = 0; i < 25; ++i) many += "line\n";
   app.update([&](AppState& s) { s.session_input = many; });
   EXPECT_TRUE(dom.dump().find("long-input") != std::string::npos);
+}
+
+// 右键菜单：在选中内容上右键 -> 菜单多出「复制选中内容」，点它走带样式的
+// copy_selection()，而不是把整条消息的纯文本塞进剪贴板。
+FS_TEST(uiapp_context_menu_copies_selection_when_selected) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.open_session("sess_a", "会话A");
+  app.update([](AppState& s) {
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.text = "整条消息的正文";
+    s.messages.push_back(m);
+  });
+  int hid = ctx_hid_in(app.tree_for_test(), "msg assistant");
+  ASSERT_TRUE(hid != 0);
+  // "<x>\t<y>\t1": the press landed inside a live selection.
+  bus().fire(hid, "40\t60\t1");
+  EXPECT_TRUE(app.state().ctx_has_selection);
+  EXPECT_TRUE(dump_has(dom, "复制选中内容"));
+  EXPECT_TRUE(dump_has(dom, "复制整条消息"));
+  dom.set_selection_for_test(true);
+  int copy_hid = click_hid_in(app.tree_for_test(), "ctx-item", "复制选中内容");
+  ASSERT_TRUE(copy_hid != 0);
+  bus().fire(copy_hid, "");
+  EXPECT_EQ(dom.copy_selection_calls_for_test(), 1);
+  EXPECT_EQ(dom.last_copied_for_test(), std::string("<styled selection>"));
+}
+
+// 没有选中时右键：菜单只有整条消息的复制，且 ctx_has_selection 为 false。
+FS_TEST(uiapp_context_menu_without_selection_copies_message) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.open_session("sess_a", "会话A");
+  app.update([](AppState& s) {
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.text = "整条消息的正文";
+    s.messages.push_back(m);
+  });
+  int hid = ctx_hid_in(app.tree_for_test(), "msg assistant");
+  ASSERT_TRUE(hid != 0);
+  bus().fire(hid, "40\t60\t0");
+  EXPECT_FALSE(app.state().ctx_has_selection);
+  EXPECT_FALSE(dump_has(dom, "复制选中内容"));
+  int copy_hid = click_hid_in(app.tree_for_test(), "ctx-item", "复制整条消息");
+  ASSERT_TRUE(copy_hid != 0);
+  bus().fire(copy_hid, "");
+  EXPECT_EQ(dom.copy_selection_calls_for_test(), 0);
+  EXPECT_EQ(dom.last_copied_for_test(), std::string("整条消息的正文"));
 }

@@ -894,6 +894,10 @@ struct AppState {
   std::string ctx_kind;       // "message" | "tab" | "session" | "composer" | ""
   std::string ctx_id;         // turnId / tab id / session id
   std::string ctx_label;      // what the menu header shows
+  // The right-click landed INSIDE an existing text selection. Only then does
+  // the menu offer a styled "copy selection" - that is the one case where the
+  // user picked text and asked for it, rather than for the whole message.
+  bool ctx_has_selection = false;
   // The model's own checklist (todo_add / todo_check): the ONLY progress view.
   // The plan is a document the model maintains (.flashsight/plans/<sid>.md) -
   // there is no plan panel and no plan step tree in the UI.

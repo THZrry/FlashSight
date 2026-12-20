@@ -343,6 +343,12 @@ class IDom {
   // Win32 clipboard on desktop), so it lives in the adapter like the file
   // picker: the UI only says "copy this".
   virtual void copy_text(const std::string& text) { (void)text; }
+  // Copy the CURRENT text selection, keeping its inline formatting (headings,
+  // bold, code, list markers) instead of flattening it to the raw source. This
+  // is what makes a right-click copy over a selected answer paste as styled text
+  // into another app. Returns false when nothing is selected or the engine
+  // refuses - the caller then falls back to copy_text().
+  virtual bool copy_selection() { return false; }
   // Open an external URL in the system browser (OAuth authorization pages).
   // `navigate` would replace the app page itself.
   virtual void open_url(const std::string& url) { (void)url; }
@@ -577,6 +583,10 @@ class NullDom : public IDom {
   void fire_tab_drag_for_test(const std::string& from, const std::string& to) {
     if (tab_drag_cb_) tab_drag_cb_(from + "\t" + to);
   }
+  // test hook: pretend the page has a text selection the adapter can copy.
+  void set_selection_for_test(bool present) { selection_present_ = present; }
+  // test hook: how many times copy_selection() was called
+  int copy_selection_calls_for_test() const { return copy_selection_calls_; }
   // test hook: simulate a click outside the bound popup
   void fire_outside_click_for_test() {
     if (outside_cb_) outside_cb_();
@@ -603,6 +613,15 @@ class NullDom : public IDom {
   }
   Node root() override { return Node{1}; }
   const char* backend_name() const override { return "null"; }
+  // The adapter cannot know about a selection here; tests set it explicitly and
+  // assert that the STYLED path was the one taken (see set_selection_for_test).
+  bool copy_selection() override {
+    ++copy_selection_calls_;
+    if (!selection_present_) return false;
+    last_copied_ = "<styled selection>";
+    calls_.push_back(Call{"copy_selection", 0, last_copied_});
+    return true;
+  }
 
   // test hook: simulate the user focusing a node (see is_focused)
   void set_focused_for_test(Node n) { focused_for_test_ = n.id; }
@@ -649,6 +668,9 @@ class NullDom : public IDom {
   Appearance appearance_;
   // test hook: the node the app treats as focused
   uint64_t focused_for_test_ = 0;
+  // test hook: whether copy_selection() should report a live selection
+  bool selection_present_ = false;
+  int copy_selection_calls_ = 0;
 };
 
 }  // namespace ui
