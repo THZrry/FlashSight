@@ -1248,6 +1248,18 @@ const Entry kEnTable[] = {
      "Sign in with your subscription in the browser; 5h/weekly limits appear here."},
     {"粘贴官网控制台的套餐 API Key 即可接入",
      "Paste a plan API key from the provider console to connect."},
+
+    // ---- 设置·关于 ----
+    {"一个使用 C++ 编写的 Agent 工具，主打高性能和一直做下去。",
+     "An agent tool written in C++, built for speed and for the long run."},
+    {"版本信息", "Version"},
+    {"对应 git 版本", "Git revision"},
+    {"呈现变体", "UI variant"},
+    {"C++ 编译器", "C++ compiler"},
+    {"xmake 版本", "xmake version"},
+    {"第三方引用", "Third-party"},
+    {"库名称", "Library"},
+    {"开源地址", "Source"},
 };
 
 const int kEnCount = static_cast<int>(sizeof(kEnTable) / sizeof(kEnTable[0]));

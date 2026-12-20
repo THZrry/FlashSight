@@ -3288,6 +3288,39 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .provider-list { margin-bottom: 16px; }
 .hint { color: var(--text-faint); font-size: 12px; line-height: 1.5; }
 
+/* ---- 关于页 ---- */
+.about-intro {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 4px 0 14px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+.about-name { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.about-tag { font-size: 12.5px; }
+.about-link { color: var(--accent); text-decoration: none; }
+.about-link:hover { text-decoration: underline; }
+.about-tp {
+  width: 100%; border-collapse: collapse;
+  font-size: 12.5px;
+}
+.about-tp th {
+  text-align: left; font-weight: 600;
+  color: var(--text-dim);
+  padding: 6px 10px 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.about-tp td {
+  padding: 5px 10px 5px 0;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.about-tp td:first-child { font-family: var(--mono); white-space: nowrap; }
+.about-tp td:nth-child(2) { font-family: var(--mono); white-space: nowrap; }
+.about-tp td:last-child { word-break: break-all; }
+/* 版本信息表：第一列是标签（不是标识符），值里有编译器版本这种长串，
+   按单词折行比 break-all 好读。 */
+.about-kv td:first-child { font-family: inherit; }
+.about-kv td:last-child { white-space: normal; word-break: normal; }
 /* ---- 外观：调色板选择 + 字号步进 ---- */
 .palette-row {
   display: flex; flex-wrap: wrap; gap: 10px;

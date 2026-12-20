@@ -831,7 +831,6 @@ struct AppState {
   std::string cli_new_value;
   std::string file_blacklist_text;  // 文件黑名单（多行编辑草稿）
   std::string file_whitelist_text;  // 文件白名单（多行编辑草稿）
-  std::string about_version = "0.1.0";
   // Web 服务当前状态（设置-Web 服务页回显；server.status）
   bool server_running = false;
   // Loopback HTTP is the Web build's job; native builds only allow 0.0.0.0.
