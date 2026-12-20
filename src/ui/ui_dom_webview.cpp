@@ -450,9 +450,12 @@ const char* kGlueJs = R"JS(
   //         -1: dragging toward the panel shrinks it (nav rail on the left).
   function splitter(barId, panelId, cbName, cbId, axis, sign) {
     var bar = N(barId), panel = N(panelId);
-    if (!bar || !panel) return;
+    if (!bar) return;
     bar['__cb_' + cbName] = cbId;
-    bar['__panel_' + cbName] = panel;
+    bar['__panel_' + cbName] = panel || null;
+    // cbId 0 is an unbind (the panel node is gone): record the cleared state and
+    // install nothing; an already installed listener self-disables in mousedown.
+    if (!cbId || !panel) return;
     if (!bar['__init_' + cbName]) {
       bar['__init_' + cbName] = 1;
       bar.style.cursor = axis ? 'row-resize' : 'col-resize';
@@ -1141,7 +1144,18 @@ const char* kGlueJs = R"JS(
     if (e) document.documentElement.setAttribute('data-fs-edge', names[e]);
     else document.documentElement.removeAttribute('data-fs-edge');
   }
+  // The host owns the maximized state (the page cannot see a native frame). A
+  // maximized window has no draggable border, so the band has to be dropped at
+  // once instead of waiting for the next mousemove to notice.
+  window.__fsSetEdgeMaximized = function (on) {
+    window.__fsMaximized = on ? 1 : 0;
+    if (on) paint(0);
+  };
   function pick(ev) {
+    // A maximized window has no draggable border: the edge bands are CSS inside
+    // the page, so without this check hovering the outer 5px still showed a
+    // resize cursor and started a resize the window cannot honour.
+    if (window.__fsMaximized) return 0;
     var x = ev.clientX, y = ev.clientY;
     var w = window.innerWidth, h = window.innerHeight, b = 5;
     var left = x < b, right = x >= w - b, top = y < b, bottom = y >= h - b;
@@ -1494,6 +1508,10 @@ void begin_move(webview_t w) {
 void begin_resize(webview_t w, int edge) {
   if (edge < HTLEFT || edge > HTBOTTOMRIGHT) return;
   if (!g_frameless_active) return;
+  // Second line of defence: the page-side band already refuses while maximized,
+  // but a stale document (or the native caption menu) can still ask, and
+  // WM_NCLBUTTONDOWN on a maximized window would leave it in a bogus size.
+  if (is_maximized(w)) return;
   HWND hwnd = static_cast<HWND>(webview_get_window(w));
   if (!hwnd) return;
   ::ReleaseCapture();
@@ -1659,6 +1677,9 @@ void begin_move(webview_t w) {
 
 void begin_resize(webview_t w, int edge) {
   if (!g_frameless_active) return;
+  // Same guard as the Win32 path: a maximized window has no draggable edge, and
+  // gdk_toplevel_begin_resize on one leaves it in a bogus size.
+  if (is_maximized(w)) return;
   GdkSurfaceEdge se;
   switch (edge) {
     case 10: se = GDK_SURFACE_EDGE_WEST; break;       // HTLEFT
@@ -1731,6 +1752,17 @@ class WebViewDom : public IDom {
     if (!webview_frameless_supported()) return false;
     webview_apply_frameless(w_, on);
     return true;
+  }
+  void set_window_maximized(bool on) override {
+    // The edge bands live IN the page: they hit-test a 5px border themselves and
+    // ask the host for a resize. A maximized window has no draggable border, so
+    // they have to be told - otherwise hovering the edge of a maximized window
+    // started a resize the window cannot honour. The glue may not be installed
+    // yet (this is polled from pump before the first render), hence the guard.
+    if (maximized_ == on) return;
+    maximized_ = on;
+    webview_eval(w_, on ? "window.__fsSetEdgeMaximized && window.__fsSetEdgeMaximized(1)"
+                        : "window.__fsSetEdgeMaximized && window.__fsSetEdgeMaximized(0)");
   }
 
   // ---- structure ---------------------------------------------------------
@@ -2345,8 +2377,18 @@ class WebViewDom : public IDom {
   void bind_drag(const char* op, Node splitter, Node target,
                  std::function<void(int)> cb,
                  std::map<int, std::function<void(int)> >& table) {
-    if (!cb) return;
-    int id = ++split_seq_;
+    // The report travels back through the (async) post channel, so the id must
+    // outlive a re-render: reuse the live entry's id instead of minting a new
+    // one every frame, or a mouseup arriving after a render resolves to a dead
+    // id and the width is silently dropped (DOM and state then disagree).
+    // An empty callback is an unbind request: JS has to be told (id 0) or the
+    // old listener keeps posting widths for a panel that is no longer shown.
+    if (!cb) {
+      table.clear();
+      call(op, idx(splitter), idx(target), "0", "");
+      return;
+    }
+    int id = table.empty() ? ++split_seq_ : table.begin()->first;
     table.clear();  // one live binding per axis, like the browser backend
     table[id] = std::move(cb);
     call(op, idx(splitter), idx(target), std::to_string(id), "");
@@ -2360,6 +2402,8 @@ class WebViewDom : public IDom {
   std::string batch_;
   uint64_t next_id_ = 2;
   uint64_t focused_ = 0;
+  // Last maximized state the page was told about (see set_window_maximized).
+  bool maximized_ = false;
   int split_seq_ = 0;
   int sched_seq_ = 0;
   std::map<int, std::function<void(int)> > split_cbs_;
@@ -2616,6 +2660,11 @@ void webview_install_glue(webview_t w) {
                                      : "window.__fsFrameless=0;");
 #endif
   webview_init(w, kGlueJs);
+  // A new document resets the page-side state, and the adapter only pushes a
+  // CHANGE (see set_window_maximized). Seed the real value here so a reload of
+  // an already-maximized window does not resurrect the resize bands.
+  webview_init(w, webview_window_is_maximized(w) ? "window.__fsMaximized=1;"
+                                                 : "window.__fsMaximized=0;");
   webview_eval(w, kPostJs);
 }
 

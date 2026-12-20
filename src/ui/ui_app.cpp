@@ -1001,6 +1001,9 @@ void UiApp::pump() {
     const WindowCaps wc = dom_.window_caps();
     if (wc.frameless && wc.is_maximized != last_window_maximized_) {
       last_window_maximized_ = wc.is_maximized;
+      // The resize edge bands are page-side; a maximized window must stop
+      // claiming its 5px border or hovering it starts a resize it cannot do.
+      dom_.set_window_maximized(wc.is_maximized);
       render();
     }
   }
@@ -6791,11 +6794,15 @@ void UiApp::render() {
       // persist the dragged width into state so it survives tab switches and
       // node re-creation (the inline width alone is lost with the node)
       dom_.bind_splitter(bar->dom, side->dom, [this](int w) {
-        if (w > 0) {
-          st_.side_width = w;
-          if (!last_session_key_.empty()) {
-            views_.get_or_create(last_session_key_).side_width = w;
-          }
+        // The JS drag clamps to 220..720, but the value also arrives from a
+        // restored view or a stale report; clamp here so state can never hold a
+        // width the layout cannot honour (a 0 or a 5000 would break the center
+        // column's width math).
+        if (w < 220) w = 220;
+        if (w > 720) w = 720;
+        st_.side_width = w;
+        if (!last_session_key_.empty()) {
+          views_.get_or_create(last_session_key_).side_width = w;
         }
       });
     } else if (bar && bar->dom.valid()) {
@@ -7165,6 +7172,10 @@ VNodePtr UiApp::build_shell() {
   // page is open), and the merged top band is taller than the left-mode bar.
   win.attr("data-frameless",
            wcaps.frameless ? (left_tabs ? "left" : "top") : "0");
+  // Poll-free sync: an app-triggered maximize (the title button) reaches the
+  // adapter before the next pump tick, and pump alone would leave one frame
+  // where the page still claims the resize border.
+  dom_.set_window_maximized(wcaps.is_maximized);
   last_window_maximized_ = wcaps.is_maximized;
   // The GTK drag gesture is a host-side hit test, so tell it exactly which
   // CSS-px rectangle is draggable. Top mode: the left handle only (the rest of

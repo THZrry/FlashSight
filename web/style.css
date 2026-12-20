@@ -1841,8 +1841,12 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
      opaque from its first frame and simply slides in from the divider. */
   animation: anim-panel-left .16s ease-out;
 }
-/* the center column follows the panel's width instead of snapping */
-.session-center { transition: flex-basis .16s ease, width .16s ease; }
+/* NO transition on .session-center. It is the query container for the reading
+   column (container-type: inline-size, see above), and flex-basis/width are not
+   set inline here (flex: 1 → basis 0%), so the old `transition: flex-basis,
+   width` never animated anything - but if it ever did, @container would flip
+   mid-animation and the column would jump. The panel itself animates in; the
+   center column just takes the remaining space. */
 /* the side-panel toggle lives at the far right of the tab strip: it is a
    window-level control, not a hairline handle between two content columns */
 .tabbar-side-toggle { margin-left: auto; }

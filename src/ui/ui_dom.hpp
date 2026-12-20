@@ -414,6 +414,12 @@ class IDom {
   // Apply `ui.removeTitlebar` live. False when the platform cannot do it (the
   // caller must then leave the setting alone).
   virtual bool set_frameless(bool) { return false; }
+  // Maximized/restored, as the window system sees it. The frameless build draws
+  // its own resize edge bands inside the page, and a maximized window has no
+  // edges to drag - without this the bands kept claiming the 5px border and
+  // started a resize on a window that cannot be resized. UiApp::pump calls this
+  // when the observed value changes.
+  virtual void set_window_maximized(bool) {}
 
   // --- file picker (upload) ---
   // Clicking `node` opens the OS file chooser. The picked files are sent to the
