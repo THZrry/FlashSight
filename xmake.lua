@@ -9,11 +9,11 @@
 -- hardcoded paths). See rules/addon3.md.
 
 set_project("FlashSight")
-set_version("0.1.0")
+set_version("0.1.1")
 set_xmakever("2.8.0")
 
 -- CI stamps the release tag into the binary. Local builds keep the header's
--- default, so a dev build prints `FlashSight 0.1.0`.
+-- default, so a dev build prints `FlashSight 0.1.1`.
 local build_version = os.getenv("FLASHSIGHT_VERSION")
 if build_version and build_version ~= "" then
     set_version(build_version)
@@ -264,7 +264,7 @@ rule("buildinfo")
                 "namespace fs { namespace buildinfo {\n" ..
                 "struct ThirdParty { const char* name; const char* version;" ..
                 " const char* url; };\n" ..
-                "inline const char* version() { return \"0.1.0\"; }\n" ..
+                "inline const char* version() { return \"0.1.1\"; }\n" ..
                 "inline const char* git_hash() { return \"\"; }\n" ..
                 "inline const char* xmake_version() { return \"\"; }\n" ..
                 "inline const char* cc_name() { return \"\"; }\n" ..
@@ -291,7 +291,7 @@ rule("buildinfo")
             return (out:gsub("%s+$", ""))
         end
         local root = os.projectdir()
-        local ver = (os.getenv("FLASHSIGHT_VERSION") or "0.1.0")
+        local ver = (os.getenv("FLASHSIGHT_VERSION") or "0.1.1")
         local hash = sh("git", {"-C", root, "rev-parse", "--short", "HEAD"})
         if hash == "" then hash = "unknown" end
         local dirty = sh("git", {"-C", root, "status", "--porcelain"})

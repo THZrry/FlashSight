@@ -137,7 +137,9 @@ Json normalize_edit_file_args(const Json& args) {
       n["expect"] = replaced;
       if (!have_end) end = start + snippet_lines(replaced) - 1;
     }
-    if (have_end) n["end"] = end;
+    // `replaced` derives the end line, so the object form must carry it too;
+    // the validator below requires both start and end.
+    if (have_end || (have_start && have_replaced)) n["end"] = end;
     if (have_text) n["newText"] = text;
     // Preserve nothing else: an unknown source key must still be rejected.
     return n;
