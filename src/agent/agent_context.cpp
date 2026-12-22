@@ -134,6 +134,19 @@ std::string AgentContext::tool_index(const ContextInput& in) {
 }
 
 std::string AgentContext::work_guidance(const ContextInput& in) {
+  // A FORK (complete_step / research_step / step) is the main agent continuing
+  // in an isolated context, not a scheduler. It must NOT see the delegation
+  // guide: that is exactly what made a fork try to spawn another fork instead
+  // of doing the work itself.
+  if (in.role == "fork") {
+    return zh(in)
+        ? "## 工作准则\n"
+          "- 你只做交给你的这一项任务，自己动手完成，不要派子代理。\n"
+          "- 完成后只返回摘要（结论 + 关键文件:行号 + 风险）。"
+        : "## Rules\n"
+          "- Do only the task you were handed, yourself. Do not delegate.\n"
+          "- When done, return only a summary (conclusion + file:line evidence + risks).";
+  }
   std::vector<std::string> out;
 
   if (zh(in)) {
@@ -412,6 +425,22 @@ std::string AgentContext::build_system(const ContextInput& in) {
     }
     if (!in.subagent_task.empty()) {
       s.push_back((zh(in) ? "任务：\n" : "Task:\n") + in.subagent_task);
+    }
+  } else if (in.role == "fork") {
+    // A FORK is the main agent itself, continuing the main conversation in an
+    // isolated context: same identity and rules, no scheduling guide (see
+    // work_guidance), and the main transcript is replayed as seed messages.
+    s.push_back(zh(in) ? ("你是 " + in.agent_name + " 的分身（独立上下文）。")
+                       : ("You are a fork of " + in.agent_name + " (isolated context)."));
+    s.push_back(zh(in)
+        ? "你已进入独立上下文，请在这里完成任务：主会话的对话已经带过来，但这里发生"
+          "的一切不会回到主会话，只把最终摘要交回。不要派子代理，自己动手做完。"
+        : "You are now in an isolated context; complete the task here. The main "
+          "conversation was carried over, but nothing here returns to it except "
+          "your final summary. Do not delegate - do the work yourself.");
+    if (!in.subagent_step.empty()) {
+      s.push_back(zh(in) ? ("清单项：" + in.subagent_step + "\n只做这一项。")
+                         : ("Checklist item: " + in.subagent_step + "\nDo only this item."));
     }
   } else {
     s.push_back(zh(in) ? ("You are " + in.agent_name + ", a coding agent running on the "

@@ -193,8 +193,30 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
           "no model selected for this call (empty model reaches provider routing; "
           "the session model must be inherited, not defaulted)");
     }
+    // OUTPUT LIMIT = THE MODEL'S OWN CEILING.
+    //
+    // `max_output` was editable in Settings, persisted, and filled from the
+    // API's `max_output_tokens` - and then never read at runtime. Every call
+    // sent the client's hard-coded 32000 instead, which truncated models with
+    // a larger ceiling and could be rejected by an endpoint whose model caps
+    // lower. When the model table has no max_output, its context window is the
+    // placeholder (the user's explicit rule: do not invent a low default).
+    int64_t out_limit = 0;
+    if (picked.caps.max_output > 0) {
+      out_limit = picked.caps.max_output;
+    } else if (picked.caps.context_len > 0) {
+      out_limit = picked.caps.context_len;
+    } else if (mt) {
+      ModelEntry resolved = mt->resolve(conn.id, req.model);
+      if (resolved.caps.max_output > 0) out_limit = resolved.caps.max_output;
+      else if (resolved.caps.context_len > 0) out_limit = resolved.caps.context_len;
+    }
     ChatRequest creq;
     creq.model = req.model;
+    if (out_limit > 0) {
+      creq.limit_output_tokens = true;
+      creq.max_tokens = out_limit;
+    }
     // The loop speaks the provider-neutral format; the wire shape is decided
     // here, where the connection (and therefore the API kind) is known. This is
     // what makes one transcript replayable against any provider.

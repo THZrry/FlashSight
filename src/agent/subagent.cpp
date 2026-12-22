@@ -18,6 +18,10 @@ const char* subagent_status_str(SubagentStatus s) {
   return "running";
 }
 
+bool subagent_kind_is_fork(const std::string& kind) {
+  return kind == "complete-step" || kind == "research" || kind == "step";
+}
+
 Json SubagentRecord::to_json() const {
   Json j = Json::object();
   j["id"] = id;
@@ -34,6 +38,7 @@ Json SubagentRecord::to_json() const {
   j["parentId"] = parent_sid;
   j["status"] = subagent_status_str(status);
   if (failed) j["failed"] = true;
+  if (error_code != 0) j["errorCode"] = error_code;
   j["startedAt"] = started_at;
   j["endedAt"] = ended_at;
   j["summary"] = summary;
@@ -128,7 +133,8 @@ FsResult SubagentManager::spawn(const std::string& parent_sid, const std::string
 
 FsResult SubagentManager::complete_with_summary(const std::string& id,
                                                const std::string& summary,
-                                               const Json& full, bool failed) {
+                                               const Json& full, bool failed,
+                                               int error_code) {
   auto it = records_.find(id);
   if (it == records_.end()) {
     return FsResult::error(ErrCode::kNotFound, "subagent not found: " + id);
@@ -140,6 +146,7 @@ FsResult SubagentManager::complete_with_summary(const std::string& id,
     it->second.status = SubagentStatus::kDone;
   }
   it->second.failed = failed;
+  it->second.error_code = failed ? error_code : 0;
   it->second.ended_at = clock_->now_ms();
   it->second.summary = summary;
   it->second.full = full;

@@ -141,14 +141,38 @@ FS_TEST(provider_client_openai_chat) {
   EXPECT_EQ(net.requests[0].url, std::string("https://api.test/v1/chat/completions"));
   EXPECT_EQ(net.requests[0].method, std::string("POST"));
   EXPECT_NE(net.requests[0].headers.count("Authorization"), 0ul);
-  // A GENEROUS OUTPUT BUDGET IS ALWAYS SENT.
+  // NO INVENTED OUTPUT LIMIT.
   //
-  // Omitting max_tokens let the relay apply its own 4096 default, and reasoning
-  // tokens count toward it - a model that thought 3000 tokens then hit the
-  // ceiling mid-thought with nothing visible ("思考长度才 3000 多就被截断").
+  // The limit belongs to the model (max_output, else its context window) and
+  // is supplied by FsApi::call_model. A ChatRequest that carries none omits
+  // the field, so the API uses the model's own default instead of a number we
+  // hard-coded (4096 truncated answers; 32000 truncated larger models).
+  Json sent = Json::parse(net.requests[0].body);
+  EXPECT_FALSE(sent.contains("max_tokens"));
+}
+
+// The caller-supplied limit (the model's max_output / context window) is sent.
+FS_TEST(provider_client_sends_the_model_output_limit) {
+  FakeNet net;
+  HttpResponse ok;
+  ok.status = 200;
+  ok.body = R"({"choices":[{"message":{"role":"assistant","content":"pong"}}],"usage":{}})";
+  net.responses.push_back(ok);
+  ProviderConn conn = make_conn("p1", ApiKind::kOpenAIChat, "https://api.test/v1");
+  ProviderClient client(conn, &net);
+  ChatRequest req;
+  req.model = "gpt-4o-mini";
+  Json m = Json::object();
+  m["role"] = "user";
+  m["content"] = "ping";
+  req.messages = Json::array({m});
+  req.limit_output_tokens = true;
+  req.max_tokens = 65536;
+  ChatResponse out;
+  ASSERT_TRUE(client.chat(req, &out, nullptr).ok());
   Json sent = Json::parse(net.requests[0].body);
   ASSERT_TRUE(sent.contains("max_tokens"));
-  EXPECT_TRUE(sent["max_tokens"].get<int64_t>() >= 8192);
+  EXPECT_EQ(sent["max_tokens"].get<int64_t>(), 65536);
 }
 
 // A caller that needs a REAL bound (the connection test) still gets one.

@@ -64,7 +64,6 @@ includedirs = {
     "3rdparty/filesystem-1.5.14/include",
     "3rdparty/json",
     "3rdparty/dtl-1.20",
-    "3rdparty/md4c-master/src",
     "3rdparty/httplib",
     "3rdparty/qjs-regex",
     "3rdparty/stb",
@@ -89,7 +88,6 @@ local required_3rdparty = {
     "3rdparty/httplib/httplib.h",
     "3rdparty/dtl-1.20/dtl/dtl.hpp",
     "3rdparty/filesystem-1.5.14/include/ghc/filesystem.hpp",
-    "3rdparty/md4c-master/src/md4c.h",
     "3rdparty/reproc/include/reproc/reproc.h",
     "3rdparty/mbedtls-3.6.4/include/mbedtls/build_info.h",
     "3rdparty/stb/stb_image.h",
@@ -346,7 +344,6 @@ rule("buildinfo")
             "      {\"cpp-httplib\", \"0.60.1\", \"https://github.com/yhirose/cpp-httplib\"},",
             "      {\"mbedtls\", \"3.6.4\", \"https://github.com/Mbed-TLS/mbedtls\"},",
             "      {\"ghc::filesystem\", \"1.5.14\", \"https://github.com/gulrak/filesystem\"},",
-            "      {\"md4c\", \"0.6.0\", \"https://github.com/mity/md4c\"},",
             "      {\"dtl\", \"1.20\", \"https://github.com/cubicdaiya/dtl\"},",
             "      {\"reproc\", \"14.2.5\", \"https://github.com/DaanDeMeyer/reproc\"},",
             "      {\"webview\", \"0.12.0\", \"https://github.com/webview/webview\"},",
@@ -720,9 +717,6 @@ target("fs_core")
     end
     add_files(dir_files("src/core", "src/agent", "src/tools",
                         "src/provider", "src/storage", "src/common", "src/term"))
-    add_files("3rdparty/md4c-master/src/md4c.c",
-              "3rdparty/md4c-master/src/md4c-html.c",
-              "3rdparty/md4c-master/src/entity.c")
     -- QuickJS regex engine. cutils.c carries the DynBuf helpers that
     -- libregexp/libunicode call into (dbuf_put_*, dbuf_free); quickjs-ng
     -- inlines them in cutils.h and ships no .c, so the file is optional.

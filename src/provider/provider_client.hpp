@@ -24,26 +24,26 @@ struct ChatRequest {
   // Empty = do not send the field at all (a model without levels rejects it).
   std::string thinking;
   double temperature = 0.7;
-  // A GENEROUS OUTPUT BUDGET IS ALWAYS SENT.
+  // OUTPUT LIMIT COMES FROM THE MODEL, NOT A HARD-CODED CONSTANT.
   //
-  // Two wrong answers preceded this one:
+  // Three wrong answers preceded this one:
   //   * `max_tokens = 4096` hard-coded -> every long answer was truncated by
   //     OUR OWN request ("回答被截断（达到输出长度上限）").
   //   * omitting the field entirely -> the provider applies its OWN default,
   //     which on most relays is 4096 as well, and REASONING TOKENS COUNT
-  //     TOWARD IT. A model that thinks 3000 tokens and then answers hits the
-  //     ceiling mid-thought with nothing visible in the text - exactly the
-  //     "思考长度才 3000 多就被截断" report.
+  //     TOWARD IT.
+  //   * `output_budget = 32000` hard-coded -> the same truncation for a model
+  //     whose real ceiling is larger (65536 / 128000 / 384000), and a 400 for
+  //     an endpoint (Anthropic) that rejects max_tokens above the model's.
   //
-  // The client cannot know the model's real ceiling, but asking for a large
-  // number is safe: the endpoint clamps it to what the model supports.
-  // `limit_output_tokens` remains for callers that need a REAL bound (the
-  // one-token connection test).
+  // The caller (FsApi::call_model) resolves the model's `max_output`, falling
+  // back to its context window as a placeholder, and passes it through
+  // `limit_output_tokens`/`max_tokens` (or `output_budget`). 0 means "the
+  // caller does not know" - the field is then omitted so the API uses the
+  // model's own default instead of a number we invented.
   bool limit_output_tokens = false;
   int64_t max_tokens = 8;      // honoured only when limit_output_tokens
-  // Requested when the caller is NOT bounding it: large enough that reasoning
-  // plus answer fit, and the endpoint clamps it to the model's ceiling.
-  int64_t output_budget = 32000;
+  int64_t output_budget = 0;   // 0 = unknown; omit the field
   bool stream = true;
   // 会话亲和 id（kPlan 套餐自动带 x-opencode-session；opencode 实证：亲和/路由 id，非 token）
   std::string session_id;

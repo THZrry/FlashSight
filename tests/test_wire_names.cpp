@@ -420,4 +420,109 @@ FS_TEST(subagent_records_are_pruned) {
   }
   EXPECT_TRUE(still_there);
   host.wait_subagents();
+  host.wait_subagents();
+}
+
+// ---------- 分身（fork）不是子代理：没有派活工具，也没有调度指南 ----------
+// complete_step / research_step / step 是主代理在隔离上下文里的分身。
+// 它们曾经拿到完整的工具集和调度指南，于是分身又去派 complete_step，
+// 本该自己做的活没人做。
+FS_TEST(fork_has_no_delegation_tools) {
+  AgentHostDeps deps;
+  AgentHost host(std::move(deps));
+  host.register_builtin_tools(nullptr);
+  std::vector<Json> seen_tools;
+  host.set_subagent_tool_probe([&seen_tools](const Json& tools) {
+    seen_tools.push_back(tools);
+  });
+  std::string id;
+  host.subagent_spawn("s_fork", "complete-step", "do the thing", "", 1, 0, &id);
+  host.wait_subagents();
+  ASSERT_TRUE(!seen_tools.empty());
+  const Json& tools = seen_tools[0];
+  auto has = [&tools](const std::string& name) {
+    for (auto& t : tools) {
+      if (jsonutil::get<std::string>(t, "name", "") == name) return true;
+    }
+    return false;
+  };
+  // The fork does the work itself.
+  EXPECT_TRUE(has("read_file"));
+  EXPECT_TRUE(has("edit_file"));
+  EXPECT_TRUE(has("terminal_exec"));
+  // No delegation, no second pipeline, no checklist/plan of its own.
+  EXPECT_FALSE(has("complete_step"));
+  EXPECT_FALSE(has("research_step"));
+  EXPECT_FALSE(has("emit_steps"));
+  EXPECT_FALSE(has("subagent_spawn"));
+  EXPECT_FALSE(has("todo_add"));
+  EXPECT_FALSE(has("plan_update"));
+  // An independent subagent keeps the delegation tools (it may spawn helpers).
+  seen_tools.clear();
+  std::string id2;
+  host.subagent_spawn("s_fork", "local-research", "inspect", "", 1, 0, &id2);
+  host.wait_subagents();
+  ASSERT_TRUE(!seen_tools.empty());
+  bool sub_has_spawn = false;
+  for (auto& t : seen_tools[0]) {
+    if (jsonutil::get<std::string>(t, "name", "") == "subagent_spawn") sub_has_spawn = true;
+  }
+  EXPECT_TRUE(sub_has_spawn);
+}
+
+FS_TEST(fork_system_prompt_has_no_scheduling_guide) {
+  ContextInput in;
+  in.agent_name = "FlashSight";
+  in.lang = ContextLang::kZh;
+  in.role = "fork";
+  in.subagent_kind = "complete-step";
+  in.subagent_step = "fix the bug";
+  std::string sys = AgentContext::build_system(in);
+  EXPECT_TRUE(sys.find("独立上下文") != std::string::npos);
+  EXPECT_TRUE(sys.find("complete_step") == std::string::npos);
+  EXPECT_TRUE(sys.find("emit_steps") == std::string::npos);
+  // The main agent still gets the scheduling guide.
+  ContextInput main_in = in;
+  main_in.role.clear();
+  std::string main_sys = AgentContext::build_system(main_in);
+  EXPECT_TRUE(main_sys.find("complete_step") != std::string::npos);
+}
+
+// runtime_once: a fork's static <runtime> block is emitted once, not on every
+// user/guidance message.
+FS_TEST(loop_runtime_once_emits_block_once) {
+  AgentLoop::Options opts;
+  opts.sid = "s_rt";
+  opts.permission = "full";
+  // A fork is unattended (like run_subagent): its transcript is kept between
+  // turns, so the second send replays the first user message with its runtime.
+  opts.unattended = true;
+  opts.runtime_once = true;
+  opts.context.lang = ContextLang::kZh;
+  AgentLoop loop(std::move(opts));
+  int calls = 0;
+  loop.call_model = [&calls](const ModelCallRequest& req, ModelCallResult* out,
+                             const std::function<void(const std::string&)>&) -> FsResult {
+    ++calls;
+    int wrapped = 0;
+    for (auto& m : req.messages) {
+      if (jsonutil::get<std::string>(m, "role", "") != "user") continue;
+      std::string c = jsonutil::get<std::string>(m, "content", "");
+      if (c.find("<runtime>") != std::string::npos) ++wrapped;
+    }
+    // Only the FIRST user message carries the runtime block.
+    if (calls == 1 && wrapped != 1) {
+      return FsResult::error(ErrCode::kInternal, "first call should carry one runtime");
+    }
+    // The FIRST message carries the runtime; later user/guidance messages must
+    // NOT add another one (the replayed first message still has its own).
+    if (calls >= 1 && wrapped != 1) {
+      return FsResult::error(ErrCode::kInternal, "runtime block repeated");
+    }
+    out->text = "done";
+    return FsResult::success();
+  };
+  ASSERT_TRUE(loop.send("first").ok());
+  ASSERT_TRUE(loop.send("second").ok());
+  EXPECT_EQ(calls, 2);
 }

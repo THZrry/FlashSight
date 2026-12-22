@@ -5989,7 +5989,9 @@ FS_TEST(uiapp_subagent_detail_orders_process_then_summary) {
   EXPECT_TRUE(proc != std::string::npos);
   EXPECT_TRUE(result != std::string::npos);
   EXPECT_TRUE(proc < result);
-  EXPECT_TRUE(d.find("过程记录（按时间顺序，最新在最后）") != std::string::npos);
+  // The transcript is rendered by the SAME build_chat_history as the main chat,
+  // so there is no bespoke "过程记录" label any more - only the transcript and
+  // the result summary below it.
   EXPECT_TRUE(d.find("结果摘要（已回传主会话）") != std::string::npos);
 }
 

@@ -39,6 +39,10 @@ struct SubagentRecord {
   // Distinct from "done": the parent must see a failed step, not a successful
   // one with an error sentence inside the summary.
   bool failed = false;
+  // The ErrCode of the failure that ended this run (0 = none). Stored instead
+  // of parsing the summary text: the old restart check matched "错误码 11/12",
+  // which are kSubagentDepth/kCancelled now, not network/timeout.
+  int error_code = 0;
   int64_t started_at = 0;
   int64_t ended_at = 0;
   std::string summary;       // 回父的 summary（/return 自动执行后只给这个）
@@ -53,6 +57,13 @@ struct SubagentRecord {
 };
 
 using SubagentDoneFn = std::function<void(const SubagentRecord&)>;
+
+// A FORK is the main agent itself continuing the main conversation in an
+// isolated context (complete_step / research_step / step). It is NOT the same
+// design as a spawned subagent: it inherits the main transcript, has no
+// delegation tools and no scheduling guide. Independent subagents
+// (subagent_spawn presets) stay isolated with their own task only.
+bool subagent_kind_is_fork(const std::string& kind);
 
 class SubagentManager {
  public:
@@ -78,7 +89,6 @@ class SubagentManager {
   // the ceiling is reached. AgentHost uses that: it waits for a slot OUTSIDE the
   // host lock (spawn's own wait under the lock is a deadlock - the slot is freed
   // by a thread that needs the same lock), then calls spawn() with the slot
-  // already reserved by that wait.
   void set_options(Options opts) { opts_ = opts; }
   const Options& options() const { return opts_; }
 
@@ -91,7 +101,8 @@ class SubagentManager {
 
   // /return：子代理输出结束后自动执行（只给主代理返回摘要）
   FsResult complete_with_summary(const std::string& id, const std::string& summary,
-                                 const Json& full, bool failed = false);
+                                 const Json& full, bool failed = false,
+                                 int error_code = 0);
 
   // cancel：取消与超时落库
   FsResult cancel(const std::string& id);

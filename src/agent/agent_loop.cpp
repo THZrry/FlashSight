@@ -379,11 +379,15 @@ const Json& AgentLoop::active_tools() const {
 // runtime block (volatile state, appended to the newest user message)
 // ---------------------------------------------------------------------------
 std::string AgentLoop::runtime_block() {
+  // A subagent/fork's environment is static: emit the block ONCE instead of
+  // repeating the same <runtime> XML on every user/guidance message.
+  if (opts_.runtime_once && runtime_emitted_) return std::string();
   RuntimeState st;
   if (runtime_state) st = runtime_state();
   if (st.now_ms <= 0) st.now_ms = WallClock().now_ms();
   if (st.context_limit <= 0) st.context_limit = context_limit;
   if (st.context_tokens <= 0) st.context_tokens = last_in_tokens_;
+  if (opts_.runtime_once) runtime_emitted_ = true;
   return AgentContext::build_runtime(opts_.context, st);
 }
 
@@ -669,6 +673,12 @@ FsResult AgentLoop::call_model_once(const Json& messages, const Json& tools,
 // tool group: execute every call of one assistant reply, in order
 // ---------------------------------------------------------------------------
 FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
+  if (messages) {
+    // A fork spawned by a tool call replays THIS conversation. Snapshot it
+    // before any tool runs so the fork sees the main history up to the call.
+    std::lock_guard<std::mutex> lk(msgs_mu_);
+    live_messages_ = *messages;
+  }
   {
     // Reasoning ended when the model started calling tools: close (auto-fold)
     // every open thinking segment so the work log and the live snapshot agree.

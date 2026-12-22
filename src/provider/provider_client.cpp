@@ -287,10 +287,12 @@ FsResult ProviderClient::chat_openai_chat(const ChatRequest& req, ChatResponse* 
   std::string effort = wire_thinking(req.thinking);
   if (!effort.empty()) body["reasoning_effort"] = effort;
   body["temperature"] = req.temperature;
-  // ALWAYS sent (see ChatRequest::output_budget): omitting it lets the relay
-  // apply its own 4096 default, which reasoning tokens also consume.
-  body["max_tokens"] =
+  // Only sent when the caller knows a real limit (the model's max_output or
+  // its context window). 0 = unknown -> omit, so the API uses the model's own
+  // default instead of a number we invented.
+  const int64_t out_limit =
       req.limit_output_tokens ? req.max_tokens : req.output_budget;
+  if (out_limit > 0) body["max_tokens"] = out_limit;
   body["stream"] = req.stream;
   if (req.stream) {
     // Without this a streamed reply carries no usage block, so every streamed
@@ -508,8 +510,9 @@ FsResult ProviderClient::chat_openai_response(const ChatRequest& req, ChatRespon
   // OpenAI-Responses provider did nothing.
   std::string effort = wire_thinking(req.thinking);
   if (!effort.empty()) body["reasoning"] = Json{{"effort", effort}};
-  body["max_output_tokens"] =
+  const int64_t out_limit =
       req.limit_output_tokens ? req.max_tokens : req.output_budget;
+  if (out_limit > 0) body["max_output_tokens"] = out_limit;
   body["stream"] = req.stream;
 
   HttpRequest http;
@@ -638,6 +641,12 @@ FsResult ProviderClient::chat_anthropic(const ChatRequest& req, ChatResponse* ou
   // Anthropic requires `system` at the top level, never as a message. It used to
   // be dropped entirely, so the model ran with no instructions at all.
   if (!req.system.empty()) body["system"] = req.system;
+  const int64_t out_limit =
+      req.limit_output_tokens ? req.max_tokens : req.output_budget;
+  // Anthropic REQUIRES max_tokens. The caller normally supplies the model's
+  // own ceiling (max_output, else its context window); 8192 is only the
+  // last-resort value when nothing is known about the model at all.
+  const int64_t wire_max = out_limit > 0 ? out_limit : 8192;
   if (!req.thinking.empty()) {
     // Extended thinking: budget must be below max_tokens and above the API
     // minimum. Levels map to budgets because Anthropic has no named levels.
@@ -651,19 +660,17 @@ FsResult ProviderClient::chat_anthropic(const ChatRequest& req, ChatResponse* ou
       else if (lvl == "low") budget = 2048;
       else if (lvl == "high") budget = 8192;
       else if (lvl == "max" || lvl == "xhigh" || lvl == "extra-high") budget = 16384;
-      if (req.limit_output_tokens && req.max_tokens > 0 && budget >= req.max_tokens) {
-        budget = req.max_tokens / 2;
-      }
+      // The budget counts toward max_tokens: it must stay strictly below it,
+      // whatever the source of the limit (a low max_output or a small window).
+      if (budget >= wire_max) budget = wire_max / 2;
       if (budget > 0) {
         body["thinking"] = Json{{"type", "enabled"}, {"budget_tokens", budget}};
       }
     }
   }
   // Anthropic REQUIRES max_tokens, and its `thinking.budget_tokens` counts
-  // toward it. Use the same generous budget as the OpenAI shapes so reasoning
-  // plus answer fit; the API clamps it to the model's ceiling.
-  body["max_tokens"] =
-      req.limit_output_tokens ? req.max_tokens : req.output_budget;
+  // toward it.
+  body["max_tokens"] = wire_max;
   if (!req.tools.is_null() && !req.tools.empty()) body["tools"] = req.tools;
   body["stream"] = req.stream;
 

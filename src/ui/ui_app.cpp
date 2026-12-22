@@ -1919,6 +1919,11 @@ void UiApp::switch_tab(const std::string& id, int dir) {
   // last visit. Re-read whatever it shows: "切标签页还是旧数据" was the restored
   // usage/ops/files/git panel never asking the backend again.
   if (!st_.side_collapsed && !st_.active_side.empty()) load_side_tab(st_.active_side);
+  // The subagent list is cleared by release_heavy when a view is pruned, and
+  // load_side_tab only reloads it when the active side tab is the overview.
+  // With a subagent DETAIL tab open (or the panel collapsed) switching back
+  // left st_.subagents empty: the badge read 0 and the guide lines vanished.
+  if (backend_) load_subagents(sid);
 }
 
 void UiApp::sync_composer_textarea() {
@@ -5063,18 +5068,12 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // subagent event ever touches the main answer, tools, or loop state.
     std::string sub_id = jsonutil::get<std::string>(payload, "subagentId", "");
     std::string skind = jsonutil::get<std::string>(payload, "subagentKind", "");
-    // WHICH subagents paint their tool rows INTO the main work log.
-    //
-    // `complete_step` and `research_step` are the only two that do, and only
-    // because neither has a sibling: they are the main agent's own work executed
-    // in an isolated context, so their rows belong where the user is already
-    // looking. An `emit_steps` worker (`kind == "step"`) is one of N parallel
-    // branches - N streams interleaved into one transcript buries the answer, so
-    // they stay in the panel and the main log shows only the `emit_steps` call
-    // itself.
-    const bool inline_step =
-        (skind == "complete-step" || skind == "local-research" ||
-         skind == "research" || skind == "complete");
+    // EVERY subagent paints its tool rows INTO the main work log, nested under
+    // the delegation call that started it. A fork (complete_step / research_step
+    // / step) is the main agent's own work in an isolated context; an
+    // emit_steps worker or a subagent_spawn child is the same shape one level
+    // down. Leaving any kind out made its work invisible in the transcript.
+    const bool inline_step = !skind.empty();
     // Real tool rows, not just "[调用 read_file]" text. The subagent's record is
     // fetched only when it finishes, so the detail page used to sit empty while
     // it worked; and a complete-step is supposed to look like normal work in the
@@ -5121,18 +5120,38 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
             // that follows it.
             fresh.indent = 1;
             long insert_at = static_cast<long>(tools->size());
+            // Prefer the subagent's OWN row (inserted by subagent.started and
+            // carrying subagent_id), so a nested agent's work lands under its
+            // own parent, not under whatever top-level delegation happens to be
+            // last. Fall back to the last indent-0 delegation row.
+            long parent_at = -1;
             for (long i = static_cast<long>(tools->size()) - 1; i >= 0; --i) {
               const comp::ToolBlock& cand = (*tools)[static_cast<size_t>(i)];
-              if (cand.indent != 0) continue;
-              if (!is_delegation_tool(cand.name)) continue;
-              // Walk past this parent's existing children.
-              long end = i + 1;
+              if (cand.subagent_id == sub_id) { parent_at = i; break; }
+            }
+            if (parent_at >= 0) {
+              fresh.indent = (*tools)[static_cast<size_t>(parent_at)].indent + 1;
+              long end = parent_at + 1;
               while (end < static_cast<long>(tools->size()) &&
-                     (*tools)[static_cast<size_t>(end)].indent > 0) {
+                     (*tools)[static_cast<size_t>(end)].indent >
+                         (*tools)[static_cast<size_t>(parent_at)].indent) {
                 ++end;
               }
               insert_at = end;
-              break;
+            } else {
+              for (long i = static_cast<long>(tools->size()) - 1; i >= 0; --i) {
+                const comp::ToolBlock& cand = (*tools)[static_cast<size_t>(i)];
+                if (cand.indent != 0) continue;
+                if (!is_delegation_tool(cand.name)) continue;
+                // Walk past this parent's existing children.
+                long end = i + 1;
+                while (end < static_cast<long>(tools->size()) &&
+                       (*tools)[static_cast<size_t>(end)].indent > 0) {
+                  ++end;
+                }
+                insert_at = end;
+                break;
+              }
             }
             if (insert_at >= static_cast<long>(tools->size())) {
               tools->push_back(fresh);
@@ -5946,39 +5965,24 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // fold that view back: the record stays in the subagent panel and the main
     // transcript keeps only the tool row + summary.
     std::vector<comp::ChatMsg>& msgs = is_active ? st_.messages : vp->messages;
-    // AN emit_steps WORKER'S ROW IS COMPLETED IN PLACE.
+    // THE SUBAGENT'S OWN ROW IS COMPLETED IN PLACE, AND ITS INLINE WORK STAYS.
     //
-    // It was inserted by subagent.started as a nested row under the emit_steps
-    // call; without this it would spin forever ("运行中") after the agent
-    // reported back.
+    // The row was inserted by subagent.started (`sub:<id>`, or the legacy
+    // `step:<id>` for emit_steps workers). The inner tool rows (`sub:<id>:*`)
+    // used to be ERASED here, so a complete_step's work vanished the moment it
+    // reported back and the main log showed only the call + summary. They are
+    // part of the transcript now and remain, collapsed under their call.
     for (size_t i = 0; i < msgs.size(); ++i) {
       bool touched = false;
       for (size_t k = 0; k < msgs[i].tools.size(); ++k) {
         comp::ToolBlock& tb = msgs[i].tools[k];
-        if (tb.key != "step:" + id) continue;
+        if (tb.key != "sub:" + id && tb.key != "step:" + id) continue;
         tb.running = false;
         tb.ok = !failed;
-        tb.summary = !summary.empty()
-                         ? summary
-                         : (failed ? std::string("failed") : std::string("done"));
+        if (!summary.empty()) tb.summary = summary;
+        else if (tb.summary.empty()) tb.summary = failed ? "failed" : "done";
         tb.rev = next_msg_rev_++;
         touched = true;
-      }
-      if (touched) msgs[i].rev = next_msg_rev_++;
-    }
-    const std::string row_prefix = "sub:" + id + ":";
-    for (size_t i = 0; i < msgs.size(); ++i) {
-      bool touched = false;
-      // Move the complete-step's real tool rows out of the main log: they now
-      // live in the subagent panel's transcript.
-      std::vector<comp::ToolBlock>& tools = msgs[i].tools;
-      for (size_t k = 0; k < tools.size();) {
-        if (tools[k].key.compare(0, row_prefix.size(), row_prefix) == 0) {
-          tools.erase(tools.begin() + static_cast<long>(k));
-          touched = true;
-        } else {
-          ++k;
-        }
       }
       if (touched) msgs[i].rev = next_msg_rev_++;
     }
@@ -6035,38 +6039,62 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         row.depth = static_cast<int>(jsonutil::get_int(payload, "depth", 1));
         subs.push_back(row);
       }
-      // AN emit_steps WORKER GETS A NESTED ROW UNDER THE emit_steps CALL.
+      // EVERY SUBAGENT GETS A NESTED ROW UNDER THE CALL THAT STARTED IT.
       //
-      // The main log showed only the `emit_steps` call itself, so N parallel
-      // agents were invisible while they worked ("emit_steps 都没有在下面显示所有的
-      // 子代理"). Each worker now gets ONE row (indent 1) under that call,
-      // carrying its subagent id so "打开记录" reaches the transcript. Its inner
-      // tool rows are NOT inlined - N streams interleaved would bury the answer.
+      // emit_steps workers (`step`), subagent_spawn children and forks all get
+      // one row (indent = parent's indent + 1) carrying their subagent id so
+      // "打开记录" reaches the transcript. Their inner tool rows are inlined by
+      // the tool.start/update path under this row.
       const std::string kind = jsonutil::get<std::string>(payload, "kind", "");
-      if (kind == "step") {
+      const std::string parent_id = jsonutil::get<std::string>(payload, "parentId", "");
+      {
         std::vector<comp::ChatMsg>& msgs =
             is_active ? st_.messages : vp->messages;
         comp::ChatMsg& msg =
             ensure_turn_message(msgs, &next_live_uid_, &next_msg_rev_, now_ms());
-        long parent_at = -1;
-        for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
-          const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
-          if (cand.indent != 0) continue;
-          if (cand.name == "emit_steps") { parent_at = i; break; }
+        bool exists = false;
+        for (size_t k = 0; k < msg.tools.size(); ++k) {
+          if (msg.tools[k].key == "sub:" + id) { exists = true; break; }
         }
-        if (parent_at >= 0) {
+        if (!exists) {
+          long parent_at = -1;
+          // A nested spawn names its parent agent: attach under that agent's row.
+          if (!parent_id.empty()) {
+            for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
+              const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
+              if (cand.subagent_id == parent_id) { parent_at = i; break; }
+            }
+          }
+          // Otherwise under the last top-level delegation row (emit_steps /
+          // complete_step / research_step / subagent_spawn).
+          if (parent_at < 0) {
+            for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
+              const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
+              if (cand.indent != 0) continue;
+              if (is_delegation_tool(cand.name)) { parent_at = i; break; }
+            }
+          }
           comp::ToolBlock child;
-          child.key = "step:" + id;
-          child.name = "step";
+          child.key = "sub:" + id;
+          child.name = kind == "step" ? "step" : (kind.empty() ? "subagent" : kind);
           child.summary = jsonutil::get<std::string>(payload, "task", "");
           child.running = true;
-          child.indent = 1;
           child.subagent_id = id;
           child.rev = next_msg_rev_++;
-          long at = parent_at + 1;
-          while (at < static_cast<long>(msg.tools.size()) &&
-                 msg.tools[static_cast<size_t>(at)].indent > 0) {
-            ++at;
+          long at = static_cast<long>(msg.tools.size());
+          if (parent_at >= 0) {
+            const int parent_indent =
+                msg.tools[static_cast<size_t>(parent_at)].indent;
+            child.indent = parent_indent + 1;
+            at = parent_at + 1;
+            while (at < static_cast<long>(msg.tools.size()) &&
+                   msg.tools[static_cast<size_t>(at)].indent > parent_indent) {
+              ++at;
+            }
+          } else {
+            // The parent row has not arrived yet (the parallel pre-pass spawns
+            // first): append nested; tool.start inserts the parent above it.
+            child.indent = 1;
           }
           msg.tools.insert(msg.tools.begin() + at, child);
           msg.rev = next_msg_rev_++;
@@ -8783,6 +8811,59 @@ VNodePtr UiApp::build_home_usage() {
 // ===========================================================================
 // Session page
 // ===========================================================================
+// ONE renderer for a conversation transcript. The main session and the
+// subagent detail page both call this, so a subagent's transcript has exactly
+// the same bubbles, markdown, work-log fold, thinking and tool rows as the
+// main chat - there is no second bespoke layout to drift out of sync.
+H UiApp::build_chat_history(const std::string& cache_sid,
+                            std::vector<comp::ChatMsg>& msgs,
+                            const ChatHistoryHooks& hooks, bool use_cache,
+                            std::set<std::string>* live_keys) {
+  H list = el("div", "chat-history-list");
+  for (size_t i = 0; i < msgs.size(); ++i) {
+    comp::ChatMsg& m = msgs[i];
+    // The plan link is session-scoped, not stored per turn; stamp it before the
+    // signature so a plan appearing/disappearing invalidates the cached row.
+    if (m.role == "assistant") m.plan_path = st_.plan_path;
+    // Identity: the message's own uid when it has one (loaded turns), else a
+    // position-derived fallback for live messages appended this session. Live
+    // messages are always at the END, so their position is stable.
+    int64_t uid = m.uid != 0 ? m.uid : (1000000000LL + static_cast<int64_t>(i));
+    std::string key = comp::chat_message_key(cache_sid, uid);
+    if (live_keys) live_keys->insert(key);
+    const bool can_edit = hooks.can_edit && hooks.can_edit(m, uid);
+    // The flag is part of the signature: when a newer message arrives, the one
+    // that WAS last must lose its 编辑 action, and a cached node would not.
+    uint64_t sig = message_sig(m) ^ (can_edit ? 0x51ed2701ULL : 0ULL);
+    if (use_cache) {
+      std::map<std::string, MsgNode>::iterator hit = msg_nodes_.find(key);
+      if (hit != msg_nodes_.end() && hit->second.rev == m.rev && hit->second.sig == sig) {
+        list.add(hit->second.node);
+        continue;
+      }
+    }
+    auto make = [&](const std::function<EventFn(const comp::ChatMsg&, int64_t)>& f) -> EventFn {
+      if (!f) return nullptr;
+      return f(m, uid);
+    };
+    H node = comp::chat_message(m, make(hooks.on_copy), make(hooks.on_tool_toggle),
+                                make(hooks.on_think_toggle), make(hooks.on_turn_action),
+                                make(hooks.on_context), make(hooks.on_link),
+                                make(hooks.on_open_subagent), can_edit);
+    if (use_cache) {
+      node.key(key);
+      MsgNode mn;
+      mn.node = node.get();
+      mn.rev = m.rev;
+      mn.sig = sig;
+      mn.uid = uid;
+      msg_nodes_[key] = mn;
+    }
+    list.add(node);
+  }
+  return list;
+}
+
 VNodePtr UiApp::build_session() {
   H wrap = el("div", "page session-page");
 
@@ -8822,32 +8903,9 @@ VNodePtr UiApp::build_session() {
   for (size_t i = 0; i < st_.messages.size(); ++i) {
     if (st_.messages[i].role == "user") last_user_index = static_cast<int>(i);
   }
-  for (size_t i = 0; i < st_.messages.size(); ++i) {
-    comp::ChatMsg& m = st_.messages[i];
-    // The plan link is session-scoped, not stored per turn; stamp it before the
-    // signature so a plan appearing/disappearing invalidates the cached row.
-    if (m.role == "assistant") m.plan_path = st_.plan_path;
-    // Identity: the message's own uid when it has one (loaded turns), else a
-    // position-derived fallback for live messages appended this session. Live
-    // messages are always at the END, so their position is stable.
-    int64_t uid = m.uid != 0 ? m.uid : (1000000000LL + static_cast<int64_t>(i));
-    std::string key = comp::chat_message_key(msg_sid, uid);
-    live_keys.insert(key);
-    const bool can_edit = static_cast<int>(i) == last_user_index;
-    // The flag is part of the signature: when a newer message arrives, the one
-    // that WAS last must lose its 编辑 action, and a cached node would not.
-    uint64_t sig = message_sig(m) ^ (can_edit ? 0x51ed2701ULL : 0ULL);
-    std::map<std::string, MsgNode>::iterator hit = msg_nodes_.find(key);
-    if (hit != msg_nodes_.end() && hit->second.rev == m.rev && hit->second.sig == sig) {
-      hist_inner.add(hit->second.node);
-      continue;
-    }
-    // Handlers address the message by UID, never by the loop index. A cached
-    // node keeps the closure it was built with, and prepending an older page
-    // shifts every index - so an index-captured handler would toggle (or copy,
-    // or fork) whatever message now happens to sit at that position. That is
-    // exactly why folding stopped working on older turns after scrolling up.
-    H node = comp::chat_message(m, [this, uid](const std::string& v) {
+  ChatHistoryHooks hooks;
+  hooks.on_copy = [this](const comp::ChatMsg&, int64_t uid) -> EventFn {
+    return [this, uid](const std::string& v) {
       // Markdown code buttons pass the CODE text; the message action passes "".
       if (!v.empty()) {
         dom_.copy_text(v);
@@ -8857,8 +8915,10 @@ VNodePtr UiApp::build_session() {
       int i = find_message_by_uid(uid);
       if (i >= 0) dom_.copy_text(st_.messages[i].text);
       toast(tr("已复制"));
-    },
-                               [this, uid](const std::string& v) {
+    };
+  };
+  hooks.on_tool_toggle = [this](const comp::ChatMsg&, int64_t uid) -> EventFn {
+    return [this, uid](const std::string& v) {
       int i = find_message_by_uid(uid);
       if (i < 0) return;
       if (v == "legacy-think") {
@@ -8913,8 +8973,10 @@ VNodePtr UiApp::build_session() {
             });
           }        }
       });
-    },
-                               [this, uid](const std::string& v) {
+    };
+  };
+  hooks.on_think_toggle = [this](const comp::ChatMsg&, int64_t uid) -> EventFn {
+    return [this, uid](const std::string& v) {
       // "work" toggles the whole group (reasoning + tools) at once; a bare
       // "\t<action>" would mean the thinking block alone.
       int i = find_message_by_uid(uid);
@@ -8943,12 +9005,16 @@ VNodePtr UiApp::build_session() {
           s.messages[i].rev = next_msg_rev_++;
         }
       });
-    },
-                               [this, uid](const std::string& v) {
+    };
+  };
+  hooks.on_turn_action = [this](const comp::ChatMsg&, int64_t uid) -> EventFn {
+    return [this, uid](const std::string& v) {
       int i = find_message_by_uid(uid);
       if (i >= 0) turn_action(static_cast<size_t>(i), v);
-    },
-                               [this, uid](const std::string& v) {
+    };
+  };
+  hooks.on_context = [this](const comp::ChatMsg&, int64_t uid) -> EventFn {
+    return [this, uid](const std::string& v) {
       // "<x>\t<y>\t<selected>" from the DOM adapter. The menu content depends on
       // WHAT was clicked, so the message body and its turn id are captured here
       // - the menu itself only knows the state fields.
@@ -8965,24 +9031,21 @@ VNodePtr UiApp::build_session() {
         s.ctx_id = m.turn_id;
         s.ctx_label = m.text;
       });
-    },
-                               [this](const std::string& href) { open_href(href); },
-                               // A subagent tool row's "打开记录": open the
-                               // transcript as its own tab.
-                               [this](const std::string& subagent_id) {
+    };
+  };
+  hooks.on_link = [this](const comp::ChatMsg&, int64_t) -> EventFn {
+    return [this](const std::string& href) { open_href(href); };
+  };
+  // A subagent tool row's "打开记录": open the transcript as its own tab.
+  hooks.on_open_subagent = [this](const comp::ChatMsg&, int64_t) -> EventFn {
+    return [this](const std::string& subagent_id) {
       open_subagent_tab(subagent_id, tr("子代理 ") + subagent_id);
-    },
-                               // 编辑并重发 applies to the last user message only.
-                               can_edit && m.role == "user");
-    node.key(key);
-    MsgNode mn;
-    mn.node = node.get();
-    mn.rev = m.rev;
-    mn.sig = sig;
-    mn.uid = uid;
-    msg_nodes_[key] = mn;
-    hist_inner.add(node);
-  }
+    };
+  };
+  hooks.can_edit = [this, last_user_index](const comp::ChatMsg&, int64_t uid) {
+    return find_message_by_uid(uid) == last_user_index;
+  };
+  hist_inner.add(build_chat_history(msg_sid, st_.messages, hooks, true, &live_keys));
   // Drop the cached nodes this session no longer uses (a rolled-back or
   // reloaded history). Other sessions keep theirs, so switching back to a tab
   // is also free - but the map is capped so a long-lived window cannot grow it
@@ -10221,7 +10284,9 @@ VNodePtr UiApp::build_side_panel() {
       for (size_t k = 0; k < st_.subagents.size(); ++k) {
         if (st_.subagents[k].status == "running") ++n;
       }
-      t.badge = n > 0 ? n : -1;
+      // Always shown, including 0: the user asked for the RUNNING count,
+      // and a missing badge made "0 running" look like "no data".
+      t.badge = n;
     }
     tabs.push_back(t);
   }
@@ -10520,21 +10585,6 @@ VNodePtr UiApp::build_side_panel() {
       }));
 
       body.add(hd);
-      if (!row.task.empty()) {
-        // THE TASK IS A USER BUBBLE, exactly like the main conversation.
-        //
-        // It used to be a bespoke `sap-task` block: a small label plus a <pre>.
-        // Same data, different shape - which is what made the page feel like a
-        // different app from the main transcript. Rendering it through the same
-        // component means the bubble, the markdown and the fold behave
-        // identically.
-        comp::ChatMsg tm;
-        tm.role = "user";
-        tm.text = row.task;
-        tm.uid = next_live_uid_++;
-        tm.rev = next_msg_rev_++;
-        body.add(comp::chat_message(tm, nullptr, nullptr));
-      }
       // 引导 lives HERE, on the detail page: a running agent takes it between
       // tool calls, a finished one gets a follow-up that continues with the same
       // transcript. On the overview card the field was unreachable - the card
@@ -10571,22 +10621,28 @@ VNodePtr UiApp::build_side_panel() {
         }));
         body.add(steer);
       }
-      // Work in progress, live — rendered as a REAL chat message, not as a
-      // bespoke block.
+      // THE TRANSCRIPT IS THE MAIN CHAT'S RENDERER.
       //
-      // This used to be a `sap-label` + a `work-note` div + a flat list of
-      // tool_block rows. That is the same data as the main transcript in a
-      // different shape: no bubble, no fold, no markdown, and the prose showed
-      // as one unbroken line ("气泡没被渲染出来，只有一堆线"). Handing the live
-      // state to comp::chat_message makes a running subagent look exactly like a
-      // running main turn: bubble, work-log fold, thinking, tool rows.
+      // The detail page builds the same vector<ChatMsg> the main session
+      // renders (task bubble -> live work -> stored transcript) and hands it to
+      // build_chat_history: identical bubbles, markdown, work-log fold, thinking
+      // and tool rows. There is no bespoke subagent layout any more.
+      std::vector<comp::ChatMsg> msgs;
+      if (!row.task.empty()) {
+        comp::ChatMsg tm;
+        tm.role = "user";
+        tm.text = row.task;
+        tm.uid = 1;
+        tm.rev = next_msg_rev_++;
+        msgs.push_back(tm);
+      }
       if (!row.live_tools.empty() || !row.live_text.empty()) {
         comp::ChatMsg lm;
         lm.role = "assistant";
         lm.text = row.live_text;
         lm.streaming = row_running;
         lm.work_open = true;  // you are watching it happen
-        lm.uid = next_live_uid_++;
+        lm.uid = 2;
         lm.rev = next_msg_rev_++;
         lm.tools = row.live_tools;
         for (size_t k = 0; k < lm.tools.size(); ++k) {
@@ -10594,24 +10650,11 @@ VNodePtr UiApp::build_side_panel() {
           lm.tools[k].expanded = wo != det->work_open.end() ? wo->second : true;
           lm.tools[k].rev = next_msg_rev_++;
         }
-        EventFn live_toggle = [this, sub_id](const std::string& v) {
-          std::map<std::string, AppState::SubagentDetail>::iterator it =
-              st_.subagent_details.find(sub_id);
-          if (it == st_.subagent_details.end()) return;
-          if (v.empty() || v == "work") {
-            bool& open = it->second.work_open[kLiveWorkKey];
-            open = !open;
-          } else {
-            size_t tab = v.find('\t');
-            std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
-            bool& open = it->second.work_open[std::atoi(ti.c_str())];
-            open = !open;
-          }
-          render();
-        };
-        body.add(comp::chat_message(lm, nullptr, live_toggle, live_toggle));
+        msgs.push_back(lm);
       }
-      if (row.transcript.is_array() && row.transcript.size() > 0) {
+      const bool have_transcript =
+          row.transcript.is_array() && row.transcript.size() > 0;
+      if (have_transcript) {
         // Tool results arrive as separate `role:"tool"` messages; pair them with
         // their call so the panel shows ONE expandable row per call instead of
         // raw result JSON.
@@ -10623,12 +10666,6 @@ VNodePtr UiApp::build_side_panel() {
           std::string content = jsonutil::get<std::string>(e, "content", "");
           if (!id.empty()) tool_results[id] = content;
         }
-        // Say the ORDER out loud. The panel used to print "对话记录 · N" over a
-        // list whose summary sat ABOVE it, so it read as if the result came
-        // before the work that produced it.
-        body.add(el("div", "sap-label").text(
-            tr("过程记录（按时间顺序，最新在最后）") + " · " +
-            itos(static_cast<int>(row.transcript.size())) + tr(" 条")));
         for (size_t k = 0; k < row.transcript.size(); ++k) {
           const Json& e = row.transcript[k];
           std::string role = jsonutil::get<std::string>(e, "role", "");
@@ -10639,23 +10676,10 @@ VNodePtr UiApp::build_side_panel() {
               e.contains("toolCalls") && e["toolCalls"].is_array() &&
               !e["toolCalls"].empty();
           if (text.empty() && !has_tools) continue;
-          // RENDER IT AS A CONVERSATION, not as a bespoke panel.
-          //
-          // The subagent page used to hand-roll its own row: a role label, a
-          // <pre> for the user turn, markdown only for the assistant, and tool
-          // blocks appended flat. It showed the same data in a different shape
-          // from the main transcript - "侧边栏看子代理的体验和主会话一样好"
-          // was the request, and the fix is to reuse the SAME renderer.
-          //
-          // A message is built from the stored entry and handed to
-          // comp::chat_message, so bubbles, the work-log fold, thinking blocks,
-          // markdown and tool rows all behave exactly like the main chat. The
-          // callbacks a subagent cannot use (fork/rollback/context menu) are
-          // passed as null.
           comp::ChatMsg cm;
           cm.role = role.empty() ? std::string("system") : role;
           cm.text = text;
-          cm.uid = next_live_uid_++;
+          cm.uid = 100 + static_cast<int64_t>(k);
           cm.rev = next_msg_rev_++;
           if (role == "assistant") {
             std::map<size_t, bool>::const_iterator wo = det->work_open.find(k);
@@ -10703,31 +10727,60 @@ VNodePtr UiApp::build_side_panel() {
               cm.tools.push_back(tb);
             }
           }
-          // Each transcript message owns its own fold. "work" toggles the whole
-          // group; "N\t..." addresses one tool row inside THIS message.
-          EventFn sub_toggle = [this, sub_id, k](const std::string& v) {
+          msgs.push_back(cm);
+        }
+      }
+      if (msgs.empty()) {
+        body.add(comp::empty_state(tr("这个子代理还没有对话记录。"), "", nullptr));
+      } else {
+        ChatHistoryHooks hooks;
+        hooks.on_copy = [this](const comp::ChatMsg& m, int64_t) -> EventFn {
+          std::string text = m.text;
+          return [this, text](const std::string& v) {
+            dom_.copy_text(v.empty() ? text : v);
+            toast(tr("已复制"));
+          };
+        };
+        // Each message owns its fold: uid 2 is the live turn, uid 100+k is the
+        // k-th transcript entry. "work" toggles the whole group; "<tool>\t..."
+        // addresses one tool row inside that message.
+        auto toggle_for = [this, sub_id](int64_t uid) -> EventFn {
+          return [this, sub_id, uid](const std::string& v) {
             std::map<std::string, AppState::SubagentDetail>::iterator dit =
                 st_.subagent_details.find(sub_id);
             if (dit == st_.subagent_details.end()) return;
-            if (v.empty() || v == "work") {
-              bool& open = dit->second.work_open[k];
-              open = !open;
-            } else {
-              // "<toolIndex>\t<action>" from comp::chat_message: toggle ONE row
-              // of THIS message.
-              size_t tab = v.find('\t');
-              std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
-              std::string tk = std::to_string(k) + ":" + ti;
-              bool& open = dit->second.tool_open[tk];
-              open = !open;
+            if (uid == 2) {
+              if (v.empty() || v == "work") {
+                bool& open = dit->second.work_open[kLiveWorkKey];
+                open = !open;
+              } else {
+                size_t tab = v.find('\t');
+                std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
+                bool& open = dit->second.work_open[std::atoi(ti.c_str())];
+                open = !open;
+              }
+            } else if (uid >= 100) {
+              size_t k = static_cast<size_t>(uid - 100);
+              if (v.empty() || v == "work") {
+                bool& open = dit->second.work_open[k];
+                open = !open;
+              } else {
+                size_t tab = v.find('\t');
+                std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
+                bool& open = dit->second.tool_open[std::to_string(k) + ":" + ti];
+                open = !open;
+              }
             }
             render();
           };
-          body.add(comp::chat_message(cm, nullptr, sub_toggle, sub_toggle,
-                                      nullptr, nullptr, nullptr, nullptr, false));
-        }
-      } else {
-        body.add(comp::empty_state(tr("这个子代理还没有对话记录。"), "", nullptr));
+        };
+        hooks.on_tool_toggle = [this, toggle_for](const comp::ChatMsg&, int64_t uid) -> EventFn {
+          return toggle_for(uid);
+        };
+        hooks.on_think_toggle = [this, toggle_for](const comp::ChatMsg&, int64_t uid) -> EventFn {
+          return toggle_for(uid);
+        };
+        body.add(build_chat_history("sub:" + sub_id, msgs, hooks, false, nullptr));
       }
       // The RESULT comes AFTER the process it summarises. It is also what the
       // main conversation received - saying so removes the "is this the prompt
@@ -13131,7 +13184,8 @@ VNodePtr UiApp::build_settings() {
   }
   cols.add(nav);
 
-  H body = el("div", "settings-body");
+  H body = el("div", st_.settings_nav == "about" ? "settings-body about-page"
+                                               : "settings-body");
   const std::string& sec = st_.settings_nav;
   // KEY the body by section. Sections have completely different children; with
   // an unkeyed body the diff matched them by position, and through the bridged

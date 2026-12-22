@@ -27,6 +27,56 @@ namespace {
 // must not run here: a nested spawn would try to join an ancestor (or itself).
 thread_local bool g_in_subagent_thread = false;
 
+// Tools that DELEGATE work. A fork (the main agent's clone in an isolated
+// context) must not have them: it is the one doing the work. Keeping them was
+// what produced complete_step spawning complete_step recursively.
+bool is_delegation_tool_name(const std::string& n) {
+  return n == "subagent_spawn" || n == "complete_step" || n == "research_step" ||
+         n == "emit_steps" || n == "subagent_waitall" || n == "subagent_list" ||
+         n == "subagent_follow_up" || n == "subagent_cancel" ||
+         n == "subagent_steer";
+}
+
+// The runtime block is a prefix on the newest user message; a fork replays the
+// main transcript without it (its own runtime block is emitted once, below).
+std::string strip_runtime_wrapper(const std::string& s) {
+  std::string out = s;
+  if (out.rfind("<runtime>", 0) == 0) {
+    size_t e = out.find("</runtime>");
+    if (e != std::string::npos) {
+      out = out.substr(e + 10);
+      while (!out.empty() && (out[0] == '\n' || out[0] == '\r' || out[0] == ' ')) {
+        out.erase(out.begin());
+      }
+    }
+  }
+  if (out.rfind("<user>", 0) == 0) {
+    size_t e = out.rfind("</user>");
+    if (e != std::string::npos && e + 7 == out.size()) {
+      out = out.substr(6, e - 6);
+    }
+  }
+  return out;
+}
+
+// A failure that a reconnect can fix: the connection dropped, timed out, or
+// the relay answered 5xx/429. A 400/401/403/404 or a tool/permission error is
+// NOT retried - it would fail identically on every attempt.
+bool subagent_transport_error(const FsResult& rr) {
+  if (rr.code == ErrCode::kNetwork || rr.code == ErrCode::kTimeout) return true;
+  if (rr.code == ErrCode::kRemote) {
+    const std::string& m = rr.message;
+    return m.find("429") != std::string::npos ||
+           m.find("500") != std::string::npos ||
+           m.find("502") != std::string::npos ||
+           m.find("503") != std::string::npos ||
+           m.find("504") != std::string::npos ||
+           m.find("timeout") != std::string::npos ||
+           m.find("network") != std::string::npos;
+  }
+  return false;
+}
+
 // Releases an AgentLoop turn claim on scope exit.
 //
 // THE CLAIM IS OWNED HERE. AgentHost::send / continue_task / resume are the
@@ -995,7 +1045,12 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       id = prespawned;
       wait = true;
     } else {
-      FsResult r = subagent_spawn(sid, kind, task, model, 1, timeout, &id);
+      // The checklist item travels with the spawn so the fork's very first
+      // context already knows which step it owns (it used to be stored AFTER
+      // the thread started, so the fork raced against it and saw nothing).
+      Json extra = Json{{"step", step}, {"todoId", todo_id}};
+      FsResult r = subagent_spawn(sid, kind, task, model, 1, timeout, &id, extra);
+      if (!r.ok()) return r;
       if (!r.ok()) return r;
     }
     // A step-scoped subagent: remember which checklist item it implements, so
@@ -1334,8 +1389,9 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
           // preset is the inline one the main agent uses one at a time, and
           // calling it `research` here was wrong in the other direction - the
           // panel showed "research" for work that edits files.
-          FsResult sr = subagent_spawn(sid, "step", task, model, 1, timeout,
-                                       &sub_id);
+          FsResult sr = subagent_spawn(
+              sid, "step", task, model, 1, timeout, &sub_id,
+              Json{{"step", task}, {"todoId", todo_id}});
           if (!sr.ok()) {
             results.push_back(Json{{"todoId", todo_id},
                                    {"status", "failed"},
@@ -1407,8 +1463,9 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
                     ? ("Complete todo #" + std::to_string(todo_id))
                     : task_of[todo_id];
                 std::string sub_id;
-                FsResult sr = subagent_spawn(sid, "step", task, model, 1, timeout,
-                                             &sub_id);
+                FsResult sr = subagent_spawn(
+                    sid, "step", task, model, 1, timeout, &sub_id,
+                    Json{{"step", task}, {"todoId", todo_id}});
                 if (!sr.ok()) { launched.insert(todo_id); continue; }
                 {
                   std::lock_guard<std::recursive_mutex> host_lock(lock());
@@ -1814,6 +1871,10 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
       }
     }
   }
+  // A new user message is also a chance to RECONNECT subagents that died on a
+  // transport failure while nobody was watching. continue_task did this, send
+  // did not - so "继续" after a dropped connection restarted nothing.
+  restart_failed_subagents(sid);
   // Setup under the lock (loop lookup, turn claim), then RELEASE it.
   //
   // The expensive part of a send is `build_context`: it reads the session file,
@@ -1972,14 +2033,19 @@ int AgentHost::restart_failed_subagents(const std::string& sid) {
     for (size_t i = 0; i < recs.size(); ++i) {
       if (!recs[i].failed) continue;
       // Only transport-shaped failures: a compile error or a permission denial
-      // would fail identically on a retry.
+      // would fail identically on a retry. The code is stored on the record
+      // (error_code); the old check parsed "错误码 11/12" out of the summary,
+      // which are kSubagentDepth/kCancelled now - it never matched network.
+      const int code = recs[i].error_code;
       const std::string& s = recs[i].summary;
-      const bool transport = s.find("\u9519\u8bef\u7801 11") != std::string::npos ||
-                             s.find("\u9519\u8bef\u7801 12") != std::string::npos ||
-                             s.find("network") != std::string::npos ||
-                             s.find("timeout") != std::string::npos ||
-                             s.find("quota") != std::string::npos ||
-                             s.find("balance") != std::string::npos;
+      const bool transport =
+          code == static_cast<int>(ErrCode::kNetwork) ||
+          code == static_cast<int>(ErrCode::kTimeout) ||
+          code == static_cast<int>(ErrCode::kRemote) ||
+          s.find("network") != std::string::npos ||
+          s.find("timeout") != std::string::npos ||
+          s.find("quota") != std::string::npos ||
+          s.find("balance") != std::string::npos;
       if (!transport) continue;
       ids.push_back(recs[i].id);
     }
@@ -2237,7 +2303,8 @@ FsResult AgentHost::ask_answer(const std::string& sid, int ask_id,
 
 FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& kind,
                                    const std::string& task, const std::string& model,
-                                   int depth, int64_t timeout_ms, std::string* out_id) {
+                                   int depth, int64_t timeout_ms, std::string* out_id,
+                                   const Json& extra) {
   // Reap first: finished threads hold their stacks until joined, and the vector
   // below is appended to on every spawn.
   reap_subagent_threads();
@@ -2356,13 +2423,16 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   req["kind"] = kind;
   req["task"] = task;
   req["model"] = eff_model;
+  if (extra.is_object()) {
+    for (auto it = extra.begin(); it != extra.end(); ++it) req[it.key()] = it.value();
+  }
   // The thread is created WITHOUT holding subagent_mu_: its body takes that same
   // mutex early (to read its step record), so holding it across the spawn is a
   // race against the new thread's first lock acquisition.
   SubagentThread st;
   st.id = id;
   st.thread = std::thread([this, req, seed, parent, route, sub_id, sub_kind, sub_task,
-                           sub_model, sub_depth]() {
+                           sub_model, sub_depth]() mutable {
     g_in_subagent_thread = true;
     Json out = Json::object();
     FsResult rr = FsResult::success();
@@ -2393,8 +2463,7 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
         rr = FsResult::error(ErrCode::kInternal, "subagent internal error");
       }
       if (rr.ok()) break;
-      const bool transport = rr.code == ErrCode::kNetwork ||
-                             rr.code == ErrCode::kTimeout;
+      const bool transport = subagent_transport_error(rr);
       if (!transport || attempt >= kSubagentRetries) break;
       // Cancelled by the user (or shutdown) while failing: do not retry.
       if (shutting_down_.load()) break;
@@ -2402,6 +2471,15 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
         std::lock_guard<std::recursive_mutex> host_lock(lock());
         const SubagentRecord* rec = subagents_.find(sub_id);
         if (rec && rec->status == SubagentStatus::kCancelled) break;
+      }
+      // RECONNECT, THEN CONTINUE: keep what the failed attempt already did.
+      // Re-running from scratch threw away every completed tool call; the
+      // retry now resumes the same conversation from its partial transcript.
+      if (out.contains("full") && out["full"].is_object() &&
+          out["full"].contains("transcript") &&
+          out["full"]["transcript"].is_array() &&
+          !out["full"]["transcript"].empty()) {
+        req["priorTranscript"] = out["full"]["transcript"];
       }
       // Back off a little: an immediate retry against a relay that just
       // dropped the connection usually drops it again.
@@ -2442,7 +2520,8 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
       const bool cancelled =
           before && before->status == SubagentStatus::kCancelled;
       subagents_.complete_with_summary(sub_id, summary, full,
-                                       failed && !cancelled);
+                                       failed && !cancelled,
+                                       static_cast<int>(rr.code));
       // A waiter is blocked on this exact transition - wake it now. Doing this
       // inside the lock is safe: notify_subagent_waiters only bumps an atomic
       // and notifies, it never takes the host lock.
@@ -2469,7 +2548,8 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     // and this thread would otherwise still be holding the host lock while a
     // disk write and a UI callback run - which blocks every other session.
     int64_t todo_id = jsonutil::get_int(step_snapshot, "todoId", 0);
-    if (todo_id > 0) {
+    // A FAILED step must NOT tick its checklist item: the item is not done.
+    if (todo_id > 0 && !failed) {
       Json targs = Json{{"op", "check"}, {"id", todo_id}, {"done", true}};
       todo_op(parent, targs);
     }
@@ -2511,8 +2591,15 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   std::string model = jsonutil::get<std::string>(req, "model", "");
   int depth = static_cast<int>(jsonutil::get_int(req, "depth", 1));
 
+  // TWO DESIGNS, NOT ONE.
+  //
+  //   * FORK (complete_step / research_step / step): the main agent itself
+  //     continuing the main conversation in an isolated context. It replays the
+  //     main transcript, has NO delegation tools and NO scheduling guide.
+  //   * SUBAGENT (subagent_spawn presets): isolated, task-only, independent.
+  const bool fork = subagent_kind_is_fork(kind);
   ContextInput ctx = seed;  // the parent's environment as the base
-  ctx.role = "subagent";
+  ctx.role = fork ? "fork" : "subagent";
   ctx.subagent_kind = kind;
   ctx.subagent_task = task;
   ctx.subagent_step = jsonutil::get<std::string>(req, "step", "");
@@ -2522,8 +2609,15 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   ctx.auto_mode = true;  // a subagent runs to completion without user prompts
   ctx.allow_ask = false;
   ctx.allow_workflow = false;  // no nested pipelines
+  ctx.allow_subagents = !fork;
   ctx.disabled_tools.push_back("ask");
   ctx.disabled_tools.push_back("auto_stop");  // only the parent may stop auto
+  if (fork) {
+    ctx.disabled_tools.push_back("subagent_spawn");
+    ctx.disabled_tools.push_back("complete_step");
+    ctx.disabled_tools.push_back("research_step");
+    ctx.disabled_tools.push_back("emit_steps");
+  }
   ctx.model = model.empty() ? seed.model : model;
   if (ctx.cwd.empty()) ctx.cwd = seed.cwd;
 
@@ -2534,6 +2628,14 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
     if (read_only && !read_only_tool(n)) continue;
     if (n == "ask") continue;
     if (n == "auto_stop") continue;  // parent-level brake only
+    if (fork) {
+      // A fork does the work itself: no delegation, no second pipeline, and no
+      // checklist/plan of its own (those belong to the main session).
+      if (is_delegation_tool_name(n)) continue;
+      if (n == "workflow_plan" || n == "workflow_list") continue;
+      if (n == "wake_schedule" || n == "wake_cancel" || n == "wake_list") continue;
+      if (n.rfind("todo_", 0) == 0 || n.rfind("plan_", 0) == 0) continue;
+    }
     tools.push_back(t);
   }
   ctx.tools = tools;
@@ -2552,6 +2654,9 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   opts.unattended = true;  // no user to answer a permission prompt
   opts.context = ctx;
   opts.history.tools = tools;
+  // A fork's environment is static: emit its <runtime> block once, on the first
+  // user message, instead of repeating it on every input/guidance.
+  opts.runtime_once = true;
   // A SUBAGENT COMPRESSES LIKE THE MAIN AGENT; IT JUST HAS NOBODY TO ASK.
   //
   // Neither of these was set before. A long subagent (a multi-file refactor, a
@@ -2581,6 +2686,52 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
                    : Json::array();
   if (!prior.empty()) {
     opts.history.seed_messages = prior;
+  } else if (fork) {
+    // THE FORK'S INITIAL CONTEXT = the main session's context.
+    //
+    // Copy the in-flight request messages from the main loop, drop the system
+    // prompt (the fork builds its own, without the scheduling guide) and strip
+    // the <runtime>/<user> wrapper from user turns (the fork emits its own
+    // runtime block once). The task is appended as the next user message.
+    Json main_msgs;
+    {
+      std::lock_guard<std::recursive_mutex> host_lock(lock());
+      auto it = loops_.find(seed.sid);
+      if (it != loops_.end() && it->second) {
+        main_msgs = it->second->messages_snapshot();
+      }
+    }
+    Json seeded = Json::array();
+    if (main_msgs.is_array()) {
+      // The LAST assistant message is the reply that requested this delegation:
+      // its tool calls have no results yet, and replaying an unanswered tool
+      // call is rejected by the provider. Drop the calls, keep its text.
+      size_t last = main_msgs.size();
+      while (last > 0 && (!main_msgs[last - 1].is_object() ||
+                          jsonutil::get<std::string>(main_msgs[last - 1], "role", "") ==
+                              "system")) {
+        --last;
+      }
+      for (size_t i = 0; i < main_msgs.size(); ++i) {
+        if (!main_msgs[i].is_object()) continue;
+        Json m = main_msgs[i];
+        std::string role = jsonutil::get<std::string>(m, "role", "");
+        if (role.empty() || role == "system") continue;
+        if (role == "user" && m.contains("content") && m["content"].is_string()) {
+          m["content"] = strip_runtime_wrapper(m["content"].get<std::string>());
+        }
+        if (i + 1 == last && role == "assistant" && m.contains("toolCalls")) {
+          m.erase("toolCalls");
+          std::string content = m.contains("content") && m["content"].is_string()
+                                    ? m["content"].get<std::string>()
+                                    : std::string();
+          if (content.empty()) continue;
+        }
+        seeded.push_back(m);
+      }
+    }
+    if (!seeded.empty()) opts.history.seed_messages = seeded;
+    if (!seeded.empty()) opts.history.seed_messages = seeded;
   }
   // Subagent events go out tagged with the PARENT session + the subagent id.
   // The main chat uses this to show the work in progress (it is the user's
@@ -2664,7 +2815,21 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
     return tools_.invoke(tctx, name, args);
   };
   // The task is the whole conversation; no history, no persistence.
-  FsResult r = loop.send(task);
+  // A fork gets an explicit "you are in an isolated context" instruction so it
+  // knows the main transcript it just read is its own prior work, not someone
+  // else's, and that it must finish the task here itself.
+  std::string send_text = task;
+  if (fork) {
+    const bool zh = ctx.lang == ContextLang::kZh;
+    std::string head = zh
+        ? "你已进入独立上下文，请在这里完成任务。\n"
+        : "You are now in an isolated context; complete the task here.\n";
+    if (!ctx.subagent_step.empty()) {
+      head += (zh ? "清单项：" : "Checklist item: ") + ctx.subagent_step + "\n";
+    }
+    send_text = head + "\n" + (zh ? "任务：\n" : "Task:\n") + task;
+  }
+  FsResult r = loop.send(send_text);
   if (!r.ok()) {
     // A CANCELLED subagent still has to leave a record.
     //
@@ -2818,14 +2983,20 @@ FsResult AgentHost::subagent_follow_up(const std::string& id, const std::string&
       rr = FsResult::error(ErrCode::kInternal, "subagent follow-up threw");
     }
     if (rr.ok()) break;
-    const bool transport = rr.code == ErrCode::kNetwork ||
-                           rr.code == ErrCode::kTimeout;
+    const bool transport = subagent_transport_error(rr);
     if (!transport || attempt >= 2) break;
     if (shutting_down_.load()) break;
     {
       std::lock_guard<std::recursive_mutex> host_lock(lock());
       const SubagentRecord* rec = subagents_.find(id);
       if (rec && rec->status == SubagentStatus::kCancelled) break;
+    }
+    // Reconnect and CONTINUE from the partial transcript, not from scratch.
+    if (out.contains("full") && out["full"].is_object() &&
+        out["full"].contains("transcript") &&
+        out["full"]["transcript"].is_array() &&
+        !out["full"]["transcript"].empty()) {
+      req["priorTranscript"] = out["full"]["transcript"];
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(500 * (attempt + 1)));
   }
@@ -2847,7 +3018,8 @@ FsResult AgentHost::subagent_follow_up(const std::string& id, const std::string&
     // complete_with_summary both writes the summary AND moves the record out of
     // kRunning, so it must run on EVERY path - including the failure above.
     std::lock_guard<std::recursive_mutex> host_lock(lock());
-    subagents_.complete_with_summary(id, summary, full, !rr.ok());
+    subagents_.complete_with_summary(id, summary, full, !rr.ok(),
+                                     static_cast<int>(rr.code));
   }
   // The follow-up ended: a `do_spawn`/`waitAll` blocked on this record must
   // stop waiting.

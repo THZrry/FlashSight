@@ -1084,7 +1084,10 @@ struct SessionView {
     std::map<std::string, std::string>().swap(term_outputs);
     std::map<std::string, Json>().swap(term_grids);
     std::map<std::string, std::string>().swap(term_input_log);
-    steering_items = Json::array();
+    // steering_items is NOT cleared: it is the guidance queue rendered above
+    // the composer, and releasing it on a page switch made the queue vanish
+    // when the user came back.
+    loaded = false;
     loaded = false;
     session_loaded = false;
     history_total = 0;
@@ -1794,6 +1797,23 @@ class UiApp {
   VNodePtr build_home_usage();
   // 顶层 "+" 的页面：项目列表 + 每个项目的会话（点会话即开、点新建即建）
   VNodePtr build_new_tab();
+  // ONE conversation-history renderer, shared by the main session and the
+  // subagent detail page: same bubbles, markdown, work-log fold, thinking and
+  // tool rows. The detail page builds a vector<ChatMsg> and calls this.
+  struct ChatHistoryHooks {
+    std::function<EventFn(const comp::ChatMsg&, int64_t)> on_copy;
+    std::function<EventFn(const comp::ChatMsg&, int64_t)> on_tool_toggle;
+    std::function<EventFn(const comp::ChatMsg&, int64_t)> on_think_toggle;
+    std::function<EventFn(const comp::ChatMsg&, int64_t)> on_turn_action;
+    std::function<EventFn(const comp::ChatMsg&, int64_t)> on_context;
+    std::function<EventFn(const comp::ChatMsg&, int64_t)> on_link;
+    std::function<EventFn(const comp::ChatMsg&, int64_t)> on_open_subagent;
+    std::function<bool(const comp::ChatMsg&, int64_t)> can_edit;
+  };
+  H build_chat_history(const std::string& cache_sid,
+                       std::vector<comp::ChatMsg>& msgs,
+                       const ChatHistoryHooks& hooks, bool use_cache,
+                       std::set<std::string>* live_keys);
   VNodePtr build_session();
   VNodePtr build_settings();
   VNodePtr build_side_panel();

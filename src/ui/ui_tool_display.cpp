@@ -80,7 +80,8 @@ std::string tool_display_summary(const std::string& name, const Json& args,
     if (cmd.empty()) cmd = str(args, "cmd");
     return cmd.empty() ? (ok ? "ok" : "failed") : cut(cmd, 100);
   }
-  if (name.compare(0, 9, "subagent_") == 0 || name == "complete_step") {
+  if (name.compare(0, 9, "subagent_") == 0 || name == "complete_step" ||
+      name == "research_step") {
     std::string id = str(d, "id", str(args, "id"));
     std::string status = str(d, "status");
     if (status.empty()) status = ok ? "ok" : "failed";
@@ -88,6 +89,15 @@ std::string tool_display_summary(const std::string& name, const Json& args,
     std::string head = !step.empty() ? step : id;
     if (!head.empty()) return head + " · " + status;
     return status;
+  }
+  if (name == "emit_steps") {
+    int64_t n = 0;
+    if (args.is_object() && args.contains("deps") && args["deps"].is_object()) {
+      n = static_cast<int64_t>(args["deps"].size());
+    } else if (has(d, "results") && d["results"].is_array()) {
+      n = static_cast<int64_t>(d["results"].size());
+    }
+    return n > 0 ? (std::to_string(n) + " step(s)") : (ok ? "ok" : "failed");
   }
   if (name.compare(0, 5, "todo_") == 0) {
     if (name == "todo_add") {

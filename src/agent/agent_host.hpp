@@ -174,7 +174,8 @@ class AgentHost {
   // ----- 子代理（FsApi subagent.*）-----
   FsResult subagent_spawn(const std::string& sid, const std::string& kind,
                           const std::string& task, const std::string& model,
-                          int depth, int64_t timeout_ms, std::string* out_id);
+                          int depth, int64_t timeout_ms, std::string* out_id,
+                          const Json& extra = Json::object());
   FsResult subagent_cancel(const std::string& id);
   FsResult subagent_list(const std::string& sid);
   // One subagent's full record (transcript included). A list deliberately omits
