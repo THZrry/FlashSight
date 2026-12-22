@@ -10479,13 +10479,22 @@ VNodePtr UiApp::build_side_panel() {
         lm.work_open = det->work_open.find(kLiveWorkKey) != det->work_open.end()
                            ? det->work_open[kLiveWorkKey]
                            : true;
-        lm.work_touched = det->work_open.find(kLiveWorkKey) != det->work_open.end();
+        // `work_touched` is derived, not stored: an entry in work_open IS the
+        // user's choice. Without this a click stored `false` while the
+        // renderer still forced the block open for a streaming turn.
+        lm.work_touched =
+            det->work_open.find(kLiveWorkKey) != det->work_open.end();
         lm.uid = 2;
         lm.rev = next_msg_rev_++;
         lm.tools = row.live_tools;
         for (size_t k = 0; k < lm.tools.size(); ++k) {
-          std::map<size_t, bool>::const_iterator wo = det->work_open.find(k);
-          lm.tools[k].expanded = wo != det->work_open.end() ? wo->second : false;
+          // Tool row k of the LIVE message keeps its state in tool_open under
+          // "live:k". It used to share work_open with the transcript messages,
+          // so opening tool 0 also unfolded message 0 of the stored transcript
+          // - two different objects on one key.
+          const std::string tk = "live:" + std::to_string(k);
+          std::map<std::string, bool>::const_iterator to = det->tool_open.find(tk);
+          lm.tools[k].expanded = to != det->tool_open.end() ? to->second : false;
           lm.tools[k].rev = next_msg_rev_++;
         }
         msgs.push_back(lm);
@@ -10605,12 +10614,16 @@ VNodePtr UiApp::build_side_panel() {
                 bool shown = w != wo.end() ? w->second : true;
                 wo[kLiveWorkKey] = !shown;
               } else {
+                // A TOOL ROW inside the live message: keyed "live:k" in
+                // tool_open, the same table the renderer reads (it used to go
+                // into work_open, colliding with transcript message folds).
                 size_t tab = v.find('\t');
                 std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
-                size_t k = static_cast<size_t>(std::atoi(ti.c_str()));
-                std::map<size_t, bool>::iterator w = wo.find(k);
-                bool cur = w != wo.end() ? w->second : false;
-                wo[k] = !cur;
+                std::string tk = "live:" + ti;
+                std::map<std::string, bool>& to = dit->second.tool_open;
+                std::map<std::string, bool>::iterator t = to.find(tk);
+                bool cur = t != to.end() ? t->second : false;
+                to[tk] = !cur;
               }
             } else if (uid >= 100) {
               size_t k = static_cast<size_t>(uid - 100);
