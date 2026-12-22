@@ -134,6 +134,16 @@ struct ToolBlock {
   // attached under the row whose call_id matches the spawn's parentCallId, so
   // siblings in one reply cannot land under each other.
   std::string call_id;
+  // For a row that describes a SUBAGENT (not a tool call): the agent's streamed
+  // output so far. Rendered as prose under the row header while it runs, so the
+  // fork's answer is visible in the transcript as it is written instead of only
+  // after the record is fetched.
+  std::string live_text;
+  // Set on a subagent row whose parent tool row had not arrived yet (the
+  // parallel pre-pass spawns before tool.start). When the row carrying this
+  // call_id appears it adopts these rows, so the tree is exact rather than
+  // "wherever the last delegation row was".
+  std::string parent_call_id;
   // Nesting depth inside the WORK LOG. A tool call running inside a subagent
   // drew at the same level as the main agent's own calls, so the log read as one
   // flat list of interleaved steps and you could not tell whose work was whose -

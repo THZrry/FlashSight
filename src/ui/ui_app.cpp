@@ -4987,6 +4987,33 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           }
           break;
         }
+        // THE MAIN TRANSCRIPT SHOWS THE SUBAGENT'S OUTPUT AS IT IS WRITTEN.
+        //
+        // The row inside the main work log carries the same tail, so a fork's
+        // answer is visible while it runs instead of only after the record is
+        // fetched ("运行的时候就要渲染，而不是跑完才画回来"). It is the
+        // subagent's OWN row (sub:<id>), never the main answer.
+        {
+          std::vector<comp::ChatMsg>& msgs =
+              is_active ? st_.messages : views_.get_or_create(sid).messages;
+          for (size_t mi = msgs.size(); mi-- > 0;) {
+            bool hit = false;
+            for (size_t k = 0; k < msgs[mi].tools.size(); ++k) {
+              comp::ToolBlock& tb = msgs[mi].tools[k];
+              if (tb.key != "sub:" + sub_id && tb.key != "step:" + sub_id) continue;
+              tb.live_text += piece;
+              if (tb.live_text.size() > 2000) {
+                tb.live_text.erase(0, tb.live_text.size() - 2000);
+              }
+              tb.rev = next_msg_rev_++;
+              hit = true;
+            }
+            if (hit) {
+              msgs[mi].rev = next_msg_rev_++;
+              break;
+            }
+          }
+        }
         // The detail tab is a SEPARATE copy of the row (fetched when it opened).
         //
         // NOT GATED ON `loaded`: the record request is in flight for as long as the
@@ -5596,17 +5623,36 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // THE PARENT ROW GOES ABOVE ITS CHILDREN.
       //
       // The parallel pre-pass spawns every delegation FIRST, so a subagent's
-      // tool rows reach the UI before the `complete_step` row that started them.
+      // rows reach the UI before the `complete_step` row that started them.
       // Appending here put the parent AFTER those children: the log showed an
       // indented run with no visible call above it ("发起的调用的框怎么没了").
-      // A trailing run of nested rows therefore belongs to the row being added,
-      // and it is inserted before them.
+      //
+      // NOW BY CALL ID: rows that were created before this call arrived carry
+      // parent_call_id == this call, and they are ADOPTED here - they move
+      // directly under this row, in arrival order. The old rule ("insert before
+      // the trailing run of nested rows") put every sibling under whichever
+      // delegation happened to be last.
       size_t at = msg.tools.size();
+      std::vector<comp::ToolBlock> adopted;
+      if (!tb.call_id.empty()) {
+        for (size_t i = 0; i < msg.tools.size();) {
+          if (msg.tools[i].parent_call_id == tb.call_id) {
+            adopted.push_back(msg.tools[i]);
+            msg.tools.erase(msg.tools.begin() + static_cast<long>(i));
+          } else {
+            ++i;
+          }
+        }
+      }
+      at = msg.tools.size();
       while (at > 0 && msg.tools[at - 1].indent > 0) --at;
-      if (at >= msg.tools.size()) {
-        msg.tools.push_back(tb);
-      } else {
-        msg.tools.insert(msg.tools.begin() + static_cast<long>(at), tb);
+      msg.tools.insert(msg.tools.begin() + static_cast<long>(at), tb);
+      for (size_t k = 0; k < adopted.size(); ++k) {
+        adopted[k].indent = 1;
+        adopted[k].rev = next_msg_rev_++;
+        msg.tools.insert(msg.tools.begin() + static_cast<long>(at) +
+                             static_cast<long>(k) + 1,
+                         adopted[k]);
       }
       msg.rev = next_msg_rev_++;
       if (is_active) render();
@@ -5835,15 +5881,15 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
             }
           }
           // A nested spawn names its parent agent: attach under that agent's row.
-          if (parent_at < 0 && !parent_id.empty()) {
+          if (parent_at < 0 && parent_call.empty() && !parent_id.empty()) {
             for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
               const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
               if (cand.subagent_id == parent_id) { parent_at = i; break; }
             }
           }
-          // Fallback only: under the last top-level delegation row (the parent
-          // row has not arrived yet - the pre-pass spawns before tool.start).
-          if (parent_at < 0) {
+          // Fallback only when the backend sent no call id at all (an older
+          // build): under the last top-level delegation row.
+          if (parent_at < 0 && parent_call.empty()) {
             for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
               const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
               if (cand.indent != 0) continue;
@@ -5856,6 +5902,10 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           child.summary = jsonutil::get<std::string>(payload, "task", "");
           child.running = true;
           child.subagent_id = id;
+          // Remember WHICH call owns us so tool.start can adopt this row when
+          // the parent call row arrives after us (the parallel pre-pass spawns
+          // before tool.start).
+          child.parent_call_id = parent_call;
           child.rev = next_msg_rev_++;
           long at = static_cast<long>(msg.tools.size());
           if (parent_at >= 0) {
@@ -5868,8 +5918,8 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
               ++at;
             }
           } else {
-            // The parent row has not arrived yet (the parallel pre-pass spawns
-            // first): append nested; tool.start inserts the parent above it.
+            // The parent row has not arrived yet: park the row at the end with
+            // its parent_call_id; tool.start adopts it under the right call.
             child.indent = 1;
           }
           msg.tools.insert(msg.tools.begin() + at, child);

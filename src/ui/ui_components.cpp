@@ -1152,6 +1152,17 @@ H tool_block(const ToolBlock& b, EventFn on_toggle, EventFn on_open_subagent) {
   }
   head.add(el("span", "tb-caret").text(b.expanded ? "\u25be" : "\u25b8"));
   d.add(head);
+  // A SUBAGENT ROW SHOWS ITS OWN OUTPUT WHILE IT RUNS.
+  //
+  // The fork's / subagent's streamed text is its answer in progress. Without
+  // this the row only said "running" and the prose appeared only after the
+  // record was fetched ("跑完才画回来"). Not gated on `expanded`: the point is
+  // to see the work happen, and the tail is what matters.
+  if (!b.live_text.empty()) {
+    H live = el("div", "tb-live");
+    live.text(b.live_text);
+    d.add(live);
+  }
   // "{}" is not an input: a tool with no arguments (or a model that sent an empty
   // object) would otherwise get a labelled section showing two braces. The
   // detail is what matters there.
@@ -1245,17 +1256,21 @@ H tool_block_cached(const ToolBlock& b, EventFn on_toggle,
   const size_t kMaxCachedBlocks = 256;
   const size_t kMaxCachedBytes = 12 * 1024 * 1024;
   const size_t row_bytes = b.name.size() + b.summary.size() + b.detail.size() +
-                           b.input.size() + b.subagent_id.size() + b.icon.size();
+                           b.input.size() + b.subagent_id.size() + b.icon.size() +
+                           b.live_text.size();
   // surrounding rows are CONTINUOUSLY attached. When the work fold closes, the
   // rows are exit-animated and removed; handing the same VNode back on reopen
   // made the diff think it was still in the tree, so the fold opened once and
   // never again ("工作过程只能点开一次").
+  // `live_text` size is part of the key: a streaming subagent row changes on
+  // every delta and must NOT be served the previous revision.
   std::string key = gen + "#" + b.key + "#" + std::to_string(b.rev) + "#" +
                     std::to_string(b.name.size()) + ":" +
                     std::to_string(b.summary.size()) + ":" +
                     std::to_string(b.detail.size()) + ":" +
                     std::to_string(b.input.size()) + ":" +
                     std::to_string(b.subagent_id.size()) + ":" +
+                    std::to_string(b.live_text.size()) + ":" +
                     std::to_string(b.icon.size()) + ":" +
                     std::to_string(b.indent) + "#" +
                     (b.expanded ? "1" : "0") + (b.running ? "r" : "") +
