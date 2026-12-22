@@ -5577,6 +5577,10 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       tb.name = name;
       tb.summary = tr("运行中…");
       tb.running = true;
+      // The call id is the row's identity: a subagent spawned by this call is
+      // attached to THIS row (see subagent.started), and tool.update completes
+      // the same row even when two calls share a tool name.
+      tb.call_id = jsonutil::get<std::string>(payload, "callId", "");
       // The ARGUMENTS are this block's input. They used to be written into
       // `detail`, which tool.update then overwrote with the result - so the row
       // looked like it never received a request. An empty object is not an
@@ -5630,15 +5634,28 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // assistant message was never created (pure tool-call round), and the block
       // must still be recorded.
       comp::ChatMsg& msg = ensure_turn_message(m, &next_live_uid_, &next_msg_rev_, now_ms());
-      // Complete the block `tool.start` created for this call. Matching by name
-      // is enough: the loop runs one tool at a time, so the newest unfinished
-      // block with that name IS this call. Creating a second block here (the old
-      // behaviour) doubled every row: "running" plus "ok".
+      // Complete the block `tool.start` created for this call. BY CALL ID
+      // FIRST: two calls of the same tool in one reply (two read_files, two
+      // complete_step) both have a running row, and matching by name completed
+      // the wrong one. Name + running is the fallback for a backend that sent
+      // no callId.
+      const std::string call_id =
+          jsonutil::get<std::string>(payload, "callId", "");
       comp::ToolBlock* slot = nullptr;
-      for (size_t i = msg.tools.size(); i-- > 0;) {
-        if (msg.tools[i].running && msg.tools[i].name == name) {
-          slot = &msg.tools[i];
-          break;
+      if (!call_id.empty()) {
+        for (size_t i = msg.tools.size(); i-- > 0;) {
+          if (msg.tools[i].call_id == call_id) {
+            slot = &msg.tools[i];
+            break;
+          }
+        }
+      }
+      if (!slot) {
+        for (size_t i = msg.tools.size(); i-- > 0;) {
+          if (msg.tools[i].running && msg.tools[i].name == name) {
+            slot = &msg.tools[i];
+            break;
+          }
         }
       }
       if (!slot) {
@@ -5651,6 +5668,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         slot = &msg.tools[at];
       }
       slot->name = name;
+      if (!call_id.empty()) slot->call_id = call_id;
       slot->ok = ok;
       slot->running = false;
       slot->summary = !summary.empty() ? summary : (ok ? "ok" : "failed");
@@ -5803,15 +5821,28 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         }
         if (!exists) {
           long parent_at = -1;
+          // THE HARD LINK FIRST: the spawn's parentCallId is the model's call
+          // id of the tool call that asked for it, and tool.start stamped that
+          // id on its row. This is the only rule that is exact when one reply
+          // issues several delegations - "the last delegation row" put every
+          // sibling under the same (wrong) call.
+          const std::string parent_call =
+              jsonutil::get<std::string>(payload, "parentCallId", "");
+          if (!parent_call.empty()) {
+            for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
+              const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
+              if (cand.call_id == parent_call) { parent_at = i; break; }
+            }
+          }
           // A nested spawn names its parent agent: attach under that agent's row.
-          if (!parent_id.empty()) {
+          if (parent_at < 0 && !parent_id.empty()) {
             for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
               const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
               if (cand.subagent_id == parent_id) { parent_at = i; break; }
             }
           }
-          // Otherwise under the last top-level delegation row (emit_steps /
-          // complete_step / research_step / subagent_spawn).
+          // Fallback only: under the last top-level delegation row (the parent
+          // row has not arrived yet - the pre-pass spawns before tool.start).
           if (parent_at < 0) {
             for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
               const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
@@ -10330,14 +10361,16 @@ VNodePtr UiApp::build_side_panel() {
       }));
 
       body.add(hd);
-      // 引导 lives HERE, on the detail page: a running agent takes it between
-      // tool calls, a finished one gets a follow-up that continues with the same
-      // transcript. On the overview card the field was unreachable - the card
-      // opens the record on click, so every press in the field bubbled into that
-      // navigation.
+      // THE 引导 BOX IS PINNED TO THE BOTTOM OF THE PANEL.
+      //
+      // It used to be added right after the header, BEFORE the transcript, so a
+      // follow-up's new messages appeared BELOW the input box and the box sat in
+      // the middle of the page. It is built here and appended after the
+      // transcript (see `steer_box` below) so it is always the last thing in the
+      // panel, exactly like the composer in the main session.
+      H steer_box = el("div", "sa-steer");
       {
         bool running = row.status == "running";
-        H steer = el("div", "sa-steer");
         // 多行：引导/追加任务常常是几句要求，单行输入框只能看到一行，
         // 写完一句就看不见前面的内容了。
         H input = comp::textarea(
@@ -10355,16 +10388,15 @@ VNodePtr UiApp::build_side_panel() {
           send_subagent_steer_text(sub_id, it->second.steer_draft, running);
         });
         input.key("sa-detail-steer:" + sub_id);
-        steer.add(input);
-        steer.add(comp::icon_button("paper-plane",
-                                    running ? tr("发送引导") : tr("追加任务"),
-                                    [this, sub_id, running](const std::string&) {
+        steer_box.add(input);
+        steer_box.add(comp::icon_button("paper-plane",
+                                        running ? tr("发送引导") : tr("追加任务"),
+                                        [this, sub_id, running](const std::string&) {
           std::map<std::string, SessionView::SubagentDetail>::iterator it =
               st_.subagent_details.find(sub_id);
           if (it == st_.subagent_details.end()) return;
           send_subagent_steer_text(sub_id, it->second.steer_draft, running);
         }));
-        body.add(steer);
       }
       // THE TRANSCRIPT IS THE MAIN CHAT'S RENDERER.
       //
@@ -10561,6 +10593,7 @@ VNodePtr UiApp::build_side_panel() {
         body.add(el("div", "sap-live-hint").text(
             tr("还在运行；结果摘要完成后再回传主会话。")));
       }
+      body.add(steer_box);
     }
   } else if (kind == "subagents") {
     int visible = 0;

@@ -2429,7 +2429,21 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 /* Steering is a typed instruction; the box has to look like one. It is a
    TEXTAREA now: a steer is usually several sentences, and a single-line input
    only showed the last one. */
-.sa-steer { display: flex; align-items: flex-end; gap: 4px; margin-top: 8px; }
+.sa-steer {
+  /* PINNED TO THE BOTTOM of the panel. `.side-body` is a flex column that also
+     scrolls, so `position: sticky` with `bottom: 0` keeps the box where the user
+     expects it (under the transcript, above the panel edge) instead of scrolling
+     away with the content. It is the LAST child of the body, so a follow-up's new
+     messages append ABOVE it. */
+  display: flex; align-items: flex-end; gap: 4px;
+  flex: none;
+  position: sticky; bottom: 0;
+  z-index: 2;
+  margin-top: 4px;
+  padding-top: 6px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
 .sa-steer .text-area {
   flex: 1 1 auto; min-width: 0; font-size: 12px;
   min-height: 56px; max-height: 200px; resize: vertical;

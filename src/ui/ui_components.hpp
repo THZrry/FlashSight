@@ -130,6 +130,10 @@ struct ToolBlock {
   // The row then offers "打开记录": the transcript must stay reachable after the
   // agent finished, and the work log is where the user sees the call happened.
   std::string subagent_id;
+  // The MODEL's call id for THIS tool call ("call_..."). A subagent's rows are
+  // attached under the row whose call_id matches the spawn's parentCallId, so
+  // siblings in one reply cannot land under each other.
+  std::string call_id;
   // Nesting depth inside the WORK LOG. A tool call running inside a subagent
   // drew at the same level as the main agent's own calls, so the log read as one
   // flat list of interleaved steps and you could not tell whose work was whose -

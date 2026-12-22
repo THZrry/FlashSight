@@ -592,6 +592,20 @@ AgentLoop& AgentHost::loop_for(const std::string& sid, bool auto_mode,
       ctx.approved = in.approved;
       ctx.thinking_lang = in.thinking_lang;
       ctx.cancel = in.cancel;
+      // Carry the model's call id through: a delegation tool forwards it into
+      // subagent_spawn so the subagent attaches to its OWN tool row.
+      ctx.call_id = in.call_id;
+      if (!ctx.call_id.empty() && ctx.subagent_op) {
+        // One injection point for every delegation op: the tools pass their
+        // args straight through, so the call id rides along in the request.
+        std::function<FsResult(const Json&, Json*)> inner = ctx.subagent_op;
+        std::string cid = ctx.call_id;
+        ctx.subagent_op = [inner, cid](const Json& a, Json* o) -> FsResult {
+          Json args = a.is_object() ? a : Json::object();
+          if (!args.contains("callId")) args["callId"] = cid;
+          return inner(args, o);
+        };
+      }
       // Rebind because make_ctx cannot see this call's cancel predicate.
       if (deps_.terminal_spawn) {
         std::function<bool()> cancel = in.cancel;
@@ -1048,9 +1062,13 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       // The checklist item travels with the spawn so the fork's very first
       // context already knows which step it owns (it used to be stored AFTER
       // the thread started, so the fork raced against it and saw nothing).
+      // `callId` is the MODEL's tool call that asked for this spawn: the UI
+      // attaches the subagent's rows to THAT tool row (a hard link, not "the
+      // last delegation row", which put siblings in each other's place).
       Json extra = Json{{"step", step}, {"todoId", todo_id}};
+      std::string call_id = jsonutil::get<std::string>(args, "callId", "");
+      if (!call_id.empty()) extra["callId"] = call_id;
       FsResult r = subagent_spawn(sid, kind, task, model, 1, timeout, &id, extra);
-      if (!r.ok()) return r;
       if (!r.ok()) return r;
     }
     // A step-scoped subagent: remember which checklist item it implements, so
@@ -2411,7 +2429,9 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   // arbitrary callback.
   emit("subagent.started", Json{{"sid", route}, {"id", id}, {"kind", kind},
                                 {"task", task}, {"parentId", parent_agent},
-                                {"depth", depth}});
+                                {"depth", depth},
+                                {"parentCallId",
+                                 jsonutil::get<std::string>(extra, "callId", "")}});
   std::string parent = sid;   // the spawnING agent: session id, or an agent id
   std::string sub_id = id;
   std::string sub_kind = kind;

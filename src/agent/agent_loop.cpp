@@ -726,6 +726,9 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
       ctx.sid = opts_.sid;
       ctx.pid = opts_.pid;
       ctx.cwd = opts_.cwd;
+      // The call that is ABOUT to be rendered; the subagent row the tool spawns
+      // attaches to this exact tool row on the UI side.
+      ctx.call_id = jsonutil::get<std::string>(n, "id", "");
       ctx.auto_mode = opts_.context.auto_mode;
       ctx.permission = opts_.permission;
       ctx.approved = true;
@@ -1178,6 +1181,9 @@ FsResult AgentLoop::execute_tool(const std::string& name, const Json& args) {
   ctx.permission = opts_.permission;
   ctx.approved = true;  // 到达这里说明已放行（或不需要批准）
   ctx.thinking_lang = opts_.thinking_lang;
+  // Which call this is: delegation tools forward it so the subagent they spawn
+  // can be attached to exactly this row in the transcript.
+  ctx.call_id = current_call_id_;
   ctx.cancel = [this]() {
     return abort_requested_.load() ||
            (opts_.external_cancel && opts_.external_cancel());

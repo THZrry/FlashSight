@@ -31,6 +31,10 @@ struct ToolContext {
   std::string sid;
   std::string pid;
   std::string cwd;          // 项目根
+  // The model's call id for THIS invocation. A delegation tool forwards it so
+  // the UI can attach the subagent it spawns to the exact tool row that asked
+  // for it, instead of guessing "the last delegation row".
+  std::string call_id;
   bool auto_mode = false;   // 自动模式（ask 工具被移除 + 高风险降级）
   std::string permission = "permissive";  // 文件权限档：approve/permissive/full
   // 用户刚刚批准了这一次调用（权限门 approve 之后）。只对本次调用生效：
