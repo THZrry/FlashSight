@@ -5852,9 +5852,19 @@ FS_TEST(uiapp_subagent_transcript_shows_tools_with_text) {
   // Markdown is rendered, not dumped into <pre>.
   EXPECT_TRUE(d.find("md-h") != std::string::npos);
   // The work log is COLLAPSED by default (the answer stays readable), so the
-  // tool rows only appear once that message's fold is opened.
+  // tool rows only appear once that message's fold is opened. The fold lives
+  // ON the message (the same place the conversation keeps it).
   EXPECT_TRUE(d.find("tool-block") == std::string::npos);
-  app.update([](AppState& s) { s.subagent_details["sub_1"].work_open[0] = true; });
+  app.update([](AppState& s) {
+    std::vector<comp::ChatMsg>& ms = s.subagent_details["sub_1"].messages;
+    for (size_t i = 0; i < ms.size(); ++i) {
+      if (ms[i].role == "assistant") {
+        ms[i].work_open = true;
+        ms[i].work_touched = true;
+        ms[i].rev = 9001;
+      }
+    }
+  });
   d = dom.dump();
   EXPECT_TRUE(d.find("list_dir") != std::string::npos);
   EXPECT_TRUE(d.find("tool-block") != std::string::npos);
@@ -5882,8 +5892,7 @@ FS_TEST(uiapp_subagent_work_fold_is_per_message) {
          Json{{"role", "assistant"},
               {"content", "second answer"},
               {"toolCalls", Json::array({Json{{"name", "read_file"}}})}}});
-    // Only the FIRST message's fold is open.
-    det.work_open[0] = true;
+    // Both messages are collapsed by default.
     s.subagent_details["sub_1"] = det;
     SideTab t;
     t.id = "sb1";
@@ -5894,10 +5903,33 @@ FS_TEST(uiapp_subagent_work_fold_is_per_message) {
     s.active_side = "sb1";
   });
   std::string d = dom.dump();
+  EXPECT_TRUE(d.find("list_dir") == std::string::npos);
+  EXPECT_TRUE(d.find("read_file") == std::string::npos);
+  // Open ONLY the first one's fold.
+  app.update([](AppState& s) {
+    std::vector<comp::ChatMsg>& ms = s.subagent_details["sub_1"].messages;
+    for (size_t i = 0; i < ms.size(); ++i) {
+      if (ms[i].role == "assistant" && ms[i].uid == 100) {
+        ms[i].work_open = true;
+        ms[i].work_touched = true;
+        ms[i].rev = 9001;
+      }
+    }
+  });
+  d = dom.dump();
   EXPECT_TRUE(d.find("list_dir") != std::string::npos);
   EXPECT_TRUE(d.find("read_file") == std::string::npos);
   // Opening the second one must not close the first.
-  app.update([](AppState& s) { s.subagent_details["sub_1"].work_open[1] = true; });
+  app.update([](AppState& s) {
+    std::vector<comp::ChatMsg>& ms = s.subagent_details["sub_1"].messages;
+    for (size_t i = 0; i < ms.size(); ++i) {
+      if (ms[i].role == "assistant" && ms[i].uid == 101) {
+        ms[i].work_open = true;
+        ms[i].work_touched = true;
+        ms[i].rev = 9002;
+      }
+    }
+  });
   d = dom.dump();
   EXPECT_TRUE(d.find("list_dir") != std::string::npos);
   EXPECT_TRUE(d.find("read_file") != std::string::npos);

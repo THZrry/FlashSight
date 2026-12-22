@@ -432,11 +432,13 @@ struct SessionView {
     // the panel then rendered the fetching placeholder forever.
     std::string load_error;
     SubagentRow row;
-    // Per-message work-log open state, keyed by the transcript index
-    // (0,1,2...) or kLiveWorkKey for the running turn. Absent = collapsed.
-    std::map<size_t, bool> work_open;
-    // Per-tool expanded state, keyed "msgIndex:toolIndex".
-    std::map<std::string, bool> tool_open;
+    // THE DETAIL PAGE'S TRANSCRIPT, in the SAME value type the main session
+    // renders: fold state (work_open / work_touched / tools[].expanded) lives
+    // on the message itself, exactly like the conversation. `built_sig` is what
+    // the messages were built from; when the record or the live row changes the
+    // vector is rebuilt and the fold state is merged back by uid / tool key.
+    std::vector<comp::ChatMsg> messages;
+    std::string built_sig;
     // Draft of the 引导 box (the detail page owns the field).
     std::string steer_draft;
   };

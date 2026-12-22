@@ -54,11 +54,6 @@ using comp::TabSpec;
 
 namespace {
 
-// Sentinel key for the subagent page's LIVE (still running) work block, kept in
-// the same per-message map as transcript rows (size_t::max cannot collide with
-// a transcript index).
-const size_t kLiveWorkKey = static_cast<size_t>(-1);
-
 // i18n: 源码写中文，) 按当前语言查表（中文时原样返回）
 std::string tr(const std::string& zh) { return i18n::tr(zh); }
 
@@ -10448,135 +10443,145 @@ VNodePtr UiApp::build_side_panel() {
           send_subagent_steer_text(sub_id, it->second.steer_draft, running);
         }));
       }
-      // THE TRANSCRIPT IS THE MAIN CHAT'S RENDERER.
+      // THE TRANSCRIPT IS THE MAIN CHAT'S RENDERER - and the fold state lives
+      // ON THE MESSAGES (ChatMsg::work_open / work_touched / tools[].expanded),
+      // the same place the conversation keeps it. Two side tables used to mirror
+      // that state three steps away from the thing rendered, which is how
+      // "关闭要点两次" and "点一个工具展开了别的消息" happened.
       //
-      // The detail page builds the same vector<ChatMsg> the main session
-      // renders (task bubble -> live work -> stored transcript) and hands it to
-      // build_chat_history: identical bubbles, markdown, work-log fold, thinking
-      // and tool rows. There is no bespoke subagent layout any more.
-      std::vector<comp::ChatMsg> msgs;
-      if (!row.task.empty()) {
-        comp::ChatMsg tm;
-        tm.role = "user";
-        tm.text = row.task;
-        tm.uid = 1;
-        tm.rev = next_msg_rev_++;
-        msgs.push_back(tm);
-      }
-      if (!row.live_tools.empty() || !row.live_text.empty()) {
-        comp::ChatMsg lm;
-        lm.role = "assistant";
-        lm.text = row.live_text;
-        lm.streaming = row_running;
-        // THE LIVE BLOCK'S FOLD IS ONE FACT, AND THE USER'S CLICK WINS.
-        //
-        // chat_message renders a streaming block OPEN unless `work_touched` is
-        // set (`work_open || (streaming && !work_touched)`), so storing only
-        // `work_open = false` on the first click left the block on screen and
-        // it took TWO clicks to close it - the reported "点两次才能真正关闭".
-        // The default here matches the renderer's, and a click sets
-        // work_touched so the renderer honours it immediately.
-        lm.work_open = det->work_open.find(kLiveWorkKey) != det->work_open.end()
-                           ? det->work_open[kLiveWorkKey]
-                           : true;
-        // `work_touched` is derived, not stored: an entry in work_open IS the
-        // user's choice. Without this a click stored `false` while the
-        // renderer still forced the block open for a streaming turn.
-        lm.work_touched =
-            det->work_open.find(kLiveWorkKey) != det->work_open.end();
-        lm.uid = 2;
-        lm.rev = next_msg_rev_++;
-        lm.tools = row.live_tools;
-        for (size_t k = 0; k < lm.tools.size(); ++k) {
-          // Tool row k of the LIVE message keeps its state in tool_open under
-          // "live:k". It used to share work_open with the transcript messages,
-          // so opening tool 0 also unfolded message 0 of the stored transcript
-          // - two different objects on one key.
-          const std::string tk = "live:" + std::to_string(k);
-          std::map<std::string, bool>::const_iterator to = det->tool_open.find(tk);
-          lm.tools[k].expanded = to != det->tool_open.end() ? to->second : false;
-          lm.tools[k].rev = next_msg_rev_++;
-        }
-        msgs.push_back(lm);
-      }
-      const bool have_transcript =
-          row.transcript.is_array() && row.transcript.size() > 0;
-      if (have_transcript) {
-        // Tool results arrive as separate `role:"tool"` messages; pair them with
-        // their call so the panel shows ONE expandable row per call instead of
-        // raw result JSON.
-        std::map<std::string, std::string> tool_results;
-        for (size_t k = 0; k < row.transcript.size(); ++k) {
-          const Json& e = row.transcript[k];
-          if (jsonutil::get<std::string>(e, "role", "") != "tool") continue;
-          std::string id = jsonutil::get<std::string>(e, "toolCallId", "");
-          std::string content = jsonutil::get<std::string>(e, "content", "");
-          if (!id.empty()) tool_results[id] = content;
-        }
-        for (size_t k = 0; k < row.transcript.size(); ++k) {
-          const Json& e = row.transcript[k];
-          std::string role = jsonutil::get<std::string>(e, "role", "");
-          if (role == "tool") continue;  // rendered under its assistant call
-          std::string text = jsonutil::get<std::string>(e, "content",
-                              jsonutil::get<std::string>(e, "text", ""));
-          const bool has_tools =
-              e.contains("toolCalls") && e["toolCalls"].is_array() &&
-              !e["toolCalls"].empty();
-          if (text.empty() && !has_tools) continue;
-          comp::ChatMsg cm;
-          cm.role = role.empty() ? std::string("system") : role;
-          cm.text = text;
-          cm.uid = 100 + static_cast<int64_t>(k);
-          cm.rev = next_msg_rev_++;
-          if (role == "assistant") {
-            std::map<size_t, bool>::const_iterator wo = det->work_open.find(k);
-            cm.work_open = wo != det->work_open.end() ? wo->second : false;
-          }
-          if (has_tools) {
-            for (size_t c = 0; c < e["toolCalls"].size(); ++c) {
-              const Json& call = e["toolCalls"][c];
-              std::string nm = jsonutil::get<std::string>(call, "name", "");
-              if (nm.empty()) continue;
-              std::string id = jsonutil::get<std::string>(call, "id", "");
-              Json args = call.contains("args") ? call["args"] : Json::object();
-              std::string detail;
-              std::map<std::string, std::string>::iterator rit =
-                  tool_results.find(id);
-              if (rit != tool_results.end()) detail = rit->second;
-              bool ok = true;
-              try {
-                Json d = Json::parse(detail);
-                if (d.is_object() && d.contains("ok") && d["ok"].is_boolean()) {
-                  ok = d["ok"].get<bool>();
-                }
-                if (d.is_object() && jsonutil::get<bool>(d, "failed", false)) {
-                  ok = false;
-                }
-              } catch (...) {
-              }
-              comp::ToolBlock tb;
-              tb.name = nm;
-              tb.summary = tool_display_summary(nm, args, detail, ok);
-              tb.detail = cut_display(detail, 65536, "\n… (输出已截断；完整内容仍保存在会话记录中)");
-              tb.ok = ok;
-              {
-                std::string tk = std::to_string(k) + ":" +
-                                 std::to_string(c);
-                std::map<std::string, bool>::const_iterator to =
-                    det->tool_open.find(tk);
-                tb.expanded = to != det->tool_open.end() ? to->second : false;
-              }
-              tb.rev = next_msg_rev_++;
-              if (args.is_object() && !args.empty()) {
-                tb.input = cut_display(dump_safe(args, 2), 6000,
-                                       "\n… (输入已截断)");
-              }
-              cm.tools.push_back(tb);
+      // det->messages is the durable copy. It is rebuilt when the record or the
+      // live row changed; the fold state is carried over by uid and tool key,
+      // because rebuilding is a content refresh, not a user action.
+      SessionView::SubagentDetail& det_m = st_.subagent_details[sub_id];
+      {
+        const std::string sig =
+            row.status + "|" + itos(static_cast<int>(row.live_text.size())) + "|" +
+            itos(static_cast<int>(row.live_tools.size())) + "|" +
+            itos(static_cast<int>(row.transcript.size())) + "|" +
+            (row_running ? "1" : "0");
+        if (det_m.built_sig != sig) {
+          // The fold facts to carry across the rebuild, keyed by uid (and by
+          // tool key inside a message).
+          std::map<int64_t, bool> old_work;
+          std::map<int64_t, bool> old_touched;
+          std::map<std::string, bool> old_tool;
+          for (size_t i = 0; i < det_m.messages.size(); ++i) {
+            const comp::ChatMsg& m = det_m.messages[i];
+            old_work[m.uid] = m.work_open;
+            old_touched[m.uid] = m.work_touched;
+            for (size_t k = 0; k < m.tools.size(); ++k) {
+              old_tool[m.tools[k].key] = m.tools[k].expanded;
             }
           }
-          msgs.push_back(cm);
+          std::vector<comp::ChatMsg> msgs;
+          if (!row.task.empty()) {
+            comp::ChatMsg tm;
+            tm.role = "user";
+            tm.text = row.task;
+            tm.uid = 1;
+            tm.rev = next_msg_rev_++;
+            msgs.push_back(tm);
+          }
+          if (!row.live_tools.empty() || !row.live_text.empty()) {
+            comp::ChatMsg lm;
+            lm.role = "assistant";
+            lm.text = row.live_text;
+            lm.streaming = row_running;
+            lm.uid = 2;
+            lm.rev = next_msg_rev_++;
+            lm.tools = row.live_tools;
+            const bool chose = old_work.count(2) > 0;
+            lm.work_open = chose ? old_work[2] : true;
+            lm.work_touched = chose ? old_touched[2] : false;
+            for (size_t k = 0; k < lm.tools.size(); ++k) {
+              lm.tools[k].key = "live:" + std::to_string(k);
+              lm.tools[k].expanded = old_tool.count(lm.tools[k].key) > 0
+                                         ? old_tool[lm.tools[k].key]
+                                         : false;
+              lm.tools[k].rev = next_msg_rev_++;
+            }
+            msgs.push_back(lm);
+          }
+          const bool have_transcript =
+              row.transcript.is_array() && row.transcript.size() > 0;
+          if (have_transcript) {
+            // Tool results arrive as separate `role:"tool"` messages; pair them
+            // with their call so the panel shows ONE expandable row per call
+            // instead of raw result JSON.
+            std::map<std::string, std::string> tool_results;
+            for (size_t k = 0; k < row.transcript.size(); ++k) {
+              const Json& e = row.transcript[k];
+              if (jsonutil::get<std::string>(e, "role", "") != "tool") continue;
+              std::string id = jsonutil::get<std::string>(e, "toolCallId", "");
+              std::string content = jsonutil::get<std::string>(e, "content", "");
+              if (!id.empty()) tool_results[id] = content;
+            }
+            for (size_t k = 0; k < row.transcript.size(); ++k) {
+              const Json& e = row.transcript[k];
+              std::string role = jsonutil::get<std::string>(e, "role", "");
+              if (role == "tool") continue;  // under its assistant call
+              std::string text = jsonutil::get<std::string>(e, "content",
+                                  jsonutil::get<std::string>(e, "text", ""));
+              const bool has_tools =
+                  e.contains("toolCalls") && e["toolCalls"].is_array() &&
+                  !e["toolCalls"].empty();
+              if (text.empty() && !has_tools) continue;
+              comp::ChatMsg cm;
+              cm.role = role.empty() ? std::string("system") : role;
+              cm.text = text;
+              cm.uid = 100 + static_cast<int64_t>(k);
+              cm.rev = next_msg_rev_++;
+              if (role == "assistant") {
+                cm.work_open = old_work.count(cm.uid) > 0 ? old_work[cm.uid] : false;
+                cm.work_touched = old_touched.count(cm.uid) > 0
+                                      ? old_touched[cm.uid]
+                                      : false;
+              }
+              if (has_tools) {
+                for (size_t c = 0; c < e["toolCalls"].size(); ++c) {
+                  const Json& call = e["toolCalls"][c];
+                  std::string nm = jsonutil::get<std::string>(call, "name", "");
+                  if (nm.empty()) continue;
+                  std::string id = jsonutil::get<std::string>(call, "id", "");
+                  Json args = call.contains("args") ? call["args"] : Json::object();
+                  std::string detail;
+                  std::map<std::string, std::string>::iterator rit =
+                      tool_results.find(id);
+                  if (rit != tool_results.end()) detail = rit->second;
+                  bool ok = true;
+                  try {
+                    Json d = Json::parse(detail);
+                    if (d.is_object() && d.contains("ok") && d["ok"].is_boolean()) {
+                      ok = d["ok"].get<bool>();
+                    }
+                    if (d.is_object() && jsonutil::get<bool>(d, "failed", false)) {
+                      ok = false;
+                    }
+                  } catch (...) {
+                  }
+                  comp::ToolBlock tb;
+                  tb.name = nm;
+                  tb.summary = tool_display_summary(nm, args, detail, ok);
+                  tb.detail = cut_display(detail, 65536, "\n… (输出已截断；完整内容仍保存在会话记录中)");
+                  tb.ok = ok;
+                  tb.key = "t:" + std::to_string(k) + ":" + std::to_string(c);
+                  tb.expanded = old_tool.count(tb.key) > 0 ? old_tool[tb.key] : false;
+                  tb.rev = next_msg_rev_++;
+                  if (args.is_object() && !args.empty()) {
+                    tb.input = cut_display(dump_safe(args, 2), 6000,
+                                           "\n… (输入已截断)");
+                  }
+                  cm.tools.push_back(tb);
+                }
+              }
+              msgs.push_back(cm);
+            }
+          }
+          det_m.messages = msgs;
+          det_m.built_sig = sig;
         }
       }
+      std::vector<comp::ChatMsg>& msgs = det_m.messages;
       if (msgs.empty()) {
         body.add(comp::empty_state(tr("这个子代理还没有对话记录。"), "", nullptr));
       } else {
@@ -10588,59 +10593,39 @@ VNodePtr UiApp::build_side_panel() {
             toast(tr("已复制"));
           };
         };
-        // Each message owns its fold: uid 2 is the live turn, uid 100+k is the
-        // k-th transcript entry. "work" toggles the whole group; "<tool>\t..."
-        // addresses one tool row inside that message.
+        // THE FOLD LIVES ON THE MESSAGE, exactly like the conversation's.
+        //
+        // "work" toggles that message's whole group; "<index>\t..." addresses
+        // one tool row inside it. Both flip what is RENDERED
+        // (work_open || (streaming && !work_touched)) and mark the fold touched,
+        // so one click always does what it looks like - the old side tables
+        // stored a flag the renderer then overrode, which is why closing took
+        // two clicks and opening one tool unfolded an unrelated message.
         auto toggle_for = [this, sub_id](int64_t uid) -> EventFn {
           return [this, sub_id, uid](const std::string& v) {
             std::map<std::string, SessionView::SubagentDetail>::iterator dit =
                 st_.subagent_details.find(sub_id);
             if (dit == st_.subagent_details.end()) return;
-            if (uid == 2) {
-              // THE LIVE BLOCK: flip what is ON SCREEN.
-              //
-              // chat_message draws a streaming block open even when work_open
-              // is false, so toggling the raw flag looked dead for the first
-              // click ("点两次才能真正关闭"). The rendered state is
-              // work_open || (streaming && !work_touched); flipping THAT and
-              // marking work_touched makes one click always do what it looks
-              // like. Same rule the main transcript's fold uses.
-              std::map<size_t, bool>& wo = dit->second.work_open;
+            std::vector<comp::ChatMsg>& msgs = dit->second.messages;
+            for (size_t i = 0; i < msgs.size(); ++i) {
+              comp::ChatMsg& m = msgs[i];
+              if (m.uid != uid) continue;
               if (v.empty() || v == "work") {
-                // The rendered state: an entry means the user already chose
-                // (work_touched), no entry means "open because it is running",
-                // which is also what lm.work_open defaults to.
-                std::map<size_t, bool>::iterator w = wo.find(kLiveWorkKey);
-                bool shown = w != wo.end() ? w->second : true;
-                wo[kLiveWorkKey] = !shown;
-              } else {
-                // A TOOL ROW inside the live message: keyed "live:k" in
-                // tool_open, the same table the renderer reads (it used to go
-                // into work_open, colliding with transcript message folds).
-                size_t tab = v.find('\t');
-                std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
-                std::string tk = "live:" + ti;
-                std::map<std::string, bool>& to = dit->second.tool_open;
-                std::map<std::string, bool>::iterator t = to.find(tk);
-                bool cur = t != to.end() ? t->second : false;
-                to[tk] = !cur;
-              }
-            } else if (uid >= 100) {
-              size_t k = static_cast<size_t>(uid - 100);
-              if (v.empty() || v == "work") {
-                std::map<size_t, bool>& wo = dit->second.work_open;
-                std::map<size_t, bool>::iterator w = wo.find(k);
-                bool cur = w != wo.end() ? w->second : false;
-                wo[k] = !cur;
+                bool shown = m.work_open || (m.streaming && !m.work_touched);
+                m.work_open = !shown;
+                m.work_touched = true;
+                m.work_seq = next_msg_rev_++;
               } else {
                 size_t tab = v.find('\t');
                 std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
-                std::map<std::string, bool>& to = dit->second.tool_open;
-                std::string tk = std::to_string(k) + ":" + ti;
-                std::map<std::string, bool>::iterator t = to.find(tk);
-                bool cur = t != to.end() ? t->second : false;
-                to[tk] = !cur;
+                size_t k = static_cast<size_t>(std::atoi(ti.c_str()));
+                if (k < m.tools.size()) {
+                  m.tools[k].expanded = !m.tools[k].expanded;
+                  m.tools[k].rev = next_msg_rev_++;
+                }
               }
+              m.rev = next_msg_rev_++;
+              break;
             }
             render();
           };
