@@ -163,6 +163,12 @@ std::string stop_reason_text(const std::string& raw) {
   if (raw == "content_filter" || raw == "refusal") {
     return tr("回答被内容策略中断");
   }
+  // Our own resumable-stop token (ProviderRuntime sets it when the stream
+  // dropped mid-answer). "结束原因：interrupted" is an internal word, not an
+  // explanation - say what actually happened.
+  if (raw == "interrupted") {
+    return tr("连接中断，回答可能不完整");
+  }
   if (raw == "stop" || raw == "end_turn" || raw == "stop_sequence") {
     return std::string();  // a normal finish needs no explanation
   }

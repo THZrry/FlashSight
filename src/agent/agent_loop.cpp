@@ -1666,6 +1666,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
   // The client never truncates (see ChatRequest::limit_output_tokens), so a
   // "length"/"max_tokens" stop can only come from the endpoint.
   int truncation_continues = 0;
+  bool truncation_exhausted = false;
   while (stop_reason_is_truncation(result.stop_reason) && truncation_continues < 3 &&
          !abort_requested_.load() && !(opts_.external_cancel && opts_.external_cancel())) {
     ++truncation_continues;
@@ -1678,7 +1679,26 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
                                         "no repetition of what you already wrote."}});
     ModelCallResult more;
     FsResult mr = call_model_once(messages, tools, &more);
-    if (!mr.ok() || !more.error.empty()) break;  // the failure path below reports it
+    if (!mr.ok() || !more.error.empty()) {
+      // The CONTINUATION itself failed. Falling through used to persist the turn
+      // as a NORMAL one carrying the raw stop reason ("interrupted"): the UI
+      // said "结束原因：interrupted", nothing was marked failed and the auto run
+      // stopped with no error and no retry. Report it like any other model
+      // failure so the turn is marked incomplete and the next round retries.
+      saved_messages_ = messages;
+      saved_valid_ = true;
+      std::string why = more.error.empty() ? mr.message : more.error;
+      persist_failed_turn(why.empty() ? "provider error" : why, result.text);
+      {
+        std::lock_guard<std::mutex> lk(live_mu_);
+        live_running_ = false;
+      }
+      if (persist_live) persist_live(opts_.sid, Json{{"running", false}});
+      emit("loop.interrupted", Json{{"sid", opts_.sid}, {"resumable", true},
+                                    {"error", why}});
+      set_state(LoopState::kTurnDone);
+      return mr.ok() ? FsResult::error(ErrCode::kInternal, why) : mr;
+    }
     result.text += more.text;
     result.thinking += more.thinking;
     result.stop_reason = more.stop_reason;
@@ -1686,6 +1706,10 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
     result.in_tokens += more.in_tokens;
     result.out_tokens += more.out_tokens;
   }
+  // Still cut off after the retries: the reply is incomplete, and saying so is
+  // the difference between "the answer ended" and "the link died". Handled
+  // below like the tool-round limit: an explicit note plus a new round.
+  truncation_exhausted = stop_reason_is_truncation(result.stop_reason);
 
   int rounds = 0;
   int repeat_count = 0;
@@ -1693,6 +1717,13 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
   std::string stop_note;   // set when the tool loop had to be cut short
   std::string stop_code;   // machine-readable reason ("round-limit"|"repeat")
   bool zh = opts_.context.lang == ContextLang::kZh;
+  if (truncation_exhausted) {
+    stop_code = "truncated";
+    stop_note = zh
+        ? "回答被连续截断（连接中断或输出上限），本轮到此为止，已自动开新一轮继续。"
+        : "the reply was cut off repeatedly (dropped link or output limit); this "
+          "round stopped here and a new round continues automatically.";
+  }
   bool mid_turn_compacted = false;
   // "Every call is followed by a decision": the last response's prompt tokens
   // are a fact. Before the NEXT call, if the water level has crossed the
@@ -2096,8 +2127,8 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
     // reason to continue - that fallback turned every finished task into another
     // request ("本轮执行了工具，任务可能尚未完成") and was removed on request.
     auto_continue = should_auto_continue(&auto_why);
-  } else if (stop_code == "round-limit" && opts_.context.auto_mode &&
-             !opts_.unattended) {
+  } else if ((stop_code == "round-limit" || stop_code == "truncated") &&
+             opts_.context.auto_mode && !opts_.unattended) {
     // A manual-mode turn that hits the tool-round limit must STOP, not start
     // another round behind the switch's back. This branch used to ignore
     // auto_mode, which is why turning 自动 off still continued.
@@ -2199,7 +2230,15 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
       // both the user and its own reasoning, and told to REVIEW first - a bare
       // "continue" makes it barrel on and often declare the task finished.
       std::string nudge;
-      if (stop_code == "round-limit") {
+      if (stop_code == "truncated") {
+        nudge = opts_.context.lang == ContextLang::kZh
+                    ? "SYSTEM: 上一轮的回答被截断（连接中断或输出上限），不是任务已完成。"
+                      "请从中断处直接继续，不要重复已经写过的内容，也不要重新开始。"
+                    : "SYSTEM: the previous round's reply was cut off (dropped link or "
+                      "output limit); this does NOT mean the task is done. Continue "
+                      "exactly where it stopped - do not repeat what was already written "
+                      "and do not start over.";
+      } else if (stop_code == "round-limit") {
         nudge = opts_.context.lang == ContextLang::kZh
                     ? "SYSTEM: 上一轮因工具调用次数达到上限而被系统自动切分（不是用户要求停止，"
                       "也不代表任务已完成）。请先审视已完成的工作与当前进度，再继续推进；"

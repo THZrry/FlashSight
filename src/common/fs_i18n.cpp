@@ -1457,6 +1457,7 @@ const Entry kEnTable[] = {
     {"回答被截断（达到输出长度上限）",
      "The answer was cut off (output length limit reached)"},
     {"回答被内容策略中断", "The answer was stopped by the content policy"},
+    {"连接中断，回答可能不完整", "The connection dropped; the answer may be incomplete"},
     {"结束原因：", "Stop reason: "},
     {"打开本会话的规划文档", "Open this session's plan document"},
     {"输入", "Input"},

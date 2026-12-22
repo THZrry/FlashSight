@@ -1267,6 +1267,31 @@ FS_TEST(provider_drop_before_any_visible_text_is_retried) {
   EXPECT_EQ(out.text, std::string("ok"));
 }
 
+// A drop during REASONING leaves only the UI's zero-width "typing" placeholder
+// in `text`. That is NOT a partial answer: returning it as a resumable stop made
+// the loop end the turn as a normal success whose stop reason was the raw token
+// "interrupted" (the UI showed "结束原因：interrupted") and the auto run stopped
+// with no error to retry.
+FS_TEST(provider_drop_with_only_zero_width_text_is_not_resumable) {
+  FakeClock2 clock(1000);
+  ScriptNet net;
+  ScriptNet::Step bad;
+  bad.emit = sse_text("\xe2\x80\x8b");  // U+200B, the typing placeholder
+  bad.fail = true;
+  net.steps.push_back(bad);
+  ProviderRuntime rt = make_runtime(&net, &clock);
+  rt.retry_policy().max_retries = 0;
+  rt.retry_policy().unattended_max_retries = 0;
+  rt.retry_policy().backoff_ms = 1;
+  rt.retry_policy().jitter_ms = 0;
+  rt.retry_policy().sleep_fn = [&clock](int64_t ms) { clock.advance(ms); };
+  ChatResponse out;
+  FsResult r = rt.call(plain_request(true), &out, [](const std::string&) {});
+  EXPECT_FALSE(r.ok());
+  EXPECT_TRUE(!out.error.empty());
+  EXPECT_TRUE(out.stop_reason != std::string("interrupted"));
+}
+
 // The attempt count alone is not a bound on TIME: eight retries with a capped
 // 30 s backoff is minutes. retry_budget_ms stops the loop once the next wait
 // would cross it.

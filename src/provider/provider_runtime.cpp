@@ -111,6 +111,36 @@ void ProviderRuntime::record_usage(const ChatRequest& req, const ChatResponse& r
 }
 
 namespace {
+// Did the stream produce anything the user can SEE? A drop during reasoning
+// leaves only the UI's zero-width "typing" placeholder in `text`; treating that
+// as a partial answer made the provider return a RESUMABLE stop ("interrupted")
+// for a reply that had no content at all, and the loop then ended the turn as a
+// normal, successful one carrying the raw token - the "结束原因：interrupted"
+// report. No visible text means the same thing as no text: a failure.
+bool has_visible_text(const std::string& s) {
+  for (size_t i = 0; i < s.size(); ++i) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+    // U+200B..U+200D (E2 80 8B..8D) and U+FEFF (EF BB BF).
+    if (c == 0xE2 && i + 2 < s.size() &&
+        static_cast<unsigned char>(s[i + 1]) == 0x80 &&
+        (static_cast<unsigned char>(s[i + 2]) == 0x8B ||
+         static_cast<unsigned char>(s[i + 2]) == 0x8C ||
+         static_cast<unsigned char>(s[i + 2]) == 0x8D)) {
+      i += 2;
+      continue;
+    }
+    if (c == 0xEF && i + 2 < s.size() &&
+        static_cast<unsigned char>(s[i + 1]) == 0xBB &&
+        static_cast<unsigned char>(s[i + 2]) == 0xBF) {
+      i += 2;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 void sleep_ms(int64_t ms) {
   if (ms <= 0) return;
 #if defined(_WIN32)
@@ -249,7 +279,7 @@ FsResult ProviderRuntime::call(const ChatRequest& req, ChatResponse* out,
         }
         attempt_out.tool_calls = complete;
       }
-      const bool resumable = !attempt_out.text.empty() &&
+      const bool resumable = has_visible_text(attempt_out.text) &&
                              should_retry(r, attempt_out, attempt);
       if (resumable) {
         *out = std::move(attempt_out);
