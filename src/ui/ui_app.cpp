@@ -896,7 +896,7 @@ bool is_delegation_tool(const std::string& name) {
 }
 
 }  // namespace
-std::vector<AppState::TodoItem> parse_todo_items(const Json& items);
+std::vector<TodoItem> parse_todo_items(const Json& items);
 
 // ===========================================================================
 // AppState
@@ -1441,318 +1441,73 @@ std::vector<const TermItem*> UiApp::ordered_terminals() const {
   return out;
 }
 
+// The live session slice of AppState. AppState INHERITS SessionView, so the
+// active session's state is literally this sub-object; the other sessions'
+// copies live in views_.
+SessionView& UiApp::live_session() { return static_cast<SessionView&>(st_); }
+
+// FRAMEWORK-SAVED SESSION STATE.
+//
+// One session's state is ONE object (SessionView) that is MOVED between
+// AppState (the active tab) and views_ (every other tab). No field-by-field
+// copying, and nothing is ever cleared to save memory - the old
+// `release_heavy()` / `prune_inactive_views()` pair dropped messages,
+// subagents and todos of idle views and that is exactly how a message was
+// lost on a tab switch. A move is a handful of pointer swaps, so it is also
+// cheaper than the copy it replaces.
 void UiApp::save_session_view(const std::string& sid) {
   if (sid.empty()) return;
-  SessionView& v = views_.get_or_create(sid);
-  // The transcript is NOT copied into the view when a backend exists.
-  //
-  // It used to be, and then switch_tab's prune_inactive_views released it again
-  // moments later (an idle view keeps only light UI state) - so every tab switch
-  // copied a whole transcript and immediately threw it away. That copy was also
-  // the source of the "切页面再回来：先照原样显示，然后全部消失，再重新显示"
-  // flicker: the stash was restored and painted, then the view was emptied and
-  // the fetch repainted. Without the copy the switch paints the new session's
-  // content exactly once, when its turns arrive. The no-backend path (UI tests,
-  // demo shell) still needs it: there the view IS the only store.
-  if (!backend_) {
-    v.messages = st_.messages;
-  } else {
-    // ...but the messages the DISK does not know about yet must survive a switch:
-    // a send appends its question (and the "waiting for the model" bubble)
-    // optimistically, and the backend persists them only when the turn ends.
-    // Dropping them here is what made a just-sent message vanish on a tab switch
-    // until the disk caught up. Only the un-persisted ones are kept (normally one
-    // or two), so this is not the full-transcript copy the comment above rules
-    // out.
-    std::vector<comp::ChatMsg> pending;
-    for (size_t i = 0; i < st_.messages.size(); ++i) {
-      if (st_.messages[i].turn_id.empty()) pending.push_back(st_.messages[i]);
-    }
-    v.pending_messages.swap(pending);
-  }
-  v.plan_path = st_.plan_path;
-  v.steering_items = st_.steering_items;
-  v.session_loaded = st_.session_loaded;
-  v.hist_scroll = st_.hist_scroll;
-  v.hist_follow = st_.hist_follow;
-  // Anchor to a MESSAGE, not only to pixels: when the view is rebuilt (a
-  // reopened session, a page of older turns arriving) the content above can
-  // change height, and a pixel offset then lands anywhere. The adapter can tell
-  // which message is at the top; stores that message's stable uid so the
-  // restore can scroll IT into view. -1 (unsupported adapter) keeps the pixel
-  // path as the fallback.
-  v.hist_anchor_uid = 0;
-  if (!st_.hist_follow) {
-    VNodePtr hist = find_by_key(tree_, "chat-history");
-    if (hist && hist->dom.valid()) {
-      int idx = dom_.scroll_anchor(hist->dom);
-      if (idx >= 0 && static_cast<size_t>(idx) < st_.messages.size()) {
-        v.hist_anchor_uid = st_.messages[static_cast<size_t>(idx)].uid;
+  if (backend_) {
+    // Record the scroll anchor while the DOM still shows this transcript.
+    SessionView& live = live_session();
+    live.hist_anchor_uid = 0;
+    if (!live.hist_follow) {
+      VNodePtr hist = find_by_key(tree_, "chat-history");
+      if (hist && hist->dom.valid()) {
+        int idx = dom_.scroll_anchor(hist->dom);
+        if (idx >= 0 && static_cast<size_t>(idx) < live.messages.size()) {
+          live.hist_anchor_uid = live.messages[static_cast<size_t>(idx)].uid;
+        }
       }
     }
   }
-  v.history_total = st_.history_total;
-  v.history_start = st_.history_start;
-  v.history_has_more = st_.history_has_more;
-  v.history_loading_older = false;  // an in-flight page belongs to the old view
-  v.session_input = st_.session_input;
-  v.edit_turn_id = st_.edit_turn_id;
-  v.model = st_.model;
-  v.model_provider = st_.model_provider;
-  v.model_index = st_.model_index;
-  v.model_available = st_.model_available;
-  v.model_thinking_levels = st_.model_thinking_levels;
-  v.model_thinking_default = st_.model_thinking_default;
-  v.model_provider_label = st_.model_provider_label;
-  v.permission = st_.permission;
-  v.perm_index = st_.perm_index;
-  v.auto_mode = st_.auto_mode;
-  v.thinking = st_.thinking;
-  v.attachments = st_.attachments;
-  v.suspended = st_.suspended;
-  v.turn_running = st_.turn_running;
-  v.stop_pending = st_.stop_pending;
-  v.auto_round = st_.auto_round;
-  v.interrupted = st_.interrupted;
-  v.interrupt_reason = st_.interrupt_reason;
-  v.pending_wakes = st_.pending_wakes;
-  v.schedule_open = st_.schedule_open;
-  v.schedule_text = st_.schedule_text;
-  v.enter_send = st_.enter_send;
-  v.context_pct = st_.context_pct;
-  v.context_compacted = st_.context_compacted;
-  v.context_tokens = st_.context_tokens;
-  v.context_window = st_.context_window;
-  v.cache_hit_pct = st_.cache_hit_pct;
-  v.session_cache_tokens = st_.session_cache_tokens;
-  v.cache_reported = st_.cache_reported;
-  v.session_cost_kind = st_.session_cost_kind;
-  v.usage_calls = st_.usage_calls;
-  v.session_cost = st_.session_cost;
-  v.session_tokens_in = st_.session_tokens_in;
-  v.session_tokens_out = st_.session_tokens_out;
-  v.session_usage_loaded = st_.session_usage_loaded;
-  v.turn_cost_micros = st_.turn_cost_micros;
-  v.turn_in = st_.turn_in;
-  v.turn_out = st_.turn_out;
-  v.turn_cost_kind = st_.turn_cost_kind;
-  v.side_tabs = st_.side_tabs;
-  v.active_side = st_.active_side;
-  v.side_seq = st_.side_seq;
-  v.side_menu_open = st_.side_menu_open;
-  v.side_width = st_.side_width;
-  v.active_pid = st_.active_pid;
-  v.session_ops = st_.session_ops;
-  v.skill_menu_open = st_.skill_menu_open;
-  v.command_menu = st_.command_menu;
-  v.terminals = st_.terminals;
-  v.active_term = st_.active_term;
-  v.terminal_open = st_.terminal_open;
-  v.term_height = st_.term_height;
-  v.term_outputs = st_.term_outputs;
-  v.term_tab = st_.term_tab;
-  v.term_grids = st_.term_grids;
-  v.term_renaming = st_.term_renaming;
-  v.term_rename_text = st_.term_rename_text;
-  v.term_cols = st_.term_cols;
-  v.term_rows = st_.term_rows;
-  v.term_app_keys = st_.term_app_keys;
-  v.term_has_more = st_.term_has_more;
-  v.term_order = st_.term_order;
-  v.term_newest_first = st_.term_newest_first;
-  v.term_filter = st_.term_filter;
-  v.term_filter_input = st_.term_filter_input;
-  v.term_filter_text = st_.term_filter_text;
-  v.term_hidden = st_.term_hidden;
-  v.subagents = st_.subagents;
-  v.todos = st_.todos;
-  v.todo_open = st_.todo_open;
-}
-
-void UiApp::prune_inactive_views(const std::string& keep_a,
-                                 const std::string& keep_b) {
-  // Without a backend the view is the only copy of a session's messages (UI
-  // tests/demo shell); releasing it would lose the transcript on switch.
-  if (!backend_) return;
-  std::vector<std::string> keys = views_.keys();
-  for (size_t i = 0; i < keys.size(); ++i) {
-    if (keys[i] == keep_a || keys[i] == keep_b) continue;
-    SessionView& v = views_.get_or_create(keys[i]);
-    // A background RUNNING session needs its view: its stream/tool events are
-    // applied there. An idle one only needs the cheap UI state; its transcript is
-    // re-fetched when opened and save_session_view refills the view when left.
-    if (v.turn_running || v.auto_round > 0) continue;
-    // `pending_messages` are the messages the DISK does not have yet (an
-    // optimistic send, a streaming answer). They exist NOWHERE else - the
-    // session.turns reply cannot restore them - so releasing them loses the
-    // user's just-sent text. This is the "切会话历史消失" that got worse as
-    // more sessions were open: the more views existed, the more likely this
-    // prune ran on the one that had unsaved messages.
-    if (!v.pending_messages.empty()) continue;
-    // Do NOT wipe the paging cursor.
-    //
-    // `release_heavy()` also resets history_total / history_start /
-    // history_has_more. Those three are what make the NEXT page reachable: with
-    // them at 0 the reopened session thinks it has no earlier turns, so
-    // scrolling to the top loads nothing and the older history is gone from the
-    // UI even though it is still on disk ("切会话消失的是历史消息，旧的，以前的").
-    // The transcript itself is re-fetched on open; the cursor must survive.
-    const int keep_total = v.history_total;
-    const int keep_start = v.history_start;
-    const bool keep_more = v.history_has_more;
-    v.release_heavy();
-    v.history_total = keep_total;
-    v.history_start = keep_start;
-    v.history_has_more = keep_more;
-    // `session_loaded` drives the entrance animation only; keeping it true
-    // avoids replaying the animation over a transcript that is about to be
-    // refetched.
-    v.session_loaded = true;
-  }
+  views_.stash_move(sid, std::move(live_session()));
+  // Leave a FRESH slice behind: the next session must not inherit a single
+  // field (a leftover model, a leftover running flag, a leftover transcript
+  // that would then be painted for one frame under another session).
+  live_session() = SessionView();
 }
 
 void UiApp::load_session_view(const std::string& sid) {
-  SessionView v = default_session_view();
-  views_.restore(sid, &v);  // keeps the defaults when the key is new
-  // A view can exist WITHOUT the defaults: `views_.get_or_create(sid)` (used for
-  // background events and when stashing) constructs a raw SessionView, and
-  // restoring that one left the side panel with no tabs and no active tab - it
-  // then showed the usage body with nothing highlighted ("默认什么都不开却显示
-  // 用量统计"). Put the defaults back where they are missing.
-  if (v.side_tabs.empty()) {
+  SessionView v;
+  if (!views_.restore_move(sid, &v)) {
+    // First visit: the framework's defaults (the side panels that have real
+    // data today).
+    v = default_session_view();
+  } else if (v.side_tabs.empty()) {
+    // A view created by a background event path never got the defaults; put
+    // them back where they are missing or the side panel shows the usage body
+    // with nothing highlighted.
     SessionView d = default_session_view();
     v.side_tabs = d.side_tabs;
     if (v.side_seq <= 0) v.side_seq = d.side_seq;
   }
-  if (v.active_side.empty()) v.active_side = v.side_tabs[0].id;
-  // With a backend the transcript always comes from session.turns, so the flat
-  // state starts EMPTY. Painting the previous session's messages here for one
-  // frame and then replacing them with the fetched ones was the visible
-  // "先照原样显示 → 全部消失 → 再重新显示" on every tab switch (and, because
-  // the message cache is keyed by (sid, uid), every one of those nodes was
-  // rebuilt).
-  if (backend_) {
-    // ...but the messages the DISK does not have yet must come back: a send
-    // appends its question (and the "waiting for the model" bubble) optimistically
-    // and the backend persists them only when the turn ends. save_session_view
-    // stashed exactly those (empty turn id), so seed the flat state with them and
-    // let the session.turns reply merge the persisted ones underneath.
-    st_.messages = v.pending_messages;
-  } else {
-    st_.messages = v.messages;
+  if (v.active_side.empty() && !v.side_tabs.empty()) v.active_side = v.side_tabs[0].id;
+  // A turn that was interrupted is OVER: the stashed `running` flag must not
+  // resurrect 中止 (and the running dot) on a task that already stopped.
+  if (v.interrupted) {
+    v.turn_running = false;
+    v.stop_pending = false;
+    v.auto_round = 0;
   }
-  st_.plan_path = v.plan_path;
-  st_.steering_items = v.steering_items;
-  st_.session_loaded = v.session_loaded;
-  st_.hist_scroll = v.hist_scroll;
-  st_.hist_anchor_uid = v.hist_anchor_uid;
-  st_.hist_follow = v.hist_follow;
-  st_.history_total = v.history_total;
-  st_.history_start = v.history_start;
-  st_.history_has_more = v.history_has_more;
-  st_.history_loading_older = false;
-  st_.session_input = v.session_input;
-  st_.edit_turn_id = v.edit_turn_id;
-  st_.model = v.model;
-  st_.model_provider = v.model_provider;
-  // NO global-default fallback here. A session that has never picked a model
-  // must stay empty (the button says 选择模型) - filling it from
-  // `session.default.model` made a session with no model of its own silently run
-  // on whatever the DEFAULT was, and after switching providers it looked as if
-  // the previous session's choice had been inherited. The backend already stamps
-  // the default into sessionSettings when a session is CREATED
-  // (SessionManager::create -> default_session_settings), so the only thing this
-  // fallback could do was resurrect a stale/global value in an old session.
-  st_.model_index = v.model_index;
   // `model_available` is the result of a BACKEND CHECK, not session data. A
-  // stashed false (an old failed check, a slow reply) made the send button
-  // permanently disabled after switching tabs. Start optimistic and let the
-  // refresh clear it if the model is really gone.
-  st_.model_available = true;
-  // The label / thinking ladder belong to the model that was in the box when
-  // they were fetched. Restoring them for a DIFFERENT model showed the old
-  // provider's name next to the new model until session.info landed.
-  if (v.model != st_.model) {
-    st_.model_provider_label.clear();
-    st_.model_thinking_levels.clear();
-    st_.model_thinking_default.clear();
-  } else {
-    st_.model_provider_label = v.model_provider_label;
-    st_.model_thinking_levels = v.model_thinking_levels;
-    st_.model_thinking_default = v.model_thinking_default;
-  }
-  st_.permission = v.permission;
-  st_.perm_index = v.perm_index;
-  st_.auto_mode = v.auto_mode;
-  st_.thinking = v.thinking;
-  st_.attachments = v.attachments;
-  st_.suspended = v.suspended;
-  // An interrupted/failed turn is OVER. Restoring the stashed "running" flag
-  // for it put 中止 (and the running dot) back on a task that had already
-  // stopped; the switch must not resurrect it.
-  st_.turn_running = v.turn_running && !v.interrupted;
-  st_.stop_pending = v.stop_pending && !v.interrupted;
-  // auto_round was NOT restored here: the flat field kept the PREVIOUS session's
-  // value until the slower session.info reply arrived, so switching to an idle
-  // session showed the old session's spinner/"运行中" dot. An interrupted or
-  // non-running view has no auto round in flight.
-  st_.auto_round = (v.interrupted || !st_.turn_running) ? 0 : v.auto_round;
-  st_.suspend_pending = false;  // a request in flight does not survive a switch
-  st_.interrupted = v.interrupted;
-  st_.interrupt_reason = v.interrupt_reason;
-  st_.pending_wakes = v.pending_wakes;
-  st_.schedule_open = v.schedule_open;
-  st_.schedule_text = v.schedule_text;
-  st_.enter_send = v.enter_send;
-  st_.context_pct = v.context_pct;
-  st_.context_compacted = v.context_compacted;
-  st_.context_tokens = v.context_tokens;
-  st_.context_window = v.context_window;
-  st_.cache_hit_pct = v.cache_hit_pct;
-  st_.session_cache_tokens = v.session_cache_tokens;
-  st_.cache_reported = v.cache_reported;
-  st_.session_cost_kind = v.session_cost_kind;
-  st_.usage_calls = v.usage_calls;
-  st_.session_cost = v.session_cost;
-  st_.session_tokens_in = v.session_tokens_in;
-  st_.session_tokens_out = v.session_tokens_out;
-  st_.session_usage_loaded = v.session_usage_loaded;
-  st_.turn_cost_micros = v.turn_cost_micros;
-  st_.turn_in = v.turn_in;
-  st_.turn_out = v.turn_out;
-  st_.turn_cost_kind = v.turn_cost_kind;
-  st_.side_tabs = v.side_tabs;
-  st_.active_side = v.active_side;
-  st_.side_seq = v.side_seq;
-  st_.side_menu_open = false;  // transient popovers never survive a switch
-  st_.side_width = v.side_width;
-  st_.active_pid = v.active_pid;
-  st_.session_ops = v.session_ops;
-  st_.skill_menu_open = false;
-  st_.thinking_menu_open = false;
-  st_.command_menu = v.command_menu;
-  st_.terminals = v.terminals;
-  st_.active_term = v.active_term;
-  st_.terminal_open = v.terminal_open;
-  st_.term_height = v.term_height;
-  st_.term_outputs = v.term_outputs;
-  st_.term_tab = v.term_tab;
-  st_.term_grids = v.term_grids;
-  st_.term_renaming = v.term_renaming;
-  st_.term_rename_text = v.term_rename_text;
-  st_.term_cols = v.term_cols;
-  st_.term_rows = v.term_rows;
-  st_.term_app_keys = v.term_app_keys;
-  st_.term_has_more = v.term_has_more;
-  st_.term_order = v.term_order;
-  st_.term_newest_first = v.term_newest_first;
-  st_.term_filter = v.term_filter;
-  st_.term_filter_input = v.term_filter_input;
-  st_.term_filter_text = v.term_filter_text;
-  st_.term_hidden = v.term_hidden;
-  st_.subagents = v.subagents;
-  st_.todos = v.todos;
-  st_.todo_open = v.todo_open;
+  // stashed false (an old failed check) made the send button permanently
+  // disabled after switching tabs. Start optimistic and let the refresh clear
+  // it if the model is really gone.
+  v.model_available = true;
+  // Transient popovers never survive a switch.
+  v.side_menu_open = false;
+  live_session() = std::move(v);
 }
 
 void UiApp::switch_tab(const std::string& id, int dir) {
@@ -1807,7 +1562,7 @@ void UiApp::switch_tab(const std::string& id, int dir) {
   // The inline completion menu is SESSION state too. Left set, the next tab's
   // textarea kept data-keys-capture and an open menu for text that belonged to
   // the previous session (Enter/Tab then behaved as if a menu was showing).
-  st_.complete_kind = AppState::CompleteKind::kNone;
+  st_.complete_kind = CompleteKind::kNone;
   st_.complete_query.clear();
   st_.complete_prefix.clear();
   st_.complete_dir.clear();
@@ -1845,25 +1600,16 @@ void UiApp::switch_tab(const std::string& id, int dir) {
     render();
     return;
   }
-  bool had_view = views_.has(sid);
   load_session_view(sid);
-  // The restored flat state is now the active copy; do not also keep the same
-  // transcript in the stashed view (a long session was held twice in RAM). With
-  // no backend (UI tests/demo) the view is the ONLY store, so keep it.
-  if (backend_) {
-    SessionView& restored = views_.get_or_create(sid);
-    restored.messages.clear();
-    restored.messages.shrink_to_fit();
-  }
   last_session_key_ = sid;
   // Ask the backend for THIS session's real loop state immediately. Waiting for
   // the slower session.info round trip left a switched-to tab showing the
   // stashed running flag (and a running dot) even after the turn had stopped.
   refresh_loop_state(sid);
-  // The tab just left and the new one stay materialised so a quick back-switch
-  // is instant; every other idle session is released. A background RUNNING
-  // session is kept because its events land in its view.
-  prune_inactive_views(leaving, sid);
+  // Nothing is pruned here any more: every session keeps its ONE SessionView
+  // object in views_ until the session is closed or deleted. The old
+  // prune_inactive_views/release_heavy pair emptied idle views to save memory
+  // and that is what dropped messages on a tab switch.
   // The user is looking at this tab now: its "new output" dot is spent.
   for (size_t i = 0; i < st_.sessions.size(); ++i) {
     if (st_.sessions[i].id == sid) {
@@ -1911,18 +1657,17 @@ void UiApp::switch_tab(const std::string& id, int dir) {
   // Re-fetching on every visit is deliberate: the message list is the truth on
   // disk, and another tab (or the model itself) may have appended turns since
   // this view was stashed. The render is a no-op when nothing changed.
-  bool loaded = views_.get_or_create(sid).loaded;
-  (void)had_view;
+  bool loaded = st_.loaded;
   (void)loaded;
   load_session(sid);
   // The side panel was restored from the stashed view, which is as old as the
   // last visit. Re-read whatever it shows: "切标签页还是旧数据" was the restored
   // usage/ops/files/git panel never asking the backend again.
   if (!st_.side_collapsed && !st_.active_side.empty()) load_side_tab(st_.active_side);
-  // The subagent list is cleared by release_heavy when a view is pruned, and
-  // load_side_tab only reloads it when the active side tab is the overview.
-  // With a subagent DETAIL tab open (or the panel collapsed) switching back
-  // left st_.subagents empty: the badge read 0 and the guide lines vanished.
+  // The subagent list used to be cleared by release_heavy when a view was
+  // pruned, and load_side_tab only reloads it when the active side tab is the
+  // overview. The list now travels with the session, but a fresh background
+  // event may still have added a row: one cheap re-read keeps the badge honest.
   if (backend_) load_subagents(sid);
 }
 
@@ -2168,11 +1913,11 @@ void UiApp::load_session(const std::string& sid) {
     std::string pid = r.data.contains("meta")
                           ? jsonutil::get<std::string>(r.data["meta"], "pid", "")
                           : "";
-    std::vector<AppState::OpRow> ops;
+    std::vector<OpRow> ops;
     if (r.data.contains("systemOps") && r.data["systemOps"].is_array()) {
       const Json& so = r.data["systemOps"];
       for (size_t i = 0; i < so.size(); ++i) {
-        AppState::OpRow o;
+        OpRow o;
         o.op = jsonutil::get<std::string>(so[i], "op", "");
         o.detail = so[i].dump();
         ops.push_back(o);
@@ -2450,7 +2195,7 @@ void UiApp::refresh_session_todos(const std::string& sid) {
   if (!backend_ || sid.empty()) return;
   call_async("session.todos", Json{{"sid", sid}}, [this, sid](const BackendResult& r) {
     if (!r.ok) return;
-    std::vector<AppState::TodoItem> list =
+    std::vector<TodoItem> list =
         parse_todo_items(r.data.contains("items") ? r.data["items"] : Json::array());
     if (st_.active_tab == sid) {
       bool was_empty = st_.todos.empty();
@@ -2769,11 +2514,11 @@ void UiApp::refresh_session_ops() {
   call_async("session.info", Json{{"sid", sid}}, [this, sid](const BackendResult& r) {
     if (!r.ok) return;
     if (st_.active_tab != sid) return;  // another tab is in front now
-    std::vector<AppState::OpRow> ops;
+    std::vector<OpRow> ops;
     if (r.data.contains("systemOps") && r.data["systemOps"].is_array()) {
       const Json& so = r.data["systemOps"];
       for (size_t i = 0; i < so.size(); ++i) {
-        AppState::OpRow o;
+        OpRow o;
         o.op = jsonutil::get<std::string>(so[i], "op", "");
         o.detail = so[i].dump();
         ops.push_back(o);
@@ -3945,11 +3690,11 @@ void UiApp::load_workflows(const std::string& sid) {
   if (st_.workflows_inflight) return;
   st_.workflows_inflight = true;
   call_async("workflow.list", Json::object(), [this](const BackendResult& r) {
-    std::vector<AppState::WorkflowDefRow> defs;
+    std::vector<WorkflowDefRow> defs;
     if (r.ok && r.data.contains("defs") && r.data["defs"].is_array()) {
       const Json& arr = r.data["defs"];
       for (size_t i = 0; i < arr.size(); ++i) {
-        AppState::WorkflowDefRow d;
+        WorkflowDefRow d;
         d.name = jsonutil::get<std::string>(arr[i], "name", "");
         d.description = jsonutil::get<std::string>(arr[i], "description", "");
         if (arr[i].contains("steps") && arr[i]["steps"].is_array()) {
@@ -3965,18 +3710,18 @@ void UiApp::load_workflows(const std::string& sid) {
   });
   call_async("workflow.runs", Json{{"sid", sid}},
              [this](const BackendResult& r) {
-    std::vector<AppState::WorkflowRunRow> runs;
+    std::vector<WorkflowRunRow> runs;
     if (r.ok && r.data.contains("runs") && r.data["runs"].is_array()) {
       const Json& arr = r.data["runs"];
       for (size_t i = 0; i < arr.size(); ++i) {
-        AppState::WorkflowRunRow run;
+        WorkflowRunRow run;
         run.id = jsonutil::get<std::string>(arr[i], "id", "");
         run.name = jsonutil::get<std::string>(arr[i], "name", "");
         run.state = jsonutil::get<std::string>(arr[i], "state", "");
         if (arr[i].contains("steps") && arr[i]["steps"].is_array()) {
           const Json& steps = arr[i]["steps"];
           for (size_t k = 0; k < steps.size(); ++k) {
-            AppState::WorkflowStepRow st;
+            WorkflowStepRow st;
             st.id = jsonutil::get<std::string>(steps[k], "id", "");
             st.name = jsonutil::get<std::string>(steps[k], "name", "");
             st.state = jsonutil::get<std::string>(steps[k], "state", "pending");
@@ -4017,13 +3762,13 @@ void UiApp::load_shells() {
 // The model's checklist items ({id, task, done}) as the floating panel shows
 // them. Shared by the live `todo.updated` event and the on-open fetch, so the
 // two paths cannot disagree about the shape.
-std::vector<AppState::TodoItem> parse_todo_items(const Json& items) {
-  std::vector<AppState::TodoItem> out;
+std::vector<TodoItem> parse_todo_items(const Json& items) {
+  std::vector<TodoItem> out;
   if (!items.is_array()) return out;
   for (size_t i = 0; i < items.size(); ++i) {
     const Json& e = items[i];
     if (!e.is_object()) continue;
-    AppState::TodoItem t;
+    TodoItem t;
     t.id = jsonutil::get_int(e, "id", 0);
     t.task = jsonutil::get<std::string>(e, "task",
                                          jsonutil::get<std::string>(e, "text", ""));
@@ -4037,10 +3782,10 @@ void UiApp::load_subagents(const std::string& sid) {
   if (sid.empty()) return;
   call_async("subagent.list", Json{{"sid", sid}}, [this](const BackendResult& r) {
     if (!r.ok || !r.data.is_array()) return;
-    std::vector<AppState::SubagentRow> rows;
+    std::vector<SubagentRow> rows;
     for (size_t i = 0; i < r.data.size(); ++i) {
       const Json& a = r.data[i];
-      AppState::SubagentRow row;
+      SubagentRow row;
       row.id = jsonutil::get<std::string>(a, "id", "");
       row.kind = jsonutil::get<std::string>(a, "kind", "");
       row.status = jsonutil::get<std::string>(a, "status", "");
@@ -4103,17 +3848,17 @@ void UiApp::load_subagents(const std::string& sid) {
 // `/new` (row 0) no matter which filtered row was highlighted.
 static std::vector<size_t> visible_complete_indices(const AppState& st) {
   std::vector<size_t> out;
-  if (st.complete_kind == AppState::CompleteKind::kCommand) {
+  if (st.complete_kind == CompleteKind::kCommand) {
     const std::string q = lower_ascii(st.complete_query);
     for (size_t i = 0; i < st.command_menu.size(); ++i) {
-      const AppState::CommandRow& c = st.command_menu[i];
+      const CommandRow& c = st.command_menu[i];
       if (!q.empty() && lower_ascii(c.name).find(q) == std::string::npos &&
           lower_ascii(c.title).find(q) == std::string::npos) {
         continue;
       }
       out.push_back(i);
     }
-  } else if (st.complete_kind == AppState::CompleteKind::kPath) {
+  } else if (st.complete_kind == CompleteKind::kPath) {
     for (size_t i = 0; i < st.complete_items.size(); ++i) out.push_back(i);
   }
   return out;
@@ -4134,18 +3879,18 @@ void UiApp::update_complete_from_input(const std::string& text, size_t caret) {
                       text.find('\n') == std::string::npos;
   if (command_mode) {
     std::string q = text.substr(1);
-    bool was = st_.complete_kind == AppState::CompleteKind::kCommand;
+    bool was = st_.complete_kind == CompleteKind::kCommand;
     if (!was || st_.complete_query != q) {
       // Load the command list once; it is backend-owned.
       if (st_.command_menu.empty()) {
         call_async("command.list", Json{{"sid", active_sid()}},
                    [this](const BackendResult& r) {
           if (!r.ok) return;
-          std::vector<AppState::CommandRow> rows;
+          std::vector<CommandRow> rows;
           const Json& arr = r.data.contains("commands") ? r.data["commands"] : r.data;
           if (arr.is_array()) {
             for (size_t i = 0; i < arr.size(); ++i) {
-              AppState::CommandRow row;
+              CommandRow row;
               row.name = jsonutil::get<std::string>(arr[i], "name", "");
               row.title = jsonutil::get<std::string>(arr[i], "title", row.name);
               row.description = jsonutil::get<std::string>(arr[i], "description", "");
@@ -4159,7 +3904,7 @@ void UiApp::update_complete_from_input(const std::string& text, size_t caret) {
         });
       }
       update([&](AppState& s) {
-        s.complete_kind = AppState::CompleteKind::kCommand;
+        s.complete_kind = CompleteKind::kCommand;
         s.complete_query = q;
         s.complete_index = 0;
       });
@@ -4173,8 +3918,8 @@ void UiApp::update_complete_from_input(const std::string& text, size_t caret) {
   // path in prose - glued to it ("看下./src/ui") or followed by Chinese
   // punctuation ("src/ui，然后") - and it also asked about the prose prefix.
   auto close = [&]() {
-    if (st_.complete_kind != AppState::CompleteKind::kNone) {
-      update([&](AppState& s) { s.complete_kind = AppState::CompleteKind::kNone; });
+    if (st_.complete_kind != CompleteKind::kNone) {
+      update([&](AppState& s) { s.complete_kind = CompleteKind::kNone; });
     }
   };
   std::vector<PathRange> ranges = parse_path_ranges(text);
@@ -4193,7 +3938,7 @@ void UiApp::update_complete_from_input(const std::string& text, size_t caret) {
     close();
     return;
   }
-  bool was = st_.complete_kind == AppState::CompleteKind::kPath;
+  bool was = st_.complete_kind == CompleteKind::kPath;
   if (was && st_.complete_prefix == typed &&
       st_.complete_token_start == token_start &&
       st_.complete_token_end == token_end) {
@@ -4221,13 +3966,13 @@ void UiApp::update_complete_from_input(const std::string& text, size_t caret) {
     if (items.empty()) {
       // NO MATCHES = NO POPUP. An empty menu still floats above the composer and
       // blocks what is underneath, which is the "它一直呆在那里挡着" report.
-      if (st_.complete_kind == AppState::CompleteKind::kPath) {
-        update([&](AppState& s) { s.complete_kind = AppState::CompleteKind::kNone; });
+      if (st_.complete_kind == CompleteKind::kPath) {
+        update([&](AppState& s) { s.complete_kind = CompleteKind::kNone; });
       }
       return;
     }
     update([&](AppState& s) {
-      s.complete_kind = AppState::CompleteKind::kPath;
+      s.complete_kind = CompleteKind::kPath;
       s.complete_prefix = typed;
       s.complete_dir = jsonutil::get<std::string>(r.data, "dir", "");
       s.complete_items = items;
@@ -4239,14 +3984,14 @@ void UiApp::update_complete_from_input(const std::string& text, size_t caret) {
 }
 
 void UiApp::accept_complete() {
-  if (st_.complete_kind == AppState::CompleteKind::kNone) return;
+  if (st_.complete_kind == CompleteKind::kNone) return;
   std::vector<size_t> visible = visible_complete_indices(st_);
   int idx = st_.complete_index;
   if (idx < 0 || idx >= static_cast<int>(visible.size())) return;
   const size_t row = visible[static_cast<size_t>(idx)];
   std::string insert;
   bool is_dir = false;
-  if (st_.complete_kind == AppState::CompleteKind::kCommand) {
+  if (st_.complete_kind == CompleteKind::kCommand) {
     insert = "/" + st_.command_menu[row].name + " ";
   } else {
     insert = st_.complete_items[row].first;
@@ -4254,7 +3999,7 @@ void UiApp::accept_complete() {
   }
   std::string text = st_.session_input;
   size_t caret = text.size();
-  if (st_.complete_kind == AppState::CompleteKind::kCommand) {
+  if (st_.complete_kind == CompleteKind::kCommand) {
     text = insert;  // the command replaces the whole line
     caret = text.size();
   } else {
@@ -4270,10 +4015,10 @@ void UiApp::accept_complete() {
     text = text.substr(0, start) + replacement + text.substr(end);
     caret = start + replacement.size();
   }
-  AppState::CompleteKind kind = st_.complete_kind;
+  CompleteKind kind = st_.complete_kind;
   update([&](AppState& s) {
     s.session_input = text;
-    s.complete_kind = AppState::CompleteKind::kNone;
+    s.complete_kind = CompleteKind::kNone;
     s.complete_index = 0;
     s.complete_token_start = 0;
     s.complete_token_end = 0;
@@ -4294,7 +4039,7 @@ void UiApp::accept_complete() {
   }
   // Focus + values live in the DOM mirror: the select is patched by the
   // framework, and the textarea's value follows `session_input`.
-  if (kind == AppState::CompleteKind::kPath && is_dir) {
+  if (kind == CompleteKind::kPath && is_dir) {
     // A directory was accepted: immediately list its contents.
     update_complete_from_input(text, caret);
   }
@@ -4306,13 +4051,13 @@ VNodePtr UiApp::build_complete_menu() {
   box.anim(anim::kPop);
   int idx = st_.complete_index;
   std::vector<size_t> visible = visible_complete_indices(st_);
-  if (st_.complete_kind == AppState::CompleteKind::kCommand) {
+  if (st_.complete_kind == CompleteKind::kCommand) {
     if (visible.empty()) {
       box.add(el("div", "complete-item dim").text(tr("（暂无命令）")));
       return box.get();
     }
     for (size_t pos = 0; pos < visible.size(); ++pos) {
-      const AppState::CommandRow& c = st_.command_menu[visible[pos]];
+      const CommandRow& c = st_.command_menu[visible[pos]];
       H it = el("div", static_cast<int>(pos) == idx ? "complete-item sel"
                                                     : "complete-item");
       if (static_cast<int>(pos) == idx) it.key("complete-sel");
@@ -4378,7 +4123,7 @@ void UiApp::send_subagent_steer_text(const std::string& id, const std::string& t
     // Clear the box: the message is queued, and leaving it there would send it
     // twice on the next press.
     update([&](AppState& s) {
-      std::map<std::string, AppState::SubagentDetail>::iterator it =
+      std::map<std::string, SessionView::SubagentDetail>::iterator it =
           s.subagent_details.find(id);
       if (it != s.subagent_details.end()) it->second.steer_draft.clear();
     });
@@ -4827,14 +4572,14 @@ void UiApp::load_subagent_detail(const std::string& subagent_id) {
       // page sat on "读取子代理记录…" with no way out - which is the reported
       // "点开子代理一直加载不出来". The error is stored and rendered instead.
       update([&](AppState& s) {
-        AppState::SubagentDetail& d = s.subagent_details[subagent_id];
+        SessionView::SubagentDetail& d = s.subagent_details[subagent_id];
         d.loaded = true;
         d.load_error = r.message.empty() ? std::string("load failed") : r.message;
       });
       return;
     }
     const Json& a = r.data;
-    AppState::SubagentRow row;
+    SubagentRow row;
     row.id = jsonutil::get<std::string>(a, "id", subagent_id);
     row.kind = jsonutil::get<std::string>(a, "kind", "");
     row.status = jsonutil::get<std::string>(a, "status", "");
@@ -4848,7 +4593,7 @@ void UiApp::load_subagent_detail(const std::string& subagent_id) {
                          ? a["full"].value("transcript", Json::array())
                          : Json::array();
     update([&](AppState& s) {
-      AppState::SubagentDetail& d = s.subagent_details[subagent_id];
+      SessionView::SubagentDetail& d = s.subagent_details[subagent_id];
       d.row = row;
       d.loaded = true;
       // The record endpoint only has FINISHED work; merge the live rows the
@@ -5170,7 +4915,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           tb->summary = tool_display_summary(tb->name, args, tb->detail, ok);
           tb->rev = next_msg_rev_++;
         };
-        std::vector<AppState::SubagentRow>& rows =
+        std::vector<SubagentRow>& rows =
             is_active ? st_.subagents : views_.get_or_create(sid).subagents;
         for (size_t k = 0; k < rows.size(); ++k) {
           if (rows[k].id != sub_id) continue;
@@ -5185,7 +4930,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           }
           break;
         }
-        std::map<std::string, AppState::SubagentDetail>::iterator dit =
+        std::map<std::string, SessionView::SubagentDetail>::iterator dit =
             st_.subagent_details.find(sub_id);
         if (dit != st_.subagent_details.end()) {
           // Same rule as stream.delta: live rows accumulate even before the
@@ -5232,7 +4977,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     if (event == "stream.delta") {
       std::string piece = jsonutil::get<std::string>(payload, "text", "");
       if (!sub_id.empty()) {
-        std::vector<AppState::SubagentRow>& rows =
+        std::vector<SubagentRow>& rows =
             is_active ? st_.subagents : views_.get_or_create(sid).subagents;
         for (size_t k = 0; k < rows.size(); ++k) {
           if (rows[k].id != sub_id) continue;
@@ -5250,7 +4995,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         // live process at all - the text only appeared once the agent finished and
         // the record arrived ("跑完才渲染"). Accumulating unconditionally is safe:
         // the load path merges the row's live fields when it lands.
-        std::map<std::string, AppState::SubagentDetail>::iterator dit =
+        std::map<std::string, SessionView::SubagentDetail>::iterator dit =
             st_.subagent_details.find(sub_id);
         if (dit != st_.subagent_details.end()) {
           dit->second.row.live_text += piece;
@@ -5385,7 +5130,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     return;
   }
   if (event == "todo.updated") {
-    std::vector<AppState::TodoItem> list =
+    std::vector<TodoItem> list =
         parse_todo_items(payload.contains("items") ? payload["items"] : Json::array());
     // The host tags the list with its OWNER (a session id for the main agent, a
     // subagent id for its private tree). A subagent's checklist must not replace
@@ -5934,7 +5679,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     bool failed = jsonutil::get<bool>(payload, "failed", false) ||
                   jsonutil::get<std::string>(payload, "status", "") == "failed";
     int64_t ended = jsonutil::get_int(payload, "endedAt", 0);
-    std::vector<AppState::SubagentRow>& subs = is_active ? st_.subagents : vp->subagents;
+    std::vector<SubagentRow>& subs = is_active ? st_.subagents : vp->subagents;
     bool found = false;
     for (size_t i = 0; i < subs.size(); ++i) {
       if (subs[i].id != id) continue;
@@ -5951,7 +5696,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       if (subs[i].ended_at <= 0) subs[i].ended_at = now_ms();
     }
     if (!found && kind == "complete-step" && !id.empty()) {
-      AppState::SubagentRow row;
+      SubagentRow row;
       row.id = id;
       row.kind = kind;
       row.task = task;
@@ -5997,7 +5742,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // the record opens from the side panel.
     // A transcript tab for this agent should show the final state too (it was
     // opened while the agent was still running, which is the common case).
-    std::map<std::string, AppState::SubagentDetail>::iterator d =
+    std::map<std::string, SessionView::SubagentDetail>::iterator d =
         st_.subagent_details.find(id);
     if (d != st_.subagent_details.end()) {
       d->second.row.status = failed ? "failed" : "done";
@@ -6016,14 +5761,14 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // stayed at the old count.
     std::string id = jsonutil::get<std::string>(payload, "id", "");
     if (!id.empty()) {
-      std::vector<AppState::SubagentRow>& subs =
+      std::vector<SubagentRow>& subs =
           is_active ? st_.subagents : vp->subagents;
       bool known = false;
       for (size_t i = 0; i < subs.size(); ++i) {
         if (subs[i].id == id) { known = true; break; }
       }
       if (!known) {
-        AppState::SubagentRow row;
+        SubagentRow row;
         row.id = id;
         row.kind = jsonutil::get<std::string>(payload, "kind", "");
         row.task = jsonutil::get<std::string>(payload, "task", "");
@@ -6763,7 +6508,7 @@ void UiApp::render() {
     // the bottom and the list looked frozen — the "一直按下往下走但超过视口不会
     // 滚动" report. One row of margin so the next item is already visible.
     split.mark_void("complete_scroll", [this] {
-      if (st_.complete_kind == AppState::CompleteKind::kNone) return;
+      if (st_.complete_kind == CompleteKind::kNone) return;
       VNodePtr sel = find_by_key(tree_, "complete-sel");
       if (sel && sel->dom.valid()) dom_.scroll_item_into_view(sel->dom);
     });
@@ -9110,7 +8855,7 @@ VNodePtr UiApp::build_session() {
       todo.add(el("div", "plan-empty dim").text(tr("暂无任务（模型会在这里记录本轮步骤）")));
     }
     for (size_t i = 0; i < st_.todos.size(); ++i) {
-      const AppState::TodoItem& it = st_.todos[i];
+      const TodoItem& it = st_.todos[i];
       H row = el("div", it.done ? "plan-step st-done" : "plan-step");
       row.add(el("span", "plan-status").text(it.done ? "\u2713" : "\u25cb"));
       row.add(el("span", "plan-text").text(it.task));
@@ -9634,14 +9379,14 @@ VNodePtr UiApp::build_session() {
   // While a completion menu is open, the adapter must preventDefault on Tab and
   // the arrow keys. Otherwise the browser moves focus / scrolls BEFORE the key
   // reaches the app, and the highlighted suggestion can never be accepted.
-  if (st_.complete_kind != AppState::CompleteKind::kNone) {
+  if (st_.complete_kind != CompleteKind::kNone) {
     ta.attr("data-keys-capture", "1");
   }
   // Arrow keys / Tab drive the completion menu. These are node-scoped (the
   // textarea has focus), not document-wide: ↑/↓ must move the selection only
   // while a menu is open, and Tab must insert rather than move focus.
   ta.on(EventKind::kKeyDown, [this](const std::string& key) {
-    if (st_.complete_kind == AppState::CompleteKind::kNone) return;
+    if (st_.complete_kind == CompleteKind::kNone) return;
     if (key == "ArrowDown" || key == "ArrowUp") {
       int n = static_cast<int>(complete_row_count());
       if (n <= 0) return;
@@ -9652,7 +9397,7 @@ VNodePtr UiApp::build_session() {
       return;
     }
     if (key == "Escape") {
-      update([&](AppState& s) { s.complete_kind = AppState::CompleteKind::kNone; });
+      update([&](AppState& s) { s.complete_kind = CompleteKind::kNone; });
       return;
     }
     if (key == "Tab") {
@@ -9662,7 +9407,7 @@ VNodePtr UiApp::build_session() {
   comp_box.add(ta);
   // The completion menu floats ABOVE the textarea (same slot the "/" menu uses),
   // so it never pushes the input around while the user types.
-  if (st_.complete_kind != AppState::CompleteKind::kNone) {
+  if (st_.complete_kind != CompleteKind::kNone) {
     comp_box.add(build_complete_menu());
   }
 
@@ -9683,11 +9428,11 @@ VNodePtr UiApp::build_session() {
     call_async("command.list", Json{{"sid", active_sid()}},
                [this](const BackendResult& r) {
       if (!r.ok) return;
-      std::vector<AppState::CommandRow> rows;
+      std::vector<CommandRow> rows;
       const Json& arr = r.data.contains("commands") ? r.data["commands"] : r.data;
       if (arr.is_array()) {
         for (size_t i = 0; i < arr.size(); ++i) {
-          AppState::CommandRow row;
+          CommandRow row;
           row.name = jsonutil::get<std::string>(arr[i], "name", "");
           row.title = jsonutil::get<std::string>(arr[i], "title", row.name);
           row.description = jsonutil::get<std::string>(arr[i], "description", "");
@@ -10196,7 +9941,7 @@ VNodePtr UiApp::build_session() {
       pop.add(el("div", "skill-menu-item dim").text(tr("（暂无命令）")));
     }
     for (size_t i = 0; i < st_.command_menu.size(); ++i) {
-      const AppState::CommandRow cmd = st_.command_menu[i];
+      const CommandRow cmd = st_.command_menu[i];
       H it = el("div", "skill-menu-item");
       it.on(EventKind::kClick, [this, cmd](const std::string&) {
         run_command(cmd);
@@ -10544,9 +10289,9 @@ VNodePtr UiApp::build_side_panel() {
     // One subagent's full transcript, in the SIDEBAR (see open_subagent_tab).
     // The id comes from THIS panel, so two agents can be open side by side.
     std::string sub_id = panel ? panel->subagent_id : std::string();
-    AppState::SubagentDetail* det = nullptr;
+    SessionView::SubagentDetail* det = nullptr;
     {
-      std::map<std::string, AppState::SubagentDetail>::iterator it =
+      std::map<std::string, SessionView::SubagentDetail>::iterator it =
           st_.subagent_details.find(sub_id);
       if (it != st_.subagent_details.end()) det = &it->second;
     }
@@ -10562,7 +10307,7 @@ VNodePtr UiApp::build_side_panel() {
           tr("重试"),
           [this, sub_id](const std::string&) { load_subagent_detail(sub_id); }));
     } else {
-      const AppState::SubagentRow& row = det->row;
+      const SubagentRow& row = det->row;
       const bool row_running = row.status == "running";
       const bool row_failed = row.status == "failed";
       H hd = el("div", "sap-head");
@@ -10599,12 +10344,12 @@ VNodePtr UiApp::build_side_panel() {
             det->steer_draft,
             running ? tr("给这个子代理的引导…") : tr("追加任务，让它继续…"),
             [this, sub_id](const std::string& v) {
-          std::map<std::string, AppState::SubagentDetail>::iterator it =
+          std::map<std::string, SessionView::SubagentDetail>::iterator it =
               st_.subagent_details.find(sub_id);
           if (it != st_.subagent_details.end()) it->second.steer_draft = v;
         },
             [this, sub_id, running](const std::string&) {
-          std::map<std::string, AppState::SubagentDetail>::iterator it =
+          std::map<std::string, SessionView::SubagentDetail>::iterator it =
               st_.subagent_details.find(sub_id);
           if (it == st_.subagent_details.end()) return;
           send_subagent_steer_text(sub_id, it->second.steer_draft, running);
@@ -10614,7 +10359,7 @@ VNodePtr UiApp::build_side_panel() {
         steer.add(comp::icon_button("paper-plane",
                                     running ? tr("发送引导") : tr("追加任务"),
                                     [this, sub_id, running](const std::string&) {
-          std::map<std::string, AppState::SubagentDetail>::iterator it =
+          std::map<std::string, SessionView::SubagentDetail>::iterator it =
               st_.subagent_details.find(sub_id);
           if (it == st_.subagent_details.end()) return;
           send_subagent_steer_text(sub_id, it->second.steer_draft, running);
@@ -10641,13 +10386,22 @@ VNodePtr UiApp::build_side_panel() {
         lm.role = "assistant";
         lm.text = row.live_text;
         lm.streaming = row_running;
-        lm.work_open = true;  // you are watching it happen
+        // DEFAULT COLLAPSED, AND THE TOGGLE USES THE SAME DEFAULT.
+        //
+        // The rows rendered EXPANDED by default (`: true`) while `det->work_open`
+        // had no entry for them, so the first click stored `true` (still open)
+        // and only the second click closed it - the reported "点两次才能真正关闭".
+        // A row's open state is ONE fact: read it from the map with the default
+        // the renderer uses, and the first click always flips what is on screen.
+        lm.work_open = det->work_open.find(kLiveWorkKey) != det->work_open.end()
+                           ? det->work_open[kLiveWorkKey]
+                           : true;
         lm.uid = 2;
         lm.rev = next_msg_rev_++;
         lm.tools = row.live_tools;
         for (size_t k = 0; k < lm.tools.size(); ++k) {
           std::map<size_t, bool>::const_iterator wo = det->work_open.find(k);
-          lm.tools[k].expanded = wo != det->work_open.end() ? wo->second : true;
+          lm.tools[k].expanded = wo != det->work_open.end() ? wo->second : false;
           lm.tools[k].rev = next_msg_rev_++;
         }
         msgs.push_back(lm);
@@ -10746,29 +10500,42 @@ VNodePtr UiApp::build_side_panel() {
         // addresses one tool row inside that message.
         auto toggle_for = [this, sub_id](int64_t uid) -> EventFn {
           return [this, sub_id, uid](const std::string& v) {
-            std::map<std::string, AppState::SubagentDetail>::iterator dit =
+            std::map<std::string, SessionView::SubagentDetail>::iterator dit =
                 st_.subagent_details.find(sub_id);
             if (dit == st_.subagent_details.end()) return;
             if (uid == 2) {
+              // The live block renders OPEN until someone closes it, so the
+              // default for the toggle must be `true` too: starting from `false`
+              // meant the first click stored `true` (visually a no-op) and it
+              // took two clicks to actually close it.
+              std::map<size_t, bool>& wo = dit->second.work_open;
               if (v.empty() || v == "work") {
-                bool& open = dit->second.work_open[kLiveWorkKey];
-                open = !open;
+                std::map<size_t, bool>::iterator w = wo.find(kLiveWorkKey);
+                bool cur = w != wo.end() ? w->second : true;
+                wo[kLiveWorkKey] = !cur;
               } else {
                 size_t tab = v.find('\t');
                 std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
-                bool& open = dit->second.work_open[std::atoi(ti.c_str())];
-                open = !open;
+                size_t k = static_cast<size_t>(std::atoi(ti.c_str()));
+                std::map<size_t, bool>::iterator w = wo.find(k);
+                bool cur = w != wo.end() ? w->second : false;
+                wo[k] = !cur;
               }
             } else if (uid >= 100) {
               size_t k = static_cast<size_t>(uid - 100);
               if (v.empty() || v == "work") {
-                bool& open = dit->second.work_open[k];
-                open = !open;
+                std::map<size_t, bool>& wo = dit->second.work_open;
+                std::map<size_t, bool>::iterator w = wo.find(k);
+                bool cur = w != wo.end() ? w->second : false;
+                wo[k] = !cur;
               } else {
                 size_t tab = v.find('\t');
                 std::string ti = tab == std::string::npos ? v : v.substr(0, tab);
-                bool& open = dit->second.tool_open[std::to_string(k) + ":" + ti];
-                open = !open;
+                std::map<std::string, bool>& to = dit->second.tool_open;
+                std::string tk = std::to_string(k) + ":" + ti;
+                std::map<std::string, bool>::iterator t = to.find(tk);
+                bool cur = t != to.end() ? t->second : false;
+                to[tk] = !cur;
               }
             }
             render();
@@ -10856,7 +10623,7 @@ VNodePtr UiApp::build_side_panel() {
     for (size_t oi = 0; oi < order.size(); ++oi) {
       const size_t i = order[oi].index;
       const int level = order[oi].level;
-      const AppState::SubagentRow& a = st_.subagents[i];
+      const SubagentRow& a = st_.subagents[i];
       const bool a_running = a.status == "running";
       const bool a_failed = a.status == "failed";
       H card = el("div", a_running ? "subagent-card running"
@@ -11569,8 +11336,8 @@ VNodePtr UiApp::build_side_panel() {
       body.add(comp::empty_state(tr("读取工作流…"), "", nullptr));
       load_workflows(active_sid());
     } else {
-      std::vector<AppState::WorkflowRunRow> proposed;
-      std::vector<AppState::WorkflowRunRow> active;
+      std::vector<WorkflowRunRow> proposed;
+      std::vector<WorkflowRunRow> active;
       for (size_t i = 0; i < st_.workflow_runs.size(); ++i) {
         if (st_.workflow_runs[i].state == "proposed") proposed.push_back(st_.workflow_runs[i]);
         else active.push_back(st_.workflow_runs[i]);
@@ -11581,7 +11348,7 @@ VNodePtr UiApp::build_side_panel() {
       }
       // ---- 待允许：the plan, with the two buttons that matter ----
       for (size_t i = 0; i < proposed.size(); ++i) {
-        AppState::WorkflowRunRow run = proposed[i];
+        WorkflowRunRow run = proposed[i];
         H card = el("div", "wf-run proposed");
         H head = el("div", "wf-run-head");
         head.add(el("span", "wf-dot wait"));
@@ -11625,7 +11392,7 @@ VNodePtr UiApp::build_side_panel() {
       }
       // ---- 运行中 / 历史：the progress ----
       for (size_t i = 0; i < active.size(); ++i) {
-        AppState::WorkflowRunRow run = active[i];
+        WorkflowRunRow run = active[i];
         H card = el("div", "wf-run");
         H head = el("div", "wf-run-head");
         std::string state_cls = run.state == "done" ? "ok"
@@ -11642,7 +11409,7 @@ VNodePtr UiApp::build_side_panel() {
         head.add(el("span", "wf-state dim").text(state_text));
         card.add(head);
         for (size_t k = 0; k < run.steps.size(); ++k) {
-          const AppState::WorkflowStepRow& st = run.steps[k];
+          const WorkflowStepRow& st = run.steps[k];
           H row = el("div", "wf-step " + st.state);
           row.add(el("span", "wf-step-state").text(
               st.state == "done" ? "\u2713" : st.state == "failed" ? "\u2717"
@@ -12434,7 +12201,7 @@ void UiApp::load_settings_section(const std::string& section) {
 // a skill to load, or a session operation. The split matters because the list
 // itself comes from the backend - a new command needs no frontend change unless
 // it is genuinely a UI action.
-void UiApp::run_command(const AppState::CommandRow& cmd) {
+void UiApp::run_command(const CommandRow& cmd) {
   update([&](AppState& s) { s.skill_menu_open = false; });
   const std::string& action = cmd.action;
   if (cmd.name == "compact") {
@@ -12758,7 +12525,7 @@ void UiApp::apply_loop_snapshot(const std::string& sid, const Json& snap) {
       }
     }
     if (snap.contains("todos") && snap["todos"].is_array()) {
-      std::vector<AppState::TodoItem> items = parse_todo_items(snap["todos"]);
+      std::vector<TodoItem> items = parse_todo_items(snap["todos"]);
       // TodoItem has no operator==: compare the three fields that matter.
       bool same_todos = items.size() == st_.todos.size();
       for (size_t i = 0; same_todos && i < items.size(); ++i) {
@@ -15470,7 +15237,7 @@ void UiApp::send_message() {
       update([&](AppState& s) {
         s.session_input.clear();
         s.attachments.clear();
-        s.complete_kind = AppState::CompleteKind::kNone;
+        s.complete_kind = CompleteKind::kNone;
       });
       VNodePtr ta = find_by_key(tree_, "session-input");
       if (ta && ta->dom.valid()) dom_.set_attr(ta->dom, "value", "");

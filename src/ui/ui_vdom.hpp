@@ -149,6 +149,18 @@ class KeyedStore {
  public:
   // stash the live scope under `key`
   void stash(const std::string& key, const T& live) { map_[key] = live; }
+  // Move-based stash/restore: switching scopes must not COPY a whole
+  // transcript (a long session is megabytes of strings). The live scope is
+  // moved into the store and the target moved back out, so a switch is a
+  // handful of pointer swaps and the inactive copy is the ONLY copy.
+  void stash_move(const std::string& key, T&& live) { map_[key] = std::move(live); }
+  bool restore_move(const std::string& key, T* live) {
+    typename std::map<std::string, T>::iterator it = map_.find(key);
+    if (it == map_.end()) return false;
+    if (live) *live = std::move(it->second);
+    map_.erase(it);
+    return true;
+  }
   // restore `key` into `live`; false when the key was never stashed
   bool restore(const std::string& key, T* live) const {
     typename std::map<std::string, T>::const_iterator it = map_.find(key);

@@ -199,9 +199,268 @@ struct PendingWake {
   int64_t at_ms = 0;
   int64_t in_ms = 0;
 };
+// ---- per-session value types (hoisted: SessionView and AppState both use them) ----
+struct OpRow {
+  std::string op;
+  std::string detail;
+};
+
+struct CommandRow {
+  std::string name;
+  std::string title;
+  std::string description;
+  std::string action;  // "ui:..." or a backend method name
+  std::string group;   // "builtin" | "skill"
+};
+
+enum class CompleteKind { kNone, kCommand, kPath };
+
+struct SubagentRow {
+  std::string id;
+  std::string kind;
+  std::string status;
+  std::string task;
+  std::string model;
+  std::string summary;
+  int64_t started_at = 0;
+  int64_t ended_at = 0;
+  // Full transcript (the record's `full`): a subagent's conversation does not
+  // belong in the main chat, but it must be READABLE - otherwise "what did it
+  // actually do" has no answer.
+  Json transcript = Json::array();
+  bool open = false;      // transcript expanded in the sidebar
+  // What the subagent is doing right now (its streamed text so far). Filled
+  // from the tagged stream.delta events, so the panel can show live work
+  // instead of just "running".
+  std::string live_text;
+  // Real tool rows of the running subagent, built from its tool.start/update
+  // events. The record's transcript only exists after it finishes, so without
+  // this the detail page sat empty until the very end ("跑完才一块更新").
+  // Bounded like the main work log; replaced by the stored transcript on done.
+  std::vector<comp::ToolBlock> live_tools;
+  // A complete-step runs INLINE in the main conversation while it works; it
+  // is only "packaged" into the subagent panel when it finishes. The row still
+  // exists (the composer bar and routing need its id) but the panel hides it.
+  bool pending = false;
+  // The agent that spawned this one ("" = the session itself) and how deep it
+  // sits. A subagent may spawn subagents; the panel draws that as a nested
+  // list - children are indented under their parent like a markdown list.
+  std::string parent_id;
+  int depth = 1;
+};
+
+struct WorkflowDefRow {
+  std::string name;
+  std::string description;
+  int steps = 0;
+};
+struct WorkflowStepRow {
+  std::string id;
+  std::string name;
+  std::string state;   // pending|running|done|failed|skipped
+  int attempts = 0;
+  std::string error;
+};
+struct WorkflowRunRow {
+  std::string id;
+  std::string name;
+  std::string state;   // pending|running|done|failed
+  std::vector<WorkflowStepRow> steps;
+  bool open = true;
+};
+
+struct TodoItem {
+  int64_t id = 0;
+  std::string task;
+  bool done = false;
+};
+
 
 // The app state. Everything the UI shows derives from this.
-struct AppState {
+struct SessionView {
+  // THE session state. There is exactly ONE copy of it per session: the
+  // active session's lives in AppState (which inherits this), and an inactive
+  // one lives in UiApp::views_. Switching tabs MOVES the whole object between
+  // the two - nothing is copied field by field and nothing is cleared, so a
+  // message cannot be lost on the way.
+  bool loaded = false;  // history/panels fetched from the backend yet?
+  std::vector<comp::ChatMsg> messages;
+  // Plan document of this session, project-relative ("" = none). Shown as a
+  // direct link in the work-log header.
+  std::string plan_path;
+  // Host-owned guidance queue shown above the composer while a turn runs.
+  Json steering_items = Json::array();
+  int steering_edit_id = 0;
+  std::string steering_edit_text;
+  bool session_loaded = false;
+  int history_total = 0;
+  // Absolute index (into the stored turn array) of the OLDEST loaded turn. This
+  // is NOT messages.size(): a page can skip turns that are not user/assistant,
+  // and starting the next page from the count would re-fetch the same range.
+  int history_start = 0;
+  bool history_has_more = false;
+  bool history_loading_older = false;
+  int history_anchor_from_bottom = -1;
+  int hist_scroll = -1;  // chat scroll offset (see AppState::hist_scroll)
+  int64_t hist_anchor_uid = 0;  // top message (see AppState::hist_anchor_uid)
+  bool hist_follow = true;  // pinned to the end (see AppState::hist_follow)
+  std::string session_input;
+  std::string edit_turn_id;  // see AppState::edit_turn_id
+  std::vector<std::string> attachments;
+  // 空 = 还没选模型。凭空给一个 gpt-4o-mini 会让人以为它已经配好且能用，而
+  // 实际供应商可能一个模型都没连；按钮显示"选择模型"，或在设置里配了会话
+  // 默认模型时用那一个（见 build_session / send_message）。
+  std::string model;
+  std::string model_provider;  // see AppState::model_provider
+  int model_index = 0;
+  // See AppState::model_available: false = the remembered model is gone, so the
+  // composer shows an empty model box and the send button is disabled.
+  bool model_available = true;
+  std::vector<std::string> available_model_ids;
+  // See AppState: levels configured for the current model, and its provider label.
+  std::vector<std::string> model_thinking_levels;
+  std::string model_thinking_default;
+  std::string model_provider_label;
+  std::string model_check_sid;
+  std::string permission = "permissive";
+  int perm_index = 1;
+  bool auto_mode = true;
+  bool suspended = false;
+  // See AppState: a pending suspend/resume request, and whether a turn is running.
+  bool suspend_pending = false;
+  bool stop_pending = false;
+  bool turn_running = false;
+  // Auto-continue round of this session while it is in the background. Kept
+  // here (not only in AppState) so switching to the tab shows the round divider
+  // and the list dot without waiting for a reload.
+  int auto_round = 0;
+  bool interrupted = false;
+  // Why the loop stopped (provider error / HTTP status). Shown in the interrupt
+  // bar: "interrupted" without a reason reads like a UI bug.
+  std::string interrupt_reason;
+  std::vector<PendingWake> pending_wakes;
+  bool schedule_open = false;
+  std::string schedule_text;
+  std::string enter_send = "enter";
+  int context_pct = -1;
+  int64_t context_tokens = -1;
+  int64_t context_window = 0;
+  bool context_compacted = false;
+  int cache_hit_pct = -1;
+  int64_t session_cache_tokens = 0;
+  bool cache_reported = false;
+  std::string session_cost_kind = "unknown";
+  int64_t usage_calls = 0;
+  // 思考档位（会话级）：空 = 用模型默认。可选值来自当前模型自己的档位表
+  // （粗匹配 + 用户在模型设置里的覆盖），不是全局固定枚举。
+  std::string thinking;
+  std::string session_cost;
+  int64_t session_tokens_in = -1;
+  int64_t session_tokens_out = 0;
+  bool session_usage_loaded = false;
+  int64_t turn_cost_micros = -1;
+  int64_t turn_in = -1;
+  int64_t turn_out = -1;
+  std::string turn_cost_kind;
+
+  std::vector<SideTab> side_tabs;
+  std::string active_side = "usage";
+  int side_seq = 0;
+  bool side_menu_open = false;
+  int side_width = 420;      // side panel width (px); persisted across switches
+  bool side_collapsed = false;  // side panel hidden
+
+  std::string active_pid;
+
+  std::vector<OpRow> session_ops;
+
+  bool skill_menu_open = false;
+  bool thinking_menu_open = false;
+  std::vector<CommandRow> command_menu;
+  // Mirrors AppState's inline completion (see there).
+  CompleteKind complete_kind = CompleteKind::kNone;
+  std::string complete_query;
+  int complete_index = 0;
+  std::string complete_dir;
+  std::string complete_prefix;
+  std::vector<std::pair<std::string, bool> > complete_items;
+  size_t complete_token_start = 0;
+  size_t complete_token_end = 0;
+
+  std::vector<WorkflowDefRow> workflow_defs;
+  bool workflow_defs_loaded = false;
+  std::vector<WorkflowRunRow> workflow_runs;
+  bool workflow_runs_loaded = false;
+
+  std::vector<TermItem> terminals;
+  bool term_has_more = false;
+  std::string active_term;
+  bool terminal_open = false;
+  int term_height = 340;
+  std::map<std::string, std::string> term_outputs;
+  std::string term_tab = "all";
+  std::map<std::string, Json> term_grids;
+  std::string term_renaming;
+  std::string term_rename_text;
+  int term_cols = 0;
+  int term_rows = 0;
+  bool term_app_keys = false;
+  // Tab display order (tids). The backend returns terminals sorted by tid, but a
+  // tab strip is a WORKING SET: a terminal you just created or reopened belongs
+  // at the end, where you left it, not back in numeric position. New tids are
+  // appended here as they appear; reopening moves one to the end.
+  std::vector<std::string> term_order;
+  std::vector<std::string> term_hidden;
+  std::string term_filter;
+  bool term_filter_input = false;
+  bool term_filter_text = false;
+  bool term_newest_first = true;
+  std::map<std::string, std::string> term_input_log;
+
+  std::vector<SubagentRow> subagents;
+
+  // The model's checklist travels with the session view (a background session's
+  // todo.updated must land there, not on whatever tab is active).
+  std::vector<TodoItem> todos;
+  bool todo_open = false;
+
+  // ---- subagent detail tabs (per session) ----
+  struct SubagentDetail {
+    bool loaded = false;
+    // Set when the backend refused the load (unknown id, unreadable record).
+    // `loaded` alone cannot express "settled, but there is nothing to show":
+    // the panel then rendered the fetching placeholder forever.
+    std::string load_error;
+    SubagentRow row;
+    // Per-message work-log open state, keyed by the transcript index
+    // (0,1,2...) or kLiveWorkKey for the running turn. Absent = collapsed.
+    std::map<size_t, bool> work_open;
+    // Per-tool expanded state, keyed "msgIndex:toolIndex".
+    std::map<std::string, bool> tool_open;
+    // Draft of the 引导 box (the detail page owns the field).
+    std::string steer_draft;
+  };
+  std::map<std::string, SubagentDetail> subagent_details;
+
+  // Drop nothing: a session's state is ONE object and is moved wholesale
+  // between AppState and UiApp::views_. The old `release_heavy` cleared
+  // messages/subagents/todos of idle views to save memory and that is exactly
+  // how a message was lost on a tab switch.
+};
+
+struct AppState : SessionView {
+  // The session value types now live at file scope (SessionView needs them),
+  // but AppState::X stays usable so callers and tests do not have to change.
+  using OpRow = fs::ui::OpRow;
+  using CommandRow = fs::ui::CommandRow;
+  using CompleteKind = fs::ui::CompleteKind;
+  using SubagentRow = fs::ui::SubagentRow;
+  using SubagentDetail = SessionView::SubagentDetail;
+  using TodoItem = fs::ui::TodoItem;
+  using WorkflowDefRow = fs::ui::WorkflowDefRow;
+  using WorkflowStepRow = fs::ui::WorkflowStepRow;
+  using WorkflowRunRow = fs::ui::WorkflowRunRow;
+
   // ---- top tabs ----
   std::vector<std::string> tab_ids;   // "home", "s1", "settings"
   std::string active_tab = "home";
@@ -254,176 +513,107 @@ struct AppState {
   int usage_range = 1;      // index into 1天/7天/30天/全部
 
   // ---- session (active one) ----
-  std::string session_input;
   // 编辑并重发 armed on a turn: its text is back in the composer and the next
   // send REPLACES that turn (and everything after it) instead of appending. The
   // trim happens at send time, not on the click - pressing 编辑 and then changing
   // your mind must not destroy the answer.
-  std::string edit_turn_id;
   // Attached files/images shown as chips ABOVE the input (a path is not text:
   // mixing it into the message made it impossible to tell what was attached).
-  std::vector<std::string> attachments;
-  std::vector<comp::ChatMsg> messages;
   // Plan document of this session, project-relative ("" = none). Shown as a
   // direct link in the work-log header.
-  std::string plan_path;
   // Host-owned guidance queue shown above the composer while a turn runs.
   Json steering_items = Json::array();
-  int steering_edit_id = 0;
-  std::string steering_edit_text;
   // Paging: a session can hold hundreds of turns, so only the newest
   // `kHistoryPage` are loaded initially. Scrolling to the top asks for the
   // previous page; those turns are then FROZEN (one rev each, never re-parsed).
   // `history_total` is how many turns exist on disk, so the UI knows when it has
   // reached the beginning. It is NOT an id source: see `next_live_uid_`.
-  int history_total = 0;
   // Absolute index (into the stored turn array) of the OLDEST loaded turn. This
   // is NOT messages.size(): a page can skip turns that are not user/assistant,
   // and starting the next page from the count would re-fetch the same range.
-  int history_start = 0;
-  bool history_has_more = false;
-  bool history_loading_older = false;
   // The scroll anchor recorded before prepending older turns: the distance from
   // the bottom. Restoring it keeps the reader looking at the same line.
-  int history_anchor_from_bottom = -1;
   // The page animation's replay token (see session_loaded).
-  bool session_loaded = false;
   // Chat scroll offset for this session. Saved when leaving the tab and put back
   // on the way in; a first visit starts at the BOTTOM (the latest turn is what
   // you came for, not the beginning of the conversation).
-  int hist_scroll = -1;  // -1 = never measured: start at the bottom
   // The message (uid) that was at the top of the viewport when the position was
   // saved. Restoring THAT message is stable across a rebuild that changes the
   // height above the viewport; the pixel offset above is the fallback.
-  int64_t hist_anchor_uid = 0;
   // Is the view pinned to the end? Turned on when the user lands at the bottom,
   // off as soon as they scroll up. New output only follows the end while this is
   // true - yanking the view down while someone reads history is worse than not
   // following.
-  bool hist_follow = true;
-  std::string model;
   // The PROVIDER connection that serves this model. Two providers can offer the
   // same model id, so routing by name alone always picked the first one; the
   // request carries this id so the user's choice is honoured.
-  std::string model_provider;
-  int model_index = 0;
   // Whether `model` still exists among the ENABLED models. A session remembers
   // the model it last used, but that model can disappear - the user disabled it,
   // or the whole provider was deleted. Sending would then fail with a provider
   // error unrelated to "this model is gone", so the composer clears the model box
   // and blocks the send button instead.
-  bool model_available = true;
   // Checked against model.allEnabled; empty = not asked yet.
-  std::vector<std::string> available_model_ids;
   // Thinking levels the CURRENT model was configured with (model table), plus its
   // provider's display name. Both come from model.allEnabled: guessing levels from
   // the model NAME (thinking_levels_for) missed every custom/new model, so the
   // 思考强度 control silently never rendered.
-  std::vector<std::string> model_thinking_levels;
   // The model's OWN configured default level (model table `thinking.default`).
   // The composer pre-selects this instead of inventing a "默认" row: the row the
   // user configured in the model settings is the one that should be shown, and a
   // literal "默认" option next to concrete levels is meaningless (what does
   // "default" mean when the model already named a default?). Empty = inherit.
-  std::string model_thinking_default;
-  std::string model_provider_label;
-  std::string model_check_sid;
-  std::string permission = "permissive";
-  int perm_index = 1;
-  bool auto_mode = true;
-  bool suspended = false;
   // A suspend/resume request is in flight. The button is disabled meanwhile: the
   // backend decides when the loop actually parks (it finishes the current tool
   // first), so a second click before the reply sent the OPPOSITE request.
-  bool suspend_pending = false;
   // 中止 was pressed and the UI has already marked the turn finished. The
   // network abort runs in parallel; loop-state polls must not flip the button
   // back to 中止 while the loop is winding down.
-  bool stop_pending = false;
   // A turn is running for this session. The composer's primary button is 发送
   // while false and 中止 while true.
-  bool turn_running = false;
   // The loop was interrupted (model failed / user stopped it). Shows a bar with
   // a "继续" action: the backend can resume from the saved point, and a toast
   // alone left the user with nothing to press.
-  bool interrupted = false;
   // Why the loop stopped (provider error / HTTP status). Shown in the interrupt
   // bar: "interrupted" without a reason reads like a UI bug.
-  std::string interrupt_reason;
   // Scheduled wake-ups for this session (auto mode). Shown in the same bar slot
   // as the interrupt notice: both mean "the task is parked and something will
   // happen without you", so they belong in the same place above the input.
-  std::vector<PendingWake> pending_wakes;
   // Inline "schedule a wake-up" input in the composer (auto mode only).
-  bool schedule_open = false;
-  std::string schedule_text;
   // "enter" (default) or "ctrlEnter": whether plain Enter sends. It is a SESSION
   // setting, and the DOM adapter reads it from the textarea's data-enter-send
   // attribute, so it must live in the session state.
-  std::string enter_send = "enter";
   // Context water level + per-session cost/tokens, all from usage.session.
   // -1 / "" mean "not loaded yet": the panel shows a placeholder rather than a
   // made-up number (it used to display a hard-coded 42% and ¥0.21).
-  int context_pct = -1;
   // Absolute water level: the numbers behind the percentage. A percentage alone
   // cannot answer "is there room for one more file read" - 42% of a 1M window
   // and 42% of a 32k window are different situations.
-  int64_t context_tokens = -1;   // last request's prompt tokens
-  int64_t context_window = 0;    // model context window (0 = unknown)
   // The model request is currently using a compressed summary of the full
   // transcript. This is a status badge, not a truncation flag: the stored
   // session keeps every message.
-  bool context_compacted = false;
   // Cache: `cache_hit_pct` is -1 when the provider never reported cache fields
   // (that is not the same as a 0% hit rate).
-  int cache_hit_pct = -1;
-  int64_t session_cache_tokens = 0;
-  bool cache_reported = false;
   // Cost kind for the session: money | quota | unknown. A quota provider
   // reports cost 0 inside the plan, so "¥0.00" would be a lie.
-  std::string session_cost_kind = "unknown";
-  int64_t usage_calls = 0;       // recorded model calls in this session
   // 思考档位（会话级）：空 = 用模型默认。可选值来自当前模型自己的档位表
   // （粗匹配 + 用户在模型设置里的覆盖），不是全局固定枚举。
-  std::string thinking;
-  std::string session_cost;
-  int64_t session_tokens_in = -1;
-  int64_t session_tokens_out = 0;
-  bool session_usage_loaded = false;
   // This turn's usage (rows since the last user message). -1 = unknown.
-  int64_t turn_cost_micros = -1;  // money in micro-units (avoids float compare)
-  int64_t turn_in = -1;
-  int64_t turn_out = -1;
-  std::string turn_cost_kind;
 
   // ---- side panel ----
-  std::vector<SideTab> side_tabs;
-  std::string active_side = "usage";
   // Visit stack for the side panel, same purpose as tab_history: closing the
   // active panel returns to the previous one instead of jumping to the first.
   std::vector<std::string> side_history;
-  int side_seq = 0;
   // "+" shows a temporary PAGE listing every panel kind (with a one-line
   // explanation), not a small popup: it is where new panels are discovered, and
   // a menu could not carry the descriptions. Picking one opens that panel.
-  bool side_menu_open = false;
-  int side_width = 420;         // side panel width (px); persisted in state
-  bool side_collapsed = false;  // side panel hidden (toggle in the divider)
   // ---- side panel / 文件树 ----
   // The file tree state lives per PANEL (SideTab::path/entries/preview), because
   // two file panels can sit in two different directories. Only the project of
   // the active session is shared.
-  std::string active_pid;                 // project of the active session
   // ---- side panel / 操作记录 + 工具调用记录 ----
-  struct OpRow {
-    std::string op;
-    std::string detail;
-  };
-  std::vector<OpRow> session_ops;         // systemOps from session.get
   // (No tool-call list here: the 工具调用 panel derives its rows from the
   // transcript's own tool blocks, so it cannot drift from what is on screen.)
   // ---- composer / skill picker ----
-  bool skill_menu_open = false;
   // The unified 手动/半自动/自动 picker (rich rows: icon + name + description).
   bool mode_menu_open = false;
   // 工作偏好: how this session wants the work done. Two independent axes, each
@@ -439,166 +629,44 @@ struct AppState {
   std::string next_note;
   // The 思考档位 list opened by the composer's thinking button. It is the ONLY
   // thinking control (the old select + dead icon button pair read as two).
-  bool thinking_menu_open = false;
   // The command menu's contents come from command.list (backend), so the UI has
   // no hard-coded list to keep in sync.
-  struct CommandRow {
-    std::string name;
-    std::string title;
-    std::string description;
-    std::string action;  // "ui:..." or a backend method name
-    std::string group;   // "builtin" | "skill"
-  };
-  std::vector<CommandRow> command_menu;
   // ---- composer inline completion ----
   // Typing "/" at the very START of the input opens the command (skill) list;
   // typing "/" or "./" LATER opens file/directory candidates for the fragment
   // under the caret. Both are "hints": nothing is inserted until the user picks.
-  enum class CompleteKind { kNone, kCommand, kPath };
-  CompleteKind complete_kind = CompleteKind::kNone;
-  std::string complete_query;   // what was typed after the trigger
-  int complete_index = 0;       // keyboard selection (↑/↓)
   // Path completion context: the directory being listed ("" = project root) and
   // the partial name being filtered.
-  std::string complete_dir;
-  std::string complete_prefix;
-  std::vector<std::pair<std::string, bool> > complete_items;  // (name, isDir)
   // The path TOKEN around the caret that produced this menu. Accepting replaces
   // exactly this range (including the suffix after the caret) and restores the
   // caret; using the last slash of the whole draft put the caret at the end.
-  size_t complete_token_start = 0;
-  size_t complete_token_end = 0;
 
   // ---- terminal ----
-  std::vector<TermItem> terminals;
   // Paged list: true when the last page was full, so 所有终端 offers 加载更多.
-  bool term_has_more = false;
   bool term_loading_more = false;
-  std::string active_term;   // terminal used for 停止 etc.
-  bool terminal_open = false;
-  int term_height = 340;     // drawer height (px); dragged on the top edge
   // per-terminal accumulated output (tid -> text). "所有终端" concatenates
   // these; a specific tab shows just its own. Kept per terminal so switching
   // tabs never loses what another one printed.
-  std::map<std::string, std::string> term_outputs;
-  std::string term_tab = "all";  // selected tab: "all" | tid
   // The terminal engine's screen grids (tid -> terminal.grid reply). A terminal
   // is a grid of styled cells, not a text stream, so this - not term_outputs -
   // is what the panel draws. term_outputs stays for the aggregate overview and
   // for copy.
-  std::map<std::string, Json> term_grids;
   // creating a terminal is one click: it uses the shell from settings, and the
   // name can be edited on the tab afterwards
-  std::string term_renaming;      // tid whose tab is being renamed ("" = none)
-  std::string term_rename_text;
   // last size reported to the backend (so we only resize on a real change)
-  int term_cols = 0;
-  int term_rows = 0;
   // DECCKM for the selected terminal (arrows are SS3 vs CSI). Read from its
   // grid; needed when encoding a key press.
-  bool term_app_keys = false;
   // tab display order (the user's arrangement, not the backend's tid sort)
-  std::vector<std::string> term_order;
   // terminals the user closed the tab for. The PROCESS keeps running (the model
   // may still be using it, and only 停止 kills it); it is just not shown. Kept
   // per session so a closed tab does not come back on the next refresh, while a
   // terminal the model starts later still appears normally.
-  std::vector<std::string> term_hidden;
   // ---- terminal search (shown once the strip gets crowded) ----
-  std::string term_filter;         // live pattern; "" = no filtering
-  bool term_filter_input = false;  // also match the commands typed into it
-  bool term_filter_text = false;   // also match its whole screen (output)
-  bool term_newest_first = true;   // overview/list paging direction
   // what has been typed into each terminal (tid -> command text). Kept so
   // "输入匹配" can search commands, which are not part of the terminal's NAME.
-  std::map<std::string, std::string> term_input_log;
-
-  // ---- subagents ----
-  struct SubagentRow {
-    std::string id;
-    std::string kind;
-    std::string status;
-    std::string task;
-    std::string model;
-    std::string summary;
-    int64_t started_at = 0;
-    int64_t ended_at = 0;
-    // Full transcript (the record's `full`): a subagent's conversation does not
-    // belong in the main chat, but it must be READABLE - otherwise "what did it
-    // actually do" has no answer.
-    Json transcript = Json::array();
-    bool open = false;      // transcript expanded in the sidebar
-    // What the subagent is doing right now (its streamed text so far). Filled
-    // from the tagged stream.delta events, so the panel can show live work
-    // instead of just "running".
-    std::string live_text;
-    // Real tool rows of the running subagent, built from its tool.start/update
-    // events. The record's transcript only exists after it finishes, so without
-    // this the detail page sat empty until the very end ("跑完才一块更新").
-    // Bounded like the main work log; replaced by the stored transcript on done.
-    std::vector<comp::ToolBlock> live_tools;
-    // A complete-step runs INLINE in the main conversation while it works; it
-    // is only "packaged" into the subagent panel when it finishes. The row still
-    // exists (the composer bar and routing need its id) but the panel hides it.
-    bool pending = false;
-    // The agent that spawned this one ("" = the session itself) and how deep it
-    // sits. A subagent may spawn subagents; the panel draws that as a nested
-    // list - children are indented under their parent like a markdown list.
-    std::string parent_id;
-    int depth = 1;
-  };
-  std::vector<SubagentRow> subagents;
-  // Loaded transcripts for subagent TABS, keyed by subagent id. Kept separate
-  // from the list rows: the list omits transcripts (they are huge), and a tab
-  // fetches its own on open.
-  struct SubagentDetail {
-    bool loaded = false;
-    // Set when the backend refused the load (unknown id, unreadable record).
-    // `loaded` alone cannot express "settled, but there is nothing to show":
-    // the panel then rendered the fetching placeholder forever.
-    std::string load_error;
-    SubagentRow row;
-    // Per-message work-log open state, keyed by the transcript index (0,1,2...).
-    //
-    // A single boolean was wrong in both directions: it opened EVERY tool row
-    // of every message at once, and collapsing one collapsed all of them -
-    // "默认全部展开，收起一个就全部收起来了". Each message now remembers its
-    // own fold; absent = collapsed (the answer stays readable).
-    std::map<size_t, bool> work_open;
-    // Per-tool expanded state, keyed "msgIndex:toolIndex". Rebuilt messages lose
-    // the flag otherwise, so opening one tool row and repainting collapsed it.
-    std::map<std::string, bool> tool_open;
-    // Draft of the 引导 box, which lives HERE (the detail page), not on the
-    // overview card: a text field inside a card that opens on click was both
-    // misplaced and unreachable (the click bubbled into the card's navigation).
-    std::string steer_draft;
-  };
-  std::map<std::string, SubagentDetail> subagent_details;
 
   // ---- workflows (long-task pipelines) ----
-  struct WorkflowDefRow {
-    std::string name;
-    std::string description;
-    int steps = 0;
-  };
-  struct WorkflowStepRow {
-    std::string id;
-    std::string name;
-    std::string state;   // pending|running|done|failed|skipped
-    int attempts = 0;
-    std::string error;
-  };
-  struct WorkflowRunRow {
-    std::string id;
-    std::string name;
-    std::string state;   // pending|running|done|failed
-    std::vector<WorkflowStepRow> steps;
-    bool open = true;
-  };
-  std::vector<WorkflowDefRow> workflow_defs;
-  bool workflow_defs_loaded = false;
-  std::vector<WorkflowRunRow> workflow_runs;
-  bool workflow_runs_loaded = false;
+  // Session-scoped: one session's workflow panel must not show another's runs.
   bool workflows_inflight = false;
 
   // ---- settings / 外观 ----
@@ -877,7 +945,6 @@ struct AppState {
   std::string ask_custom_draft;         // legacy single-question view
   // Auto-continue round counter for the active session (0 = not in an auto round).
   // Drives the "auto round" divider in the transcript and the purple dot.
-  int auto_round = 0;
   // Generic confirm modal. Deleting a session is destructive, so it must not
   // fire straight from a click; `kind` says what to do on OK.
   std::string confirm_kind;   // "session" | "rollback" | "forget" | ""
@@ -901,13 +968,6 @@ struct AppState {
   // The model's own checklist (todo_add / todo_check): the ONLY progress view.
   // The plan is a document the model maintains (.flashsight/plans/<sid>.md) -
   // there is no plan panel and no plan step tree in the UI.
-  struct TodoItem {
-    int64_t id = 0;
-    std::string task;
-    bool done = false;
-  };
-  std::vector<TodoItem> todos;
-  bool todo_open = false;
   std::string toast;
   int64_t toast_deadline_ms = 0;  // pump() clears the toast after this
 
@@ -917,186 +977,6 @@ struct AppState {
 // Everything that belongs to ONE session tab. The app keeps the active view
 // spread flat over AppState (so builders read plain fields) and stashes it
 // here when the user switches tabs, restoring it on the way back. Without this
-// The app's per-scope UI state. The framework keeps ONE live copy (the flat
-// fields on AppState) and stashes the rest in a KeyedStore<SessionView>; the
-// scoping mechanism itself is generic (ui_vdom.hpp KeyedStore), this struct is
-// just the payload for "a session tab" scopes.
-struct SessionView {
-  bool loaded = false;  // history/panels fetched from the backend yet?
-  std::vector<comp::ChatMsg> messages;
-  // Messages the DISK does not have yet (no turn id): the optimistic question and
-  // the "waiting for the model" bubble of a send whose turn has not been persisted.
-  // Kept apart from `messages` so a switch does not copy a whole transcript, but
-  // still survives the switch (a just-sent message used to vanish until the disk
-  // caught up). Cleared by release_heavy like any other heavy state.
-  std::vector<comp::ChatMsg> pending_messages;
-  // Plan document of this session, project-relative ("" = none). Shown as a
-  // direct link in the work-log header.
-  std::string plan_path;
-  // Host-owned guidance queue shown above the composer while a turn runs.
-  Json steering_items = Json::array();
-  int steering_edit_id = 0;
-  std::string steering_edit_text;
-  bool session_loaded = false;
-  int history_total = 0;
-  // Absolute index (into the stored turn array) of the OLDEST loaded turn. This
-  // is NOT messages.size(): a page can skip turns that are not user/assistant,
-  // and starting the next page from the count would re-fetch the same range.
-  int history_start = 0;
-  bool history_has_more = false;
-  bool history_loading_older = false;
-  int history_anchor_from_bottom = -1;
-  int hist_scroll = -1;  // chat scroll offset (see AppState::hist_scroll)
-  int64_t hist_anchor_uid = 0;  // top message (see AppState::hist_anchor_uid)
-  bool hist_follow = true;  // pinned to the end (see AppState::hist_follow)
-  std::string session_input;
-  std::string edit_turn_id;  // see AppState::edit_turn_id
-  std::vector<std::string> attachments;
-  // 空 = 还没选模型。凭空给一个 gpt-4o-mini 会让人以为它已经配好且能用，而
-  // 实际供应商可能一个模型都没连；按钮显示"选择模型"，或在设置里配了会话
-  // 默认模型时用那一个（见 build_session / send_message）。
-  std::string model;
-  std::string model_provider;  // see AppState::model_provider
-  int model_index = 0;
-  // See AppState::model_available: false = the remembered model is gone, so the
-  // composer shows an empty model box and the send button is disabled.
-  bool model_available = true;
-  std::vector<std::string> available_model_ids;
-  // See AppState: levels configured for the current model, and its provider label.
-  std::vector<std::string> model_thinking_levels;
-  std::string model_thinking_default;
-  std::string model_provider_label;
-  std::string model_check_sid;
-  std::string permission = "permissive";
-  int perm_index = 1;
-  bool auto_mode = true;
-  bool suspended = false;
-  // See AppState: a pending suspend/resume request, and whether a turn is running.
-  bool suspend_pending = false;
-  bool stop_pending = false;
-  bool turn_running = false;
-  // Auto-continue round of this session while it is in the background. Kept
-  // here (not only in AppState) so switching to the tab shows the round divider
-  // and the list dot without waiting for a reload.
-  int auto_round = 0;
-  bool interrupted = false;
-  // Why the loop stopped (provider error / HTTP status). Shown in the interrupt
-  // bar: "interrupted" without a reason reads like a UI bug.
-  std::string interrupt_reason;
-  std::vector<PendingWake> pending_wakes;
-  bool schedule_open = false;
-  std::string schedule_text;
-  std::string enter_send = "enter";
-  int context_pct = -1;
-  int64_t context_tokens = -1;
-  int64_t context_window = 0;
-  bool context_compacted = false;
-  int cache_hit_pct = -1;
-  int64_t session_cache_tokens = 0;
-  bool cache_reported = false;
-  std::string session_cost_kind = "unknown";
-  int64_t usage_calls = 0;
-  // 思考档位（会话级）：空 = 用模型默认。可选值来自当前模型自己的档位表
-  // （粗匹配 + 用户在模型设置里的覆盖），不是全局固定枚举。
-  std::string thinking;
-  std::string session_cost;
-  int64_t session_tokens_in = -1;
-  int64_t session_tokens_out = 0;
-  bool session_usage_loaded = false;
-  int64_t turn_cost_micros = -1;
-  int64_t turn_in = -1;
-  int64_t turn_out = -1;
-  std::string turn_cost_kind;
-
-  std::vector<SideTab> side_tabs;
-  std::string active_side = "usage";
-  int side_seq = 0;
-  bool side_menu_open = false;
-  int side_width = 420;      // side panel width (px); persisted across switches
-  bool side_collapsed = false;  // side panel hidden
-
-  std::string active_pid;
-
-  std::vector<AppState::OpRow> session_ops;
-
-  bool skill_menu_open = false;
-  bool thinking_menu_open = false;
-  std::vector<AppState::CommandRow> command_menu;
-  // Mirrors AppState's inline completion (see there).
-  AppState::CompleteKind complete_kind = AppState::CompleteKind::kNone;
-  std::string complete_query;
-  int complete_index = 0;
-  std::string complete_dir;
-  std::string complete_prefix;
-  std::vector<std::pair<std::string, bool> > complete_items;
-  size_t complete_token_start = 0;
-  size_t complete_token_end = 0;
-
-  std::vector<AppState::WorkflowDefRow> workflow_defs;
-  bool workflow_defs_loaded = false;
-  std::vector<AppState::WorkflowRunRow> workflow_runs;
-  bool workflow_runs_loaded = false;
-
-  std::vector<TermItem> terminals;
-  bool term_has_more = false;
-  std::string active_term;
-  bool terminal_open = false;
-  int term_height = 340;
-  std::map<std::string, std::string> term_outputs;
-  std::string term_tab = "all";
-  std::map<std::string, Json> term_grids;
-  std::string term_renaming;
-  std::string term_rename_text;
-  int term_cols = 0;
-  int term_rows = 0;
-  bool term_app_keys = false;
-  // Tab display order (tids). The backend returns terminals sorted by tid, but a
-  // tab strip is a WORKING SET: a terminal you just created or reopened belongs
-  // at the end, where you left it, not back in numeric position. New tids are
-  // appended here as they appear; reopening moves one to the end.
-  std::vector<std::string> term_order;
-  std::vector<std::string> term_hidden;
-  std::string term_filter;
-  bool term_filter_input = false;
-  bool term_filter_text = false;
-  bool term_newest_first = true;
-  std::map<std::string, std::string> term_input_log;
-
-  std::vector<AppState::SubagentRow> subagents;
-
-  // The model's checklist travels with the session view (a background session's
-  // todo.updated must land there, not on whatever tab is active).
-  std::vector<AppState::TodoItem> todos;
-  bool todo_open = false;
-
-  // Drop the parts that scale with conversation length / terminal output while
-  // keeping the cheap UI state (scroll, draft, model, panel choices). Used for
-  // views that have been inactive for a while: every visited session used to
-  // keep its whole transcript + terminal grids in memory, so a long-running
-  // process used roughly twice what a fresh one did loading the same history.
-  // `load_session` re-fetches the history when the tab is opened again.
-  void release_heavy() {
-    std::vector<comp::ChatMsg>().swap(messages);
-    std::vector<comp::ChatMsg>().swap(pending_messages);
-    std::vector<AppState::SubagentRow>().swap(subagents);
-    std::vector<AppState::OpRow>().swap(session_ops);
-    std::vector<AppState::TodoItem>().swap(todos);
-    std::map<std::string, std::string>().swap(term_outputs);
-    std::map<std::string, Json>().swap(term_grids);
-    std::map<std::string, std::string>().swap(term_input_log);
-    // steering_items is NOT cleared: it is the guidance queue rendered above
-    // the composer, and releasing it on a page switch made the queue vanish
-    // when the user came back.
-    loaded = false;
-    loaded = false;
-    session_loaded = false;
-    history_total = 0;
-    history_start = 0;
-    history_has_more = false;
-    history_loading_older = false;
-    model_check_sid.clear();
-  }
-};
 
 // UiApp: owns the render loop. backend_ is the transport to the core
 // (NullBackend today; NativeBackend/WhaleBackend later).
@@ -1229,7 +1109,7 @@ class UiApp {
   void open_file_preview(const std::string& rel);
   // Execute one entry of the composer's command menu. "ui:*" actions are handled
   // here; anything else is a backend action (a skill load, suspend, ...).
-  void run_command(const AppState::CommandRow& cmd);
+  void run_command(const CommandRow& cmd);
   // Index of the message whose stable uid matches (-1 when it is gone). Message
   // handlers MUST resolve their target through this: a cached node keeps the
   // closure it was built with, and prepending an older page shifts every index.
@@ -1721,14 +1601,16 @@ class UiApp {
   std::string active_sid() const;
 
   // ---- per-tab state isolation ----
-  // stash the flat session fields into views_[sid]
+  // The live session slice of AppState: AppState inherits SessionView, so the
+  // active tab's session state IS this sub-object and the other tabs' copies
+  // live in views_.
+  SessionView& live_session();
+  // ---- per-session state, kept by the framework ----
+  // Both MOVE the SessionView: nothing is copied field by field and nothing is
+  // cleared. `save_session_view` stashes the active slice under `sid` and
+  // leaves a fresh one behind; `load_session_view` moves `sid`'s copy in.
   void save_session_view(const std::string& sid);
-  // load views_[sid] into the flat session fields (fresh defaults when absent)
   void load_session_view(const std::string& sid);
-  // Release the heavy history/terminal payload of views other than the two
-  // given ids. Called on a tab switch: the target and the tab just left stay
-  // instant, older views are re-fetched when opened again.
-  void prune_inactive_views(const std::string& keep_a, const std::string& keep_b);
   // switch to `id`, saving the current tab's view and restoring the target's
   void switch_tab(const std::string& id, int dir = 0);
   // pull a session's info + its NEWEST page of history into its view
