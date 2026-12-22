@@ -10468,16 +10468,18 @@ VNodePtr UiApp::build_side_panel() {
         lm.role = "assistant";
         lm.text = row.live_text;
         lm.streaming = row_running;
-        // DEFAULT COLLAPSED, AND THE TOGGLE USES THE SAME DEFAULT.
+        // THE LIVE BLOCK'S FOLD IS ONE FACT, AND THE USER'S CLICK WINS.
         //
-        // The rows rendered EXPANDED by default (`: true`) while `det->work_open`
-        // had no entry for them, so the first click stored `true` (still open)
-        // and only the second click closed it - the reported "点两次才能真正关闭".
-        // A row's open state is ONE fact: read it from the map with the default
-        // the renderer uses, and the first click always flips what is on screen.
+        // chat_message renders a streaming block OPEN unless `work_touched` is
+        // set (`work_open || (streaming && !work_touched)`), so storing only
+        // `work_open = false` on the first click left the block on screen and
+        // it took TWO clicks to close it - the reported "点两次才能真正关闭".
+        // The default here matches the renderer's, and a click sets
+        // work_touched so the renderer honours it immediately.
         lm.work_open = det->work_open.find(kLiveWorkKey) != det->work_open.end()
                            ? det->work_open[kLiveWorkKey]
                            : true;
+        lm.work_touched = det->work_open.find(kLiveWorkKey) != det->work_open.end();
         lm.uid = 2;
         lm.rev = next_msg_rev_++;
         lm.tools = row.live_tools;
@@ -10586,15 +10588,22 @@ VNodePtr UiApp::build_side_panel() {
                 st_.subagent_details.find(sub_id);
             if (dit == st_.subagent_details.end()) return;
             if (uid == 2) {
-              // The live block renders OPEN until someone closes it, so the
-              // default for the toggle must be `true` too: starting from `false`
-              // meant the first click stored `true` (visually a no-op) and it
-              // took two clicks to actually close it.
+              // THE LIVE BLOCK: flip what is ON SCREEN.
+              //
+              // chat_message draws a streaming block open even when work_open
+              // is false, so toggling the raw flag looked dead for the first
+              // click ("点两次才能真正关闭"). The rendered state is
+              // work_open || (streaming && !work_touched); flipping THAT and
+              // marking work_touched makes one click always do what it looks
+              // like. Same rule the main transcript's fold uses.
               std::map<size_t, bool>& wo = dit->second.work_open;
               if (v.empty() || v == "work") {
+                // The rendered state: an entry means the user already chose
+                // (work_touched), no entry means "open because it is running",
+                // which is also what lm.work_open defaults to.
                 std::map<size_t, bool>::iterator w = wo.find(kLiveWorkKey);
-                bool cur = w != wo.end() ? w->second : true;
-                wo[kLiveWorkKey] = !cur;
+                bool shown = w != wo.end() ? w->second : true;
+                wo[kLiveWorkKey] = !shown;
               } else {
                 size_t tab = v.find('\t');
                 std::string ti = tab == std::string::npos ? v : v.substr(0, tab);

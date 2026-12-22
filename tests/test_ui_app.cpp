@@ -6622,3 +6622,150 @@ FS_TEST(uiapp_context_menu_without_selection_copies_message) {
   EXPECT_EQ(dom.copy_selection_calls_for_test(), 0);
   EXPECT_EQ(dom.last_copied_for_test(), std::string("整条消息的正文"));
 }
+
+// A subagent's streamed output is visible in the MAIN work log while it runs,
+// under its own row - not only after the record is fetched.
+FS_TEST(uiapp_subagent_output_renders_while_running) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.streaming = true;
+    m.work_open = true;
+    s.messages.push_back(m);
+  });
+  app.on_backend_event_for_test(
+      "subagent.started",
+      Json{{"sid", "sess_a"}, {"id", "sub_x"}, {"kind", "complete-step"},
+           {"task", "do it"}});
+  app.on_backend_event_for_test(
+      "stream.delta",
+      Json{{"sid", "sess_a"}, {"text", "FORK_PROSE_MARK"},
+           {"fromSubagent", true}, {"subagentId", "sub_x"},
+           {"subagentKind", "complete-step"}});
+  app.pump();
+  std::string d = dom.dump();
+  // The prose is inside the subagent's own row, not the main answer.
+  EXPECT_TRUE(d.find("FORK_PROSE_MARK") != std::string::npos);
+  EXPECT_TRUE(app.state().messages.back().text.empty());
+  // And the row carries it (so a reload of the live snapshot keeps it).
+  bool on_row = false;
+  for (size_t i = 0; i < app.state().messages.back().tools.size(); ++i) {
+    if (app.state().messages.back().tools[i].live_text.find("FORK_PROSE_MARK") !=
+        std::string::npos) {
+      on_row = true;
+    }
+  }
+  EXPECT_TRUE(on_row);
+}
+
+// Two delegations in one reply: each subagent attaches to the call that asked
+// for it (by parentCallId), not to "the last delegation row".
+FS_TEST(uiapp_subagent_attaches_by_call_id) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.streaming = true;
+    m.work_open = true;
+    s.messages.push_back(m);
+  });
+  // Two calls start, in order.
+  app.on_backend_event_for_test(
+      "tool.start",
+      Json{{"sid", "sess_a"}, {"name", "complete_step"},
+           {"callId", "call_a"}, {"args", Json{{"task", "A"}}}});
+  app.on_backend_event_for_test(
+      "tool.start",
+      Json{{"sid", "sess_a"}, {"name", "complete_step"},
+           {"callId", "call_b"}, {"args", Json{{"task", "B"}}}});
+  // The FIRST call's subagent starts AFTER both calls exist.
+  app.on_backend_event_for_test(
+      "subagent.started",
+      Json{{"sid", "sess_a"}, {"id", "sub_a"}, {"kind", "complete-step"},
+           {"task", "A"}, {"parentCallId", "call_a"}});
+  const std::vector<comp::ToolBlock>& tools =
+      app.state().messages.back().tools;
+  // Layout: call_a, sub_a (nested), call_b.
+  ASSERT_TRUE(tools.size() == 3u);
+  EXPECT_EQ(tools[0].call_id, std::string("call_a"));
+  EXPECT_EQ(tools[1].key, std::string("sub:sub_a"));
+  EXPECT_EQ(tools[1].indent, 1);
+  EXPECT_EQ(tools[2].call_id, std::string("call_b"));
+}
+
+// A subagent row created BEFORE its parent call row (the parallel pre-pass
+// spawns first) is adopted by the call when tool.start arrives.
+FS_TEST(uiapp_subagent_row_is_adopted_by_late_call_row) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.streaming = true;
+    m.work_open = true;
+    s.messages.push_back(m);
+  });
+  app.on_backend_event_for_test(
+      "subagent.started",
+      Json{{"sid", "sess_a"}, {"id", "sub_p"}, {"kind", "complete-step"},
+           {"task", "P"}, {"parentCallId", "call_p"}});
+  app.on_backend_event_for_test(
+      "tool.start",
+      Json{{"sid", "sess_a"}, {"name", "complete_step"},
+           {"callId", "call_p"}, {"args", Json{{"task", "P"}}}});
+  const std::vector<comp::ToolBlock>& tools =
+      app.state().messages.back().tools;
+  ASSERT_TRUE(tools.size() == 2u);
+  EXPECT_EQ(tools[0].call_id, std::string("call_p"));
+  EXPECT_EQ(tools[1].key, std::string("sub:sub_p"));
+  EXPECT_EQ(tools[1].indent, 1);
+}
+
+// Detail page: one click on the work fold closes it (the renderer's default and
+// the toggle's default must be the same fact).
+FS_TEST(uiapp_subagent_detail_fold_closes_with_one_click) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    AppState::SubagentDetail det;
+    det.loaded = true;
+    det.row.id = "sub_1";
+    det.row.kind = "explore";
+    det.row.status = "running";
+    det.row.live_text = "LIVE_OUT";
+    comp::ToolBlock tb;
+    tb.name = "list_dir";
+    tb.summary = "dir";
+    det.row.live_tools.push_back(tb);
+    s.subagent_details["sub_1"] = det;
+    SideTab t;
+    t.id = "sb1";
+    t.kind = "subagent";
+    t.subagent_id = "sub_1";
+    t.title = "explore";
+    s.side_tabs.push_back(t);
+    s.active_side = "sb1";
+  });
+  // The live block renders OPEN while the agent runs.
+  EXPECT_TRUE(dom.dump().find("list_dir") != std::string::npos);
+  int hid = click_hid_in(app.tree_for_test(), "work-head", "\u5de5\u4f5c\u8fc7\u7a0b");
+  ASSERT_TRUE(hid != 0);
+  bus().fire(hid, "");
+  // ONE click is enough to close it.
+  EXPECT_TRUE(dom.dump().find("list_dir") == std::string::npos);
+}
