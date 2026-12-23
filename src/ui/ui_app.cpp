@@ -1495,6 +1495,10 @@ void UiApp::save_session_view(const std::string& sid) {
     }
   }
   views_.stash_move(sid, std::move(live_session()));
+  // Leaving a session IS its last touch: the eviction order in
+  // `prune_idle_views` is "least recently left", which is what a user means
+  // by "I am not coming back here soon".
+  view_touch_ms_[sid] = wall_ms();
   // Leave a FRESH slice behind: the next session must not inherit a single
   // field (a leftover model, a leftover running flag, a leftover transcript
   // that would then be painted for one frame under another session).
