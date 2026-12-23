@@ -1079,8 +1079,12 @@ class UiApp {
   void open_href(const std::string& href);
   // Open (or focus) a subagent's transcript in the SIDEBAR (a "subagent" panel).
   void open_subagent_tab(const std::string& subagent_id, const std::string& title);
-  // Load one subagent's full record into its tab (transcript included).
-  void load_subagent_detail(const std::string& subagent_id);
+  // Load one subagent's full record into its tab (transcript included). `sid`
+  // names the SESSION the record belongs to; empty means the active session.
+  // A background session's `subagent.done` must refresh ITS page, not whatever
+  // happens to be in front (ids restart at sub_1 per session).
+  void load_subagent_detail(const std::string& subagent_id,
+                            const std::string& sid = "");
 
   // ---- composer inline completion ("/" commands, "/" and "./" paths) ----
   // Recompute the hint from the CURRENT input text (called on every edit).
@@ -1551,6 +1555,17 @@ class UiApp {
   // on AppState are the live copy of whichever scope is active.
   KeyedStore<SessionView> views_;
   std::string last_session_key_;  // sid whose view the flat fields currently hold
+  // When each stashed view was last touched (wall clock ms). `views_` is keyed
+  // alphabetically, which says nothing about what the user is likely to return
+  // to; this is the order `prune_idle_views` evicts in.
+  std::map<std::string, int64_t> view_touch_ms_;
+  // The panel body that was built last frame ("<tab>|<side>"). A side-panel
+  // switch recreates the body, which detaches every DOM node the memoised rows
+  // point at - so the memo has to be dropped in the ONE place that sees every
+  // way a panel can change (a click, a session switch restoring another
+  // session's active panel, a close falling back to a previous one).
+  std::string panel_memo_key_;
+  int64_t views_prune_ms_ = 0;
   // (The context menu's node is looked up by key in render(): a cached Node went
   // stale the moment the menu was rebuilt for another target.)
   // Rendered message nodes, keyed by "msg:<sid>:<index>". A session can hold
@@ -1627,6 +1642,11 @@ class UiApp {
   // leaves a fresh one behind; `load_session_view` moves `sid`'s copy in.
   void save_session_view(const std::string& sid);
   void load_session_view(const std::string& sid);
+  // The SessionView that OWNS `sid`'s state: the live slice when it is the
+  // active tab, its stashed copy otherwise. Async replies address a session by
+  // id and must land there, not in "whatever is in front" by the time they
+  // arrive.
+  SessionView& session_view_for(const std::string& sid);
   // switch to `id`, saving the current tab's view and restoring the target's
   void switch_tab(const std::string& id, int dir = 0);
   // pull a session's info + its NEWEST page of history into its view

@@ -1533,6 +1533,11 @@ void UiApp::load_session_view(const std::string& sid) {
   live_session() = std::move(v);
 }
 
+SessionView& UiApp::session_view_for(const std::string& sid) {
+  if (sid.empty() || sid == st_.active_tab) return live_session();
+  return views_.get_or_create(sid);
+}
+
 void UiApp::switch_tab(const std::string& id, int dir) {
   // The flat session fields belong to the tab we are leaving. Prefer the
   // tracked key, but fall back to active_tab: if something set active_tab
@@ -1920,6 +1925,10 @@ void UiApp::load_session(const std::string& sid) {
   // release_heavy path was meant to avoid.
   msg_nodes_.clear();
   comp::tool_block_cache_clear();
+  // The clear above is also a panel boundary for render()'s own memo guard:
+  // keep its key in step, or a later panel switch back to this one would think
+  // the memo was still valid.
+  panel_memo_key_ = st_.active_tab + "|" + st_.active_side;
   // Without a backend there is nothing to fetch (UI tests, the demo shell). The
   // transcript is whatever the view already holds, so the scroll restore still has
   // to be applied - otherwise the "remembered position" path is exercised only in
@@ -2536,7 +2545,16 @@ void UiApp::refresh_session_rows() {
 // AND idle: an open tab owns its state, the active session owns the live slice,
 // and a running session must keep its rows so the next `state.changed` finds
 // them. Everything else is a transcript nobody can see.
+//
+// TWO passes, and the second one is what actually bounds it:
+//  1. drop the empty shells (a view created by an event that carried nothing);
+//  2. if still over `kMaxIdleViews`, evict the least recently touched ones.
+//     Without this the store grew with every session the user ever visited: a
+//     long-lived window kept one whole transcript per visited session, and the
+//     resource log showed `views=` climbing forever. Evicting an unreachable
+//     idle view loses nothing - reopening it fetches from disk again.
 void UiApp::prune_idle_views() {
+  const size_t kMaxIdleViews = 12;
   std::vector<std::string> keys = views_.keys();
   for (size_t i = 0; i < keys.size(); ++i) {
     const std::string& sid = keys[i];
@@ -2563,6 +2581,34 @@ void UiApp::prune_idle_views() {
       continue;
     }
     views_.erase(sid);
+    view_touch_ms_.erase(sid);
+  }
+  // Pass 2: the count bound. A tab that is OPEN is never evicted (its state is
+  // the user's working set); only stashed, idle, closed-tab views compete.
+  std::vector<std::string> idle;
+  keys = views_.keys();
+  for (size_t i = 0; i < keys.size(); ++i) {
+    const std::string& sid = keys[i];
+    if (sid == st_.active_tab) continue;
+    bool open = false;
+    for (size_t k = 0; k < st_.tab_ids.size(); ++k) {
+      if (st_.tab_ids[k] == sid) { open = true; break; }
+    }
+    if (open) continue;
+    idle.push_back(sid);
+  }
+  while (idle.size() > kMaxIdleViews) {
+    size_t oldest = 0;
+    for (size_t i = 1; i < idle.size(); ++i) {
+      std::map<std::string, int64_t>::const_iterator a = view_touch_ms_.find(idle[i]);
+      std::map<std::string, int64_t>::const_iterator b = view_touch_ms_.find(idle[oldest]);
+      int64_t ta = a == view_touch_ms_.end() ? 0 : a->second;
+      int64_t tb = b == view_touch_ms_.end() ? 0 : b->second;
+      if (ta < tb) oldest = i;
+    }
+    views_.erase(idle[oldest]);
+    view_touch_ms_.erase(idle[oldest]);
+    idle.erase(idle.begin() + static_cast<long>(oldest));
   }
 }
 
@@ -4618,15 +4664,22 @@ bool UiApp::subagent_detail_visible(const std::string& id) const {
   return false;
 }
 
-void UiApp::load_subagent_detail(const std::string& subagent_id) {
+void UiApp::load_subagent_detail(const std::string& subagent_id, const std::string& owner_sid) {
   if (subagent_id.empty()) return;
   // Pass the session too: when the in-memory record is gone (the process
   // restarted, or the record was pruned) the backend reads the copy saved next to
   // this session. A bare id cannot name a session - ids restart at sub_1 in every
   // session.
+  //
+  // The reply lands in the view it was ASKED for, not in whatever is in front:
+  // switching tabs while the request is in flight used to write another
+  // session's record into the active view - and since ids restart at sub_1 per
+  // session, that page then showed an unrelated agent's transcript.
+  const std::string sid = owner_sid.empty() ? active_sid() : owner_sid;
   call_async("subagent.detail",
-             Json{{"id", subagent_id}, {"sid", active_sid()}},
-             [this, subagent_id](const BackendResult& r) {
+             Json{{"id", subagent_id}, {"sid", sid}},
+             [this, subagent_id, sid](const BackendResult& r) {
+    SessionView& view = session_view_for(sid);
     if (!r.ok) {
       // A FAILED LOAD MUST SETTLE THE PAGE.
       //
@@ -4634,11 +4687,10 @@ void UiApp::load_subagent_detail(const std::string& subagent_id) {
       // the record". Returning early on failure left it false forever, so the
       // page sat on "读取子代理记录…" with no way out - which is the reported
       // "点开子代理一直加载不出来". The error is stored and rendered instead.
-      update([&](AppState& s) {
-        SessionView::SubagentDetail& d = s.subagent_details[subagent_id];
-        d.loaded = true;
-        d.load_error = r.message.empty() ? std::string("load failed") : r.message;
-      });
+      SessionView::SubagentDetail& d = view.subagent_details[subagent_id];
+      d.loaded = true;
+      d.load_error = r.message.empty() ? std::string("load failed") : r.message;
+      render();
       return;
     }
     const Json& a = r.data;
@@ -4655,20 +4707,21 @@ void UiApp::load_subagent_detail(const std::string& subagent_id) {
     row.transcript = a.contains("full") && a["full"].is_object()
                          ? a["full"].value("transcript", Json::array())
                          : Json::array();
-    update([&](AppState& s) {
-      SessionView::SubagentDetail& d = s.subagent_details[subagent_id];
+    {
+      SessionView::SubagentDetail& d = view.subagent_details[subagent_id];
       d.row = row;
       d.loaded = true;
       // The record endpoint only has FINISHED work; merge the live rows the
       // event stream already produced so opening the page mid-run shows the work
       // immediately instead of an empty "running" page until the next event.
-      for (size_t i = 0; i < s.subagents.size(); ++i) {
-        if (s.subagents[i].id != subagent_id) continue;
-        d.row.live_text = s.subagents[i].live_text;
-        d.row.live_tools = s.subagents[i].live_tools;
+      for (size_t i = 0; i < view.subagents.size(); ++i) {
+        if (view.subagents[i].id != subagent_id) continue;
+        d.row.live_text = view.subagents[i].live_text;
+        d.row.live_tools = view.subagents[i].live_tools;
         break;
       }
-    });
+    }
+    render();
   });
 }
 
@@ -5916,7 +5969,11 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       std::vector<comp::ToolBlock>().swap(d->second.row.live_tools);
       if (!summary.empty()) d->second.row.summary = summary;
       if (ended > 0) d->second.row.ended_at = ended;
-      if (d->second.loaded) load_subagent_detail(id);
+      // Reload the page if it is OPEN. The request names the session, and the
+      // reply lands in that session's own view (see load_subagent_detail), so a
+      // background agent's record cannot overwrite the foreground session's page
+      // of the same id.
+      if (d->second.loaded) load_subagent_detail(id, sid);
     }
   } else if (event == "subagent.started") {
     // A NEW subagent gets its row here. The panel's rows come from
@@ -6635,6 +6692,25 @@ void UiApp::render() {
   const int64_t render_t0 = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
   render_in_progress_ = true;
+  // THE MEMOISED DOM BELONGS TO ONE PANEL.
+  //
+  // Tool rows are memoised by (`uid`, `work_seq`, tool key, sizes, ...) with NO
+  // panel in the key, and a subagent detail page numbers its messages 1/2/100+k
+  // exactly like every other detail page. A side-panel switch rebuilds the body
+  // from scratch: the old body's elements are removed while their cached VNodes
+  // stay live, so handing them back gives rows that cannot be clicked or
+  // attached ("切面板后工具调用点不开") - the failure `tool_block_cache_clear`
+  // exists for. Doing it HERE covers every route into a different panel: a tab
+  // click, `open_or_focus_side_tab`, closing the active one, and a tab switch
+  // that restores another session's active panel.
+  {
+    const std::string key = st_.active_tab + "|" + st_.active_side;
+    if (key != panel_memo_key_) {
+      panel_memo_key_ = key;
+      msg_nodes_.clear();
+      comp::tool_block_cache_clear();
+    }
+  }
   int render_passes = 0;
   SlowSplit split;
   do {
@@ -15884,6 +15960,9 @@ uint64_t UiApp::message_sig(const comp::ChatMsg& m) {
     h ^= v;
     h *= 1099511628211ULL;
   };
+  // `role` picks the wrapper class (bubble / article / centered line), so a
+  // message that changes role must not keep the previous shape's node.
+  mix(m.role.size());
   mix(m.text.size());
   mix(m.thinking.size());
   mix(m.tools.size());
@@ -15893,19 +15972,36 @@ uint64_t UiApp::message_sig(const comp::ChatMsg& m) {
   mix(m.interim.size());
   mix(static_cast<uint64_t>(m.work_open));
   mix(static_cast<uint64_t>(m.work_touched));
+  // The fold GENERATION is what the tool rows are memoised under (see
+  // tool_block_cached): a new generation means every row's cached VNode is
+  // invalid. Without it here, a fold transition that forgot to bump `rev`
+  // would hand back the rows of the previous generation.
+  mix(m.work_seq);
   mix(static_cast<uint64_t>(m.thinking_open));
   mix(static_cast<uint64_t>(m.streaming));
+  // Both are rendered as their own bars under the bubble (中断原因 / 截断原因),
+  // not folded into the answer text.
+  mix(m.error.size());
+  mix(m.stop_reason.size());
+  // Timestamps are rendered: the work-log clock, the finished duration and the
+  // live "已运行 Ns" counter all read them.
+  mix(static_cast<uint64_t>(m.started_at));
+  mix(static_cast<uint64_t>(m.ended_at));
+  mix(static_cast<uint64_t>(m.now_ms));
   for (size_t i = 0; i < m.tools.size(); ++i) {
     mix(m.tools[i].name.size());
     mix(m.tools[i].summary.size());
     mix(m.tools[i].detail.size());
-    // These three ARE rendered: `input` is the "输入" section, `live_text` is a
-    // subagent's streamed answer, `subagent_id` decides 打开记录. Leaving them
-    // out worked only because every writer also bumped `rev`; a writer that
-    // forgets would have been served a stale node instead of failing loudly.
+    // These ARE rendered: `input` is the "输入" section, `live_text` is a
+    // subagent's streamed answer, `subagent_id` decides 打开记录, `icon` is the
+    // glyph and `plain` switches the row to prose. Leaving them out worked only
+    // because every writer also bumped `rev`; a writer that forgets would have
+    // been served a stale node instead of failing loudly.
     mix(m.tools[i].input.size());
     mix(m.tools[i].live_text.size());
     mix(m.tools[i].subagent_id.size());
+    mix(m.tools[i].icon.size());
+    mix(static_cast<uint64_t>(m.tools[i].plain));
     mix(static_cast<uint64_t>(m.tools[i].indent));
     mix(static_cast<uint64_t>(m.tools[i].running));
     mix(static_cast<uint64_t>(m.tools[i].expanded));
@@ -15915,8 +16011,12 @@ uint64_t UiApp::message_sig(const comp::ChatMsg& m) {
   // length in, a new narration line could land under an unchanged signature and
   // the cached node would be reused, silently hiding it.
   for (size_t i = 0; i < m.interim.size(); ++i) mix(m.interim[i].size());
-  // Guidance blocks are part of the work log too.
-  for (size_t i = 0; i < m.guidance.size(); ++i) mix(m.guidance[i].size());
+  // Guidance blocks are part of the work log too - and so is WHERE each one
+  // sits relative to the calls (guidance_after), exactly like interim_after.
+  for (size_t i = 0; i < m.guidance.size(); ++i) {
+    mix(m.guidance[i].size());
+    if (i < m.guidance_after.size()) mix(m.guidance_after[i] + 1);
+  }
   for (size_t i = 0; i < m.thoughts.size(); ++i) {
     mix(m.thoughts[i].text.size());
     mix(m.thoughts[i].after + 1);
@@ -17913,15 +18013,11 @@ void UiApp::open_or_focus_side_tab(const std::string& kind) {
 // Load (or reload) one panel's data. Each panel loads its OWN state, so two
 // file panels can sit in different directories without fighting.
 void UiApp::load_side_tab(const std::string& id) {
-  // A PANEL SWITCH INVALIDATES THE MEMOISED DOM.
-  //
-  // Every side panel builds its rows under the same outer keys (uid 1/2/100+k
-  // are per panel, not per subagent), so switching from subagent A's tab to B's
-  // removes A's elements while their cached VNodes stay live. Handing those back
-  // gives rows that cannot be clicked or attached - the same failure
-  // `load_session` clears the cache for.
-  comp::tool_block_cache_clear();
-  msg_nodes_.clear();
+  // The panel-switch memo reset lives in render(): it sees every route into a
+  // different panel (a click, a session switch restoring another session's
+  // active panel, closing the active one) and it must NOT fire on a plain
+  // REFRESH of the same panel - that would rebuild the whole transcript for
+  // nothing.
   std::string kind;
   std::string path;
   for (size_t i = 0; i < st_.side_tabs.size(); ++i) {

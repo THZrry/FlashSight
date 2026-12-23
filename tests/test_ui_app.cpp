@@ -6969,3 +6969,34 @@ FS_TEST(uiapp_sidebar_row_follows_loop_state) {
   }
   EXPECT_FALSE(running);
 }
+
+// A new session must not inherit the previous one's live state.
+//
+// `open_new_session` used to assign `active_tab` directly. The live slice still
+// held the OLD session, so the new tab showed its messages/subagents, and the
+// next switch stashed that state under the old sid (losing its transcript).
+FS_TEST(uiapp_new_session_starts_from_a_clean_slice) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.text = "OLD_SESSION_TEXT";
+    s.messages.push_back(m);
+  });
+  app.open_new_session();
+  const AppState& a = app.state();
+  EXPECT_TRUE(a.active_tab != "sess_a");
+  EXPECT_TRUE(a.messages.empty());
+  // The old session's state is stashed, not destroyed: reopening it finds it.
+  // (open_session is the public entry; switch_tab is internal.)
+  app.open_session("sess_a", "会话1");
+  bool found = false;
+  for (size_t i = 0; i < app.state().messages.size(); ++i) {
+    if (app.state().messages[i].text == "OLD_SESSION_TEXT") found = true;
+  }
+  EXPECT_TRUE(found);
+}
