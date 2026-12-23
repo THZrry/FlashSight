@@ -359,6 +359,15 @@ FsResult SessionFileStore::append_turn(const std::string& sid, const Json& turn)
   // but it DOES keep the running count so the next append is head-only.
   if (head.contains("turns")) head.erase("turns");
   head["turnCount"] = count + 1;
+  const int64_t turn_ts = jsonutil::get_int(turn, "ts", 0);
+  if (turn_ts > 0) head["lastTs"] = turn_ts;
+  // Running total of tool calls, for the title heuristic. Same reason: counting
+  // it from the turns meant reading every shard on every append.
+  if (jsonutil::get<std::string>(turn, "role", "") == "assistant" &&
+      turn.contains("toolCalls") && turn["toolCalls"].is_array()) {
+    head["toolCalls"] = jsonutil::get_int(head, "toolCalls", 0) +
+                        static_cast<int64_t>(turn["toolCalls"].size());
+  }
   // The project card paints a red dot for a session whose last turn failed.
   // Reading that from the turns would make listing a project read every shard,
   // so the head carries it: set on a failed turn, CLEARED on a good one (a

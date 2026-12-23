@@ -1384,13 +1384,12 @@ FsResult AgentLoop::run_turn_impl(const std::string& user_text) {
   }
   if (have_history) {
     HistoryBuilder hb(hopts);
-    // Estimate the raw conversation size first: the decision is reported to the
-    // UI (a compaction the user cannot see is a surprise), and the builder then
-    // reuses the same numbers to pick the cut point.
-    int64_t raw = HistoryBuilder::estimate_tokens(
-        full.contains("turns") ? full["turns"] : Json::array());
+    // `should_compress` decides on the LAST request's prompt size and the water
+    // level; it does not look at the transcript's own token count. Passing
+    // one here meant dumping the WHOLE history to a string (estimate_tokens
+    // takes a Json) on every turn, just to have it ignored.
     HistoryBuilder::CompressDecision dec =
-        HistoryBuilder::should_compress(hopts, raw);
+        HistoryBuilder::should_compress(hopts, 0);
     HistoryResult hist = hb.build_neutral(full);
     messages = hist.messages;
     if (!messages.is_array()) messages = Json::array();

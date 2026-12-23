@@ -1129,9 +1129,18 @@ class UiApp {
   // The actual round trip. `retry` bounds the re-ask after a reply turned out to
   // describe a superseded generation (see the .cpp).
   void refresh_loop_state_seq(const std::string& sid, int seq, int epoch, int retry);
+  // Write a session's loop state into its SIDEBAR row (`projects[].sessions`),
+  // which is the only thing the session dot reads. Returns true when the row
+  // actually changed, i.e. when the shell has to be repainted.
+  // `state` "" = unknown (leave the row's own); `auto_round` < 0 = unknown.
+  bool sync_session_row(const std::string& sid, bool running,
+                        const std::string& state, int auto_round);
   // The single writer of loop state (probe reply AND the pump's re-sync).
+  // `state` and `auto_round` are optional: a probe knows the state it read, a
+  // snapshot knows both; -1 means "leave the row's auto round alone".
   void apply_loop_state(const std::string& sid, bool running, bool suspended,
-                        bool compacted);
+                        bool compacted, const std::string& state = "",
+                        int auto_round = -1);
   // The push path: the loop's own `state.changed` snapshot. This is the
   // authority; the poll above is only a fallback for a missed event (and for a
   // session opened by a client that did not see the push).
@@ -1171,6 +1180,11 @@ class UiApp {
   // from the events that do change them; pump() coalesces the refresh.
   void mark_sessions_dirty() { sessions_dirty_ = true; }
   void refresh_session_rows();
+  // Drop views for sessions with no tab open that are not running. Without a
+  // bound every visited session kept its transcript for the life of the process;
+  // the old release_heavy did this by CLEARING live state (which lost messages),
+  // while erasing an unreachable view loses nothing.
+  void prune_idle_views();
   // Re-read the open session's systemOps (the 操作记录 panel is a live log: it
   // used to be fetched once, when the session opened).
   void refresh_session_ops();

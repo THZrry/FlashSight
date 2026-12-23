@@ -638,6 +638,17 @@ FS_TEST(main_context_carries_work_preferences) {
   std::string s2 = AgentContext::build_runtime(in, st);
   EXPECT_TRUE(s2.find("emit_steps") != std::string::npos);
   EXPECT_TRUE(s2.find("long run") != std::string::npos);
+  // Parallel mode is not "emit_steps only": a checklist with dependencies (or
+  // two steps on one file) cannot be fanned out, and the model used to read the
+  // line as "never call complete_step" and hand-solve the ordering inline.
+  EXPECT_TRUE(s2.find("complete_step") != std::string::npos);
+  EXPECT_TRUE(s2.find("research_step") != std::string::npos);
+  // Step mode: research BEFORE the first complete_step, or the first item is
+  // written from a guess.
+  st.work_delegation = "step";
+  std::string s3 = AgentContext::build_runtime(in, st);
+  EXPECT_TRUE(s3.find("research_step") != std::string::npos);
+  EXPECT_TRUE(s3.find("complete_step") != std::string::npos);
   // And the prefix stays free of it.
   std::string sys = AgentContext::build_system(in);
   EXPECT_TRUE(sys.find("one step at a time") == std::string::npos);
@@ -663,6 +674,47 @@ FS_TEST(main_context_explains_the_three_delegation_tools) {
   EXPECT_TRUE(zsys.find("写 todo **之前**") != std::string::npos);
   EXPECT_TRUE(zsys.find("research_step") != std::string::npos);
   EXPECT_TRUE(zsys.find("complete_step") != std::string::npos);
+  // HARD RULE: a research answer is information, not a finished task. Rounds kept
+  // ending with "I investigated it" and the checklist untouched.
+  EXPECT_TRUE(sys.find("Research is not completion") != std::string::npos);
+  EXPECT_TRUE(zsys.find("调研不等于完成") != std::string::npos);
+}
+
+// ---------- 派活工具在工具索引里也要有 hint ----------
+//
+// The index is the only place that says WHEN to use a tool (a JSON schema cannot).
+// The four delegation tools used to fall through to the first sentence of their
+// own description, which says the same "in a subagent" thing for all four.
+FS_TEST(context_tool_index_describes_the_delegation_tools) {
+  ContextInput in;
+  in.lang = ContextLang::kEn;
+  in.tools = Json::array({
+      Json{{"name", "research_step"}, {"description", "research it"}},
+      Json{{"name", "complete_step"}, {"description", "do one step"}},
+      Json{{"name", "emit_steps"}, {"description", "do all steps"}},
+      Json{{"name", "subagent_spawn"}, {"description", "raw spawn"}},
+  });
+  std::string sys = AgentContext::build_system(in);
+  EXPECT_TRUE(sys.find("research_step: ") != std::string::npos);
+  EXPECT_TRUE(sys.find("BEFORE the todo") != std::string::npos);
+  EXPECT_TRUE(sys.find("complete_step: ") != std::string::npos);
+  EXPECT_TRUE(sys.find("ONE checklist item") != std::string::npos);
+  EXPECT_TRUE(sys.find("emit_steps: ") != std::string::npos);
+  EXPECT_TRUE(sys.find("dependency graph") != std::string::npos);
+  EXPECT_TRUE(sys.find("subagent_spawn: ") != std::string::npos);
+  // The index describes what the caller put in `in.tools`: a disabled tool is
+  // removed from that list by the host, and then has no line here either.
+  ContextInput off = in;
+  off.tools = Json::array({
+      Json{{"name", "research_step"}, {"description", "research it"}},
+  });
+  EXPECT_TRUE(AgentContext::build_system(off).find("emit_steps: ") == std::string::npos);
+
+  ContextInput zh = in;
+  zh.lang = ContextLang::kZh;
+  std::string zsys = AgentContext::build_system(zh);
+  EXPECT_TRUE(zsys.find("写 todo 前的只读调研") != std::string::npos);
+  EXPECT_TRUE(zsys.find("按依赖图并行发射") != std::string::npos);
 }
 
 // ---------- 会话级可变内容只能出现在 runtime block ----------

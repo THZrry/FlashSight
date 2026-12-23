@@ -6765,6 +6765,71 @@ FS_TEST(uiapp_subagent_row_is_adopted_by_late_call_row) {
   EXPECT_EQ(tools[1].indent, 1);
 }
 
+// A fork's INNER TOOL rows draw at the same level as the subagent row they
+// belong to (parent + 1), not one level deeper: two levels for one fork made the
+// nesting unreadable. They also carry the model's call id, so tool.update can
+// complete the row by identity.
+FS_TEST(uiapp_fork_inner_tools_share_the_subagent_row_level) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.streaming = true;
+    m.work_open = true;
+    s.messages.push_back(m);
+  });
+  app.on_backend_event_for_test(
+      "tool.start",
+      Json{{"sid", "sess_a"}, {"name", "complete_step"},
+           {"callId", "call_p"}, {"args", Json{{"task", "P"}}}});
+  app.on_backend_event_for_test(
+      "subagent.started",
+      Json{{"sid", "sess_a"}, {"id", "sub_p"}, {"kind", "complete-step"},
+           {"task", "P"}, {"parentCallId", "call_p"}});
+  // The fork reads two files.
+  app.on_backend_event_for_test(
+      "tool.start",
+      Json{{"sid", "sess_a"}, {"name", "read_file"}, {"callId", "call_t1"},
+           {"detail", ""}, {"args", Json{{"path", "a.cpp"}}},
+           {"fromSubagent", true}, {"subagentId", "sub_p"},
+           {"subagentKind", "complete-step"}});
+  app.on_backend_event_for_test(
+      "tool.start",
+      Json{{"sid", "sess_a"}, {"name", "read_file"}, {"callId", "call_t2"},
+           {"detail", ""}, {"args", Json{{"path", "b.cpp"}}},
+           {"fromSubagent", true}, {"subagentId", "sub_p"},
+           {"subagentKind", "complete-step"}});
+  const std::vector<comp::ToolBlock>& tools =
+      app.state().messages.back().tools;
+  ASSERT_TRUE(tools.size() == 4u);
+  EXPECT_EQ(tools[0].call_id, std::string("call_p"));
+  EXPECT_EQ(tools[0].indent, 0);
+  EXPECT_EQ(tools[1].key, std::string("sub:sub_p"));
+  EXPECT_EQ(tools[1].indent, 1);
+  // BOTH inner rows: same level as the subagent row, and in arrival order.
+  EXPECT_EQ(tools[2].call_id, std::string("call_t1"));
+  EXPECT_EQ(tools[2].indent, 1);
+  EXPECT_EQ(tools[3].call_id, std::string("call_t2"));
+  EXPECT_EQ(tools[3].indent, 1);
+  // The result completes THAT row (by call id) and does not fork a new one.
+  app.on_backend_event_for_test(
+      "tool.update",
+      Json{{"sid", "sess_a"}, {"name", "read_file"}, {"callId", "call_t1"},
+           {"ok", true}, {"detail", "contents"},
+           {"fromSubagent", true}, {"subagentId", "sub_p"},
+           {"subagentKind", "complete-step"}});
+  const std::vector<comp::ToolBlock>& after =
+      app.state().messages.back().tools;
+  ASSERT_TRUE(after.size() == 4u);
+  EXPECT_FALSE(after[2].running);
+  EXPECT_TRUE(after[2].detail.find("contents") != std::string::npos);
+  EXPECT_TRUE(after[3].running);
+}
+
 // Detail page: one click on the work fold closes it (the renderer's default and
 // the toggle's default must be the same fact).
 FS_TEST(uiapp_subagent_detail_fold_closes_with_one_click) {
@@ -6800,4 +6865,107 @@ FS_TEST(uiapp_subagent_detail_fold_closes_with_one_click) {
   bus().fire(hid, "");
   // ONE click is enough to close it.
   EXPECT_TRUE(dom.dump().find("list_dir") == std::string::npos);
+}
+
+// A fork's row in the main work log stops showing its streamed output once it
+// reports. Leaving `live_text` behind showed the answer twice AND froze the row:
+// its rev stopped changing, so the memoised tool block was served forever (the
+// reported "fork 跑完不再更新，切页面又好了").
+FS_TEST(uiapp_subagent_done_clears_the_inline_live_text) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) { seed_session(s, "sess_a"); });
+  // The main turn plus its delegation row.
+  app.on_backend_event_for_test(
+      "tool.start",
+      Json{{"sid", "sess_a"}, {"name", "complete_step"}, {"callId", "call_1"},
+           {"args", Json{{"task", "do it"}}}});
+  app.on_backend_event_for_test(
+      "subagent.started",
+      Json{{"sid", "sess_a"}, {"id", "sub_1"}, {"kind", "complete-step"},
+           {"task", "do it"}, {"parentCallId", "call_1"}});
+  app.on_backend_event_for_test(
+      "stream.delta",
+      Json{{"sid", "sess_a"}, {"subagentId", "sub_1"},
+           {"subagentKind", "complete-step"}, {"fromSubagent", true},
+           {"text", "FORK_OUTPUT"}});
+  // The work log is COLLAPSED by default (the answer stays readable), so open it
+  // explicitly - the live row lives inside it.
+  app.update([](AppState& s) {
+    for (size_t i = 0; i < s.messages.size(); ++i) {
+      s.messages[i].work_open = true;
+      s.messages[i].work_touched = true;
+      s.messages[i].rev = 9001 + static_cast<uint64_t>(i);
+    }
+  });
+  // The ROW carries the streamed text while it runs. Asserted on STATE first:
+  // the row lives inside a collapsed fold, so the DOM only shows it once open,
+  // and the point of this test is the row's own field.
+  bool live_on_row = false;
+  for (size_t i = 0; i < app.state().messages.size(); ++i) {
+    for (size_t k = 0; k < app.state().messages[i].tools.size(); ++k) {
+      if (app.state().messages[i].tools[k].live_text == "FORK_OUTPUT") live_on_row = true;
+    }
+  }
+  EXPECT_TRUE(live_on_row);
+  app.on_backend_event_for_test(
+      "subagent.done",
+      Json{{"sid", "sess_a"}, {"id", "sub_1"}, {"kind", "complete-step"},
+           {"task", "do it"}, {"summary", "SUMMARY_MARK"}});
+  // The streamed text is GONE from the row - that is what froze the log (the row
+  // kept its last bytes and its rev stopped changing, so the memoised block was
+  // served forever until a tab switch cleared the cache).
+  for (size_t i = 0; i < app.state().messages.size(); ++i) {
+    for (size_t k = 0; k < app.state().messages[i].tools.size(); ++k) {
+      EXPECT_TRUE(app.state().messages[i].tools[k].live_text.empty());
+    }
+  }
+  EXPECT_TRUE(dom.dump().find("FORK_OUTPUT") == std::string::npos);
+}
+
+// A session's sidebar row follows `state.changed`, not a `session.list` poll: a
+// background session used to keep the status it had when the list was last read.
+FS_TEST(uiapp_sidebar_row_follows_loop_state) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    // Another session, visible on the same project card.
+    ProjectCard pc;
+    pc.pid = "p1";
+    pc.path = "C:/x";
+    ProjectCard::SessionRow r;
+    r.sid = "sess_b";
+    r.title = "B";
+    pc.sessions.push_back(r);
+    s.projects.push_back(pc);
+  });
+  app.on_backend_event_for_test(
+      "state.changed",
+      Json{{"sid", "sess_b"}, {"busy", true}, {"state", "planning"}});
+  bool running = false;
+  for (size_t i = 0; i < app.state().projects.size(); ++i) {
+    for (size_t k = 0; k < app.state().projects[i].sessions.size(); ++k) {
+      if (app.state().projects[i].sessions[k].sid == "sess_b") {
+        running = app.state().projects[i].sessions[k].running;
+      }
+    }
+  }
+  EXPECT_TRUE(running);
+  app.on_backend_event_for_test(
+      "state.changed",
+      Json{{"sid", "sess_b"}, {"busy", false}, {"state", "turnDone"}});
+  running = true;
+  for (size_t i = 0; i < app.state().projects.size(); ++i) {
+    for (size_t k = 0; k < app.state().projects[i].sessions.size(); ++k) {
+      if (app.state().projects[i].sessions[k].sid == "sess_b") {
+        running = app.state().projects[i].sessions[k].running;
+      }
+    }
+  }
+  EXPECT_FALSE(running);
 }

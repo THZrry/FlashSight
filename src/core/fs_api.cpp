@@ -986,7 +986,7 @@ FsResult FsApi::open_link(const std::string& sid, const std::string& href) {
   std::string cwd;
   if (!sid.empty()) {
     Json full;
-    if (sessions_->load_full(sid, &full).ok() && full.contains("meta")) {
+    if (sessions_->load_head(sid, &full).ok() && full.contains("meta")) {
       cwd = jsonutil::get<std::string>(full["meta"], "cwd", "");
     }
   }
@@ -1047,7 +1047,7 @@ FsResult FsApi::complete_path(const std::string& sid, const std::string& typed) 
   std::string perm;
   {
     Json full;
-    if (!sid.empty() && sessions_->load_full(sid, &full).ok()) {
+    if (!sid.empty() && sessions_->load_head(sid, &full).ok()) {
       if (full.contains("meta")) {
         cwd = jsonutil::get<std::string>(full["meta"], "cwd", "");
       }
@@ -1475,9 +1475,17 @@ FsResult FsApi::session_ai_title(const std::string& sid) {
   if (shutting_down_.load()) {
     return FsResult::error(ErrCode::kCancelled, "shutting down");
   }
+  // HEAD + THE FIRST SHARD. The excerpt is the first six user messages, and a
+  // shard holds kShardTurns turns - reading the whole transcript for a title was
+  // the single most expensive thing on the append path.
   Json full;
-  FsResult r = sessions_->load_full(sid, &full);
+  FsResult r = sessions_->load_head(sid, &full);
   if (!r.ok()) return r;
+  {
+    SessionFileStore store = sessions_->make_store(sid);
+    Json first = store.load_turns_range(sid, 0, 64);
+    if (first.is_array()) full["turns"] = first;
+  }
   const Json& turns = full.contains("turns") && full["turns"].is_array()
                           ? full["turns"] : Json::array();
   std::string excerpt;
@@ -1615,21 +1623,31 @@ FsResult FsApi::session_ai_title(const std::string& sid) {
 // a call only when there is something worth summarising.
 void FsApi::maybe_upgrade_title(const std::string& sid) {
   if (!sessions_ || sid.empty() || shutting_down_.load()) return;
-  Json full;
-  if (!sessions_->load_full(sid, &full).ok()) return;
-  Json meta = full.value("meta", Json::object());
+  // HEAD ONLY. This runs after EVERY persisted turn (twice per turn), and the
+  // first thing it does is return for a user-titled or already-summarised
+  // session - which was after a full parse of the transcript.
+  Json head;
+  if (!sessions_->load_head(sid, &head).ok()) return;
+  Json meta = head.value("meta", Json::object());
   // A title the user typed (or accepted from AI rename) is final: overwriting it
   // would silently undo an explicit action.
   if (jsonutil::get<bool>(meta, "titleUser", false)) return;
-  const Json& turns = full.contains("turns") && full["turns"].is_array()
-                          ? full["turns"] : Json::array();
-  if (turns.empty()) return;
+  const int64_t turn_count = jsonutil::get_int(head, "turnCount", 0);
+  if (turn_count <= 0) return;
 
+  // The first user message is needed for the placeholder title. Read the FIRST
+  // shard only - never the whole transcript.
   std::string first_user;
-  for (auto& t : turns) {
-    if (jsonutil::get<std::string>(t, "role", "") != "user") continue;
-    first_user = jsonutil::get<std::string>(t, "promptRaw", "");
-    if (!first_user.empty()) break;
+  {
+    SessionFileStore store = sessions_->make_store(sid);
+    Json first = store.load_turns_range(sid, 0, 1);
+    if (first.is_array()) {
+      for (auto& t : first) {
+        if (jsonutil::get<std::string>(t, "role", "") != "user") continue;
+        first_user = jsonutil::get<std::string>(t, "promptRaw", "");
+        if (!first_user.empty()) break;
+      }
+    }
   }
   if (first_user.empty()) return;
 
@@ -1647,16 +1665,11 @@ void FsApi::maybe_upgrade_title(const std::string& sid) {
     if (!t.empty()) sessions_->rename_session(sid, t);
   }
 
-  // Stage 2: enough content for a real title? 3+ turns, or the first turn made
-  // 10+ tool calls (one long autonomous run says more than its prompt).
-  int64_t tool_calls = 0;
-  for (auto& t : turns) {
-    if (jsonutil::get<std::string>(t, "role", "") != "assistant") continue;
-    if (t.contains("toolCalls") && t["toolCalls"].is_array()) {
-      tool_calls += static_cast<int64_t>(t["toolCalls"].size());
-    }
-  }
-  if (turns.size() < 3 && tool_calls < 10) return;
+  // Stage 2: enough content for a real title? 3+ turns, or the accumulated
+  // tool-call count reached 10 (one long autonomous run says more than its
+  // prompt). Both live in the head; see SessionFileStore::append_turn.
+  const int64_t tool_calls = jsonutil::get_int(head, "toolCalls", 0);
+  if (turn_count < 3 && tool_calls < 10) return;
   // Only once: mark the summary title so this does not run every turn.
   if (jsonutil::get<bool>(meta, "titleSummarized", false)) return;
   FsResult r = session_ai_title(sid);
@@ -1674,7 +1687,7 @@ FsResult FsApi::session_set_model(const std::string& sid, const std::string& mod
     // Updating only the stored settings left the live AgentLoop on the old model
     // and, worse, the old provider for every following auto round.
     Json full;
-    if (agent_host_ && sessions_->load_full(sid, &full).ok()) {
+    if (agent_host_ && sessions_->load_head(sid, &full).ok()) {
       Json ss = full.value("sessionSettings", Json::object());
       agent_host_->set_session_model(
           sid, model, jsonutil::get<std::string>(ss, "provider", ""));
@@ -1704,7 +1717,7 @@ FsResult FsApi::session_set_provider(const std::string& sid,
   if (r.ok()) {
     sessions_->append_system_op(sid, "setProvider", Json{{"provider", provider}});
     Json full;
-    if (agent_host_ && sessions_->load_full(sid, &full).ok()) {
+    if (agent_host_ && sessions_->load_head(sid, &full).ok()) {
       Json ss = full.value("sessionSettings", Json::object());
       std::string model = jsonutil::get<std::string>(ss, "model", "");
       if (!model.empty()) agent_host_->set_session_model(sid, model, provider);
@@ -1715,7 +1728,7 @@ FsResult FsApi::session_set_provider(const std::string& sid,
 FsResult FsApi::session_set_permission(const std::string& sid, const std::string& perm) {
   // 低→高需确认（permissions.md §1）：approve→permissive/full、permissive→full 都要令牌
   Json full;
-  FsResult r = sessions_->load_full(sid, &full);
+  FsResult r = sessions_->load_head(sid, &full);
   if (!r.ok()) return r;
   std::string cur = jsonutil::get<std::string>(full["sessionSettings"], "filePerm", "permissive");
   auto rank = [](const std::string& s) {
@@ -1882,13 +1895,21 @@ FsResult FsApi::session_send(const std::string& sid, const std::string& text,
   {
     // Short prelude under the lock: persist the composer's model/thinking and
     // read the session settings. The turn itself runs WITHOUT it (see below).
-    if (!model.empty()) sessions_->set_model(sid, model);
+    //
+    // ONE head write, not three. Each set_* was its own update_head (a full.json
+    // read-modify-write), so a send with a model, provider and thinking level
+    // rewrote the head three times before the turn even started.
+    Json fields = Json::object();
+    if (!model.empty()) fields["model"] = model;
     // The provider is part of the model's identity (same id on two providers):
     // persist it so the next turn routes to the same connection.
-    if (!provider.empty()) sessions_->set_provider(sid, provider);
-    if (!thinking.empty()) sessions_->set_thinking(sid, thinking);
+    if (!provider.empty()) fields["provider"] = provider;
+    if (!thinking.empty()) fields["thinking"] = thinking;
+    if (!fields.empty()) sessions_->update_session_settings(sid, fields);
     Json full;
-    FsResult r = sessions_->load_full(sid, &full);
+    // Only `sessionSettings` is read here; the transcript is not. load_full
+    // parsed every shard on every send.
+    FsResult r = sessions_->load_head(sid, &full);
     if (!r.ok()) return r;
     ss = full.value("sessionSettings", Json::object());
   }
@@ -1945,7 +1966,7 @@ FsResult FsApi::session_resume(const std::string& sid) {
   // Same rule as 继续: a resumed turn uses the model the session has NOW.
   {
     Json full;
-    if (sessions_->load_full(sid, &full).ok()) {
+    if (sessions_->load_head(sid, &full).ok()) {
       Json ss = full.value("sessionSettings", Json::object());
       std::string model = jsonutil::get<std::string>(ss, "model", "");
       std::string provider = jsonutil::get<std::string>(ss, "provider", "");
@@ -2015,7 +2036,7 @@ FsResult FsApi::session_continue(const std::string& sid, const std::string& guid
   // while the task was parked.
   {
     Json full;
-    if (sessions_->load_full(sid, &full).ok()) {
+    if (sessions_->load_head(sid, &full).ok()) {
       Json ss = full.value("sessionSettings", Json::object());
       std::string model = jsonutil::get<std::string>(ss, "model", "");
       std::string provider = jsonutil::get<std::string>(ss, "provider", "");
@@ -2086,7 +2107,7 @@ FsResult FsApi::session_live_turn(const std::string& sid) {
 FsResult FsApi::tool_invoke(const std::string& sid, const std::string& name,
                             const Json& args) {
   Json full;
-  FsResult r = sessions_->load_full(sid, &full);
+  FsResult r = sessions_->load_head(sid, &full);
   if (!r.ok()) return r;
   Json ss = full.value("sessionSettings", Json::object());
   bool auto_mode = jsonutil::get<bool>(ss, "autoMode", false);
@@ -2779,7 +2800,7 @@ FsResult FsApi::spawn_terminal(Json args, Json* out,
     work = path_for(pid);
     if (work.empty()) {
       Json full;
-      if (sessions_->load_full(sid, &full).ok() && full.contains("meta")) {
+      if (sessions_->load_head(sid, &full).ok() && full.contains("meta")) {
         std::string c = jsonutil::get<std::string>(full["meta"], "cwd", "");
         if (!c.empty()) work = c;
       }
@@ -3799,7 +3820,7 @@ void FsApi::start_next_pending_step(WorkflowRun* run) {
 // ----- lock.*（供 P3 工具层权限门；P1 单测直接调）-----
 FsResult FsApi::lock_acquire(const std::string& sid) {
   Json full;
-  FsResult r = sessions_->load_full(sid, &full);
+  FsResult r = sessions_->load_head(sid, &full);
   if (!r.ok()) return r;
   std::string perm = jsonutil::get<std::string>(full["sessionSettings"], "filePerm", "permissive");
   std::string pid = jsonutil::get<std::string>(full["meta"], "pid", "");

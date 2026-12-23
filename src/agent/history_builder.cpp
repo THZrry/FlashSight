@@ -20,6 +20,21 @@ int64_t HistoryBuilder::estimate_tokens(const std::string& s) {
 }
 
 int64_t HistoryBuilder::estimate_tokens(const Json& j) {
+  // Strings are counted directly. `j.dump()` allocated and serialised the whole
+  // value first, and this is called per turn (see replay_tokens).
+  if (j.is_string()) return estimate_tokens(j.get<std::string>());
+  if (j.is_object()) {
+    int64_t sum = 0;
+    for (Json::const_iterator it = j.begin(); it != j.end(); ++it) {
+      sum += estimate_tokens(it.value());
+    }
+    return sum;
+  }
+  if (j.is_array()) {
+    int64_t sum = 0;
+    for (size_t i = 0; i < j.size(); ++i) sum += estimate_tokens(j[i]);
+    return sum;
+  }
   return estimate_tokens(j.dump());
 }
 
@@ -732,6 +747,28 @@ HistoryResult HistoryBuilder::build_neutral(const Json& full) const {
   std::string prior = opts_.prior_summary;
   size_t start = 0;
   bool prior_ok = false;
+  // Per-turn token counts, computed ONCE. `replay_tokens` used to project and
+  // serialise every turn on each call, and this function calls it twice (whole
+  // transcript, then the suffix after the summary) with overlapping ranges.
+  std::vector<int64_t> per_turn(turns.size(), 0);
+  for (size_t i = 0; i < turns.size(); ++i) {
+    if (!turns[i].is_object()) continue;
+    if (is_auto_nudge(turns[i]) || is_empty_auto_answer(turns[i])) continue;
+    if (jsonutil::get<bool>(turns[i], "forgotten", false)) continue;
+    Json group = Json::array();
+    turn_to_neutral(turns[i], &group);
+    per_turn[i] = estimate_tokens(group);
+  }
+  auto replay_tokens = [this, &per_turn](const Json& arr, size_t from, size_t to) -> int64_t {
+    int64_t sum = 0;
+    for (size_t i = from; i < to && i < arr.size(); ++i) {
+      if (!arr[i].is_object()) continue;
+      if (is_auto_nudge(arr[i]) || is_empty_auto_answer(arr[i])) continue;
+      if (jsonutil::get<bool>(arr[i], "forgotten", false)) continue;
+      sum += per_turn[i];
+    }
+    return sum;
+  };
   // Full transcript size, used to decide whether a persisted SHORT VIEW is
   // still necessary (the user may have switched to a bigger-window model).
   //
@@ -740,18 +777,6 @@ HistoryResult HistoryBuilder::build_neutral(const Json& full) const {
   // projects it down to a bounded summary. Using raw JSON here overestimated a
   // 180k-token session as several hundred thousand, so a window that was nowhere
   // near full produced a short view and threw the early conversation away.
-  auto replay_tokens = [this](const Json& arr, size_t from, size_t to) -> int64_t {
-    int64_t sum = 0;
-    for (size_t i = from; i < to && i < arr.size(); ++i) {
-      if (!arr[i].is_object()) continue;
-      if (is_auto_nudge(arr[i]) || is_empty_auto_answer(arr[i])) continue;
-      if (jsonutil::get<bool>(arr[i], "forgotten", false)) continue;
-      Json group = Json::array();
-      turn_to_neutral(arr[i], &group);
-      sum += estimate_tokens(group);
-    }
-    return sum;
-  };
   int64_t raw_tokens_all = replay_tokens(turns, 0, total);
   if (!prior.empty() && opts_.compacted_turns > 0 &&
       opts_.compacted_turns <= static_cast<int64_t>(total)) {

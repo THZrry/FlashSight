@@ -890,6 +890,33 @@ bool is_delegation_tool(const std::string& name) {
          name == "subagent_follow_up";
 }
 
+// End (exclusive) of the block OWNED by tools[at].
+//
+// An agent's row (sub:<id> / step:<id>) and its OWN tool rows share one level:
+// one fork is one level of nesting, not two. So the block is everything deeper
+// (a nested agent) plus the rows at this level that do NOT name another agent
+// (the tools it ran). A row at the same level naming a DIFFERENT agent is a
+// sibling and starts the next block.
+long agent_block_end(const std::vector<comp::ToolBlock>& tools, long at) {
+  const comp::ToolBlock& owner = tools[static_cast<size_t>(at)];
+  const bool owner_is_agent = !owner.subagent_id.empty();
+  long end = at + 1;
+  while (end < static_cast<long>(tools.size())) {
+    const comp::ToolBlock& cand = tools[static_cast<size_t>(end)];
+    if (cand.indent > owner.indent) {
+      ++end;
+      continue;
+    }
+    if (owner_is_agent && cand.indent == owner.indent &&
+        cand.subagent_id.empty()) {
+      ++end;
+      continue;
+    }
+    break;
+  }
+  return end;
+}
+
 }  // namespace
 std::vector<TodoItem> parse_todo_items(const Json& items);
 
@@ -1070,6 +1097,7 @@ void UiApp::pump() {
       sessions_dirty_ = false;
       sessions_refresh_ms_ = now;
       refresh_session_rows();
+      prune_idle_views();
     }
   }
   // ---- status watchdog: "running" must never get stuck ----
@@ -1953,7 +1981,10 @@ void UiApp::load_session(const std::string& sid) {
       st_.model = v.model;
       st_.model_provider = v.model_provider;
       st_.thinking = v.thinking;
-      st_.auto_round = (v.interrupted || !v.turn_running) ? 0 : v.auto_round;
+      // The auto round is LIVE state, not something a stored page carries. `v`
+      // is the stashed copy, whose auto_round is never updated (the reply has no
+      // such field), so reading it here cleared the "第 N 轮" of a session that
+      // was still auto-running. Only a snapshot may clear it.
       st_.permission = v.permission;
       st_.perm_index = v.perm_index;
       st_.auto_mode = v.auto_mode;
@@ -2497,6 +2528,44 @@ void UiApp::refresh_session_rows() {
   for (size_t i = 0; i < st_.projects.size(); ++i) load_sessions(i);
 }
 
+// Bound the inactive-view store.
+//
+// A view is created for ANY session the backend reports on (a background turn's
+// events land in `views_[sid]`), and a session that was never opened as a tab
+// has no close to erase it. Erasing is only safe when the view is unreachable
+// AND idle: an open tab owns its state, the active session owns the live slice,
+// and a running session must keep its rows so the next `state.changed` finds
+// them. Everything else is a transcript nobody can see.
+void UiApp::prune_idle_views() {
+  std::vector<std::string> keys = views_.keys();
+  for (size_t i = 0; i < keys.size(); ++i) {
+    const std::string& sid = keys[i];
+    if (sid == st_.active_tab) continue;
+    bool open = false;
+    for (size_t k = 0; k < st_.tab_ids.size(); ++k) {
+      if (st_.tab_ids[k] == sid) { open = true; break; }
+    }
+    if (open) continue;
+    bool running = false;
+    for (size_t p = 0; p < st_.projects.size() && !running; ++p) {
+      for (size_t s = 0; s < st_.projects[p].sessions.size(); ++s) {
+        if (st_.projects[p].sessions[s].sid == sid &&
+            st_.projects[p].sessions[s].running) {
+          running = true;
+          break;
+        }
+      }
+    }
+    if (running) continue;
+    // A parked turn (interrupted, waiting for 继续) also has to survive.
+    const SessionView* v = views_.find(sid);
+    if (v && (!v->messages.empty() || v->turn_running || !v->steering_items.empty())) {
+      continue;
+    }
+    views_.erase(sid);
+  }
+}
+
 // Re-read the 操作记录 (systemOps) list for the open session.
 //
 // The panel was filled once, when the session was opened, and never again: with
@@ -2581,7 +2650,6 @@ ProjectCard::SessionRow UiApp::live_session_row(ProjectCard::SessionRow row) con
   if (st_.interrupted && !st_.interrupt_reason.empty()) {
     row.last_error = st_.interrupt_reason;
   }
-  return row;
   return row;
 }
 
@@ -4787,6 +4855,10 @@ static comp::ChatMsg& ensure_turn_message(std::vector<comp::ChatMsg>& m,
 void UiApp::apply_session_event(const std::string& sid, const std::string& event,
                                 const Json& payload) {
   bool is_active = sid.empty() || sid == st_.active_tab;
+  // The background session's view, resolved ONCE for the whole function: the
+  // subagent branch (below) needs it too, and its detail table is per session.
+  SessionView* vp = nullptr;
+  if (!is_active) vp = &views_.get_or_create(sid);
   // A SUBAGENT's events are tagged (sid=parent, subagentId, subagentKind). Only
   // a complete-step belongs INLINE in the conversation: it is the current task
   // advancing, and the user should see it happen. Research / explore / check-files
@@ -4845,19 +4917,25 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
             comp::ToolBlock fresh;
             fresh.key = row_key;
             fresh.name = nm.empty() ? std::string("tool") : nm;
+            // The MODEL's call id: tool.update completes a row by this id, and
+            // the detail page keys rows by it. The row key already carried it,
+            // but nothing else could see it.
+            fresh.call_id = call_id;
             // Do NOT attach the subagent id to every inner tool row: tool_block
             // renders "打开记录" for any row carrying one, which put that button
             // on every single tool. Only the subagent's own spawn/complete_step
             // row owns the link.
             //
-            // PLACE IT UNDER ITS PARENT ROW, not at the end of the log.
+            // PLACE IT INSIDE ITS PARENT'S BLOCK, AT THE PARENT'S LEVEL.
             //
-            // Appending put every nested row after whatever the MAIN agent did
-            // last, so a subagent's work landed below unrelated rows (and below
-            // the guidance strip) instead of under the call that started it -
-            // which is what "子代理挂在调用下面" means. The parent is the last
-            // indent-0 delegation row; the child block is the run of nested rows
-            // that follows it.
+            // A subagent's own row sits at parent.indent + 1; its tools used to
+            // be drawn one level deeper (parent.indent + 2), so a single fork
+            // read as two levels of nesting. Its tools belong to the fold above
+            // them, not to a sub-tree of their own.
+            //
+            // Appending them put a subagent's work after whatever the MAIN agent
+            // did last, below unrelated rows and the guidance strip instead of
+            // under the call that started it ("子代理挂在调用下面").
             fresh.indent = 1;
             long insert_at = static_cast<long>(tools->size());
             // Prefer the subagent's OWN row (inserted by subagent.started and
@@ -4870,14 +4948,13 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
               if (cand.subagent_id == sub_id) { parent_at = i; break; }
             }
             if (parent_at >= 0) {
-              fresh.indent = (*tools)[static_cast<size_t>(parent_at)].indent + 1;
-              long end = parent_at + 1;
-              while (end < static_cast<long>(tools->size()) &&
-                     (*tools)[static_cast<size_t>(end)].indent >
-                         (*tools)[static_cast<size_t>(parent_at)].indent) {
-                ++end;
-              }
-              insert_at = end;
+              // THE AGENT'S OWN ROW IS THE LEVEL. Its tools belong to that
+              // fold, so they are drawn AT it - drawing them a step deeper made
+              // one fork read as two levels of nesting, with the tool rows
+              // hanging off nothing.
+              const comp::ToolBlock& owner = (*tools)[static_cast<size_t>(parent_at)];
+              fresh.indent = owner.indent;
+              insert_at = agent_block_end(*tools, parent_at);
             } else {
               for (long i = static_cast<long>(tools->size()) - 1; i >= 0; --i) {
                 const comp::ToolBlock& cand = (*tools)[static_cast<size_t>(i)];
@@ -4925,9 +5002,12 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           }
           break;
         }
+        std::map<std::string, SessionView::SubagentDetail>& tool_details =
+            is_active ? st_.subagent_details
+                      : views_.get_or_create(sid).subagent_details;
         std::map<std::string, SessionView::SubagentDetail>::iterator dit =
-            st_.subagent_details.find(sub_id);
-        if (dit != st_.subagent_details.end()) {
+            tool_details.find(sub_id);
+        if (dit != tool_details.end()) {
           // Same rule as stream.delta: live rows accumulate even before the
           // record request lands, or a running agent's page renders empty.
           apply_live(&dit->second.row.live_tools);
@@ -4974,6 +5054,16 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       if (!sub_id.empty()) {
         std::vector<SubagentRow>& rows =
             is_active ? st_.subagents : views_.get_or_create(sid).subagents;
+        // A delta that arrives after this agent reported is stale: appending it
+        // would refill the row we just folded (subagent.done clears live_text),
+        // and nothing would ever clear it again.
+        bool still_running = false;
+        for (size_t k = 0; k < rows.size(); ++k) {
+          if (rows[k].id != sub_id) continue;
+          if (rows[k].status == "running") still_running = true;
+          break;
+        }
+        if (!still_running) return;
         for (size_t k = 0; k < rows.size(); ++k) {
           if (rows[k].id != sub_id) continue;
           rows[k].live_text += piece;
@@ -5017,9 +5107,18 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         // live process at all - the text only appeared once the agent finished and
         // the record arrived ("跑完才渲染"). Accumulating unconditionally is safe:
         // the load path merges the row's live fields when it lands.
+        // A BACKGROUND SESSION'S SUBAGENT DETAIL IS ITS OWN.
+        //
+        // Rows were already session-scoped but the detail table was always
+        // `st_` (the active session), and subagent ids restart at sub_1 in every
+        // session - so a background sub_1's live text landed on the foreground
+        // session's sub_1 detail, and its `done` cleared the wrong record.
+        std::map<std::string, SessionView::SubagentDetail>& details =
+            is_active ? st_.subagent_details
+                      : views_.get_or_create(sid).subagent_details;
         std::map<std::string, SessionView::SubagentDetail>::iterator dit =
-            st_.subagent_details.find(sub_id);
-        if (dit != st_.subagent_details.end()) {
+            details.find(sub_id);
+        if (dit != details.end()) {
           dit->second.row.live_text += piece;
           if (dit->second.row.live_text.size() > 2000) {
             dit->second.row.live_text.erase(
@@ -5060,10 +5159,6 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
   // coalesced: mark dirty, let pump() paint at most every ~50 ms. (The `coalesced`
   // flag itself lives in on_backend_event, which owns the outer paint decision;
   // this function paints its own case inline below.)
-  // only touch views_ for a background session; a fresh one gets the default
-  // panels seeded so opening it later does not look empty
-  SessionView* vp = nullptr;
-  if (!is_active) vp = &views_.get_or_create(sid);
   // ---- session-scoped state that must follow a BACKGROUND tab too ----
   // These used to live only in on_backend_event's active branch, so a background
   // session's auto-round/checklist updates were silently dropped and the tab
@@ -5643,7 +5738,9 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       while (at > 0 && msg.tools[at - 1].indent > 0) --at;
       msg.tools.insert(msg.tools.begin() + static_cast<long>(at), tb);
       for (size_t k = 0; k < adopted.size(); ++k) {
-        adopted[k].indent = 1;
+        // One level under the call that owns it. Written as parent + 1 (not a
+        // literal 1) so a delegation made from INSIDE a fork keeps its depth.
+        adopted[k].indent = tb.indent + 1;
         adopted[k].rev = next_msg_rev_++;
         msg.tools.insert(msg.tools.begin() + static_cast<long>(at) +
                              static_cast<long>(k) + 1,
@@ -5785,7 +5882,14 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         tb.ok = !failed;
         if (!summary.empty()) tb.summary = summary;
         else if (tb.summary.empty()) tb.summary = failed ? "failed" : "done";
+        // THE LIVE TEXT ENDS HERE. It was the running view of this agent's
+        // answer; leaving it on the row made the finished fork show its last
+        // streamed bytes AND the summary, and the row's rev stopped changing
+        // afterwards - so the main log looked frozen until a tab switch
+        // cleared the memoised nodes.
+        tb.live_text.clear();
         tb.rev = next_msg_rev_++;
+        touched = true;
         touched = true;
       }
       if (touched) msgs[i].rev = next_msg_rev_++;
@@ -5801,9 +5905,11 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // the record opens from the side panel.
     // A transcript tab for this agent should show the final state too (it was
     // opened while the agent was still running, which is the common case).
+    std::map<std::string, SessionView::SubagentDetail>& details_done =
+        is_active ? st_.subagent_details : vp->subagent_details;
     std::map<std::string, SessionView::SubagentDetail>::iterator d =
-        st_.subagent_details.find(id);
-    if (d != st_.subagent_details.end()) {
+        details_done.find(id);
+    if (d != details_done.end()) {
       d->second.row.status = failed ? "failed" : "done";
       d->second.row.pending = false;
       d->second.row.live_text.clear();
@@ -5904,14 +6010,10 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           child.rev = next_msg_rev_++;
           long at = static_cast<long>(msg.tools.size());
           if (parent_at >= 0) {
-            const int parent_indent =
-                msg.tools[static_cast<size_t>(parent_at)].indent;
-            child.indent = parent_indent + 1;
-            at = parent_at + 1;
-            while (at < static_cast<long>(msg.tools.size()) &&
-                   msg.tools[static_cast<size_t>(at)].indent > parent_indent) {
-              ++at;
-            }
+            child.indent = msg.tools[static_cast<size_t>(parent_at)].indent + 1;
+            // After the parent's WHOLE block: its own tool rows now share its
+            // level, so "parent + 1" would split them.
+            at = agent_block_end(msg.tools, parent_at);
           } else {
             // The parent row has not arrived yet: park the row at the end with
             // its parent_call_id; tool.start adopts it under the right call.
@@ -10454,8 +10556,22 @@ VNodePtr UiApp::build_side_panel() {
       // because rebuilding is a content refresh, not a user action.
       SessionView::SubagentDetail& det_m = st_.subagent_details[sub_id];
       {
+        // CONTENT signature, not a length. `live_text` is capped at 2 KB while
+        // the agent runs, so once it filled up the length stopped changing and
+        // the page kept the version it had built at that moment - a long answer
+        // froze in the detail panel. Hash the tail instead (cheap: 96 bytes).
+        auto tail_hash = [](const std::string& s) -> uint64_t {
+          uint64_t h = 1469598103934665603ULL;
+          size_t from = s.size() > 96 ? s.size() - 96 : 0;
+          for (size_t i = from; i < s.size(); ++i) {
+            h ^= static_cast<unsigned char>(s[i]);
+            h *= 1099511628211ULL;
+          }
+          return h;
+        };
         const std::string sig =
             row.status + "|" + itos(static_cast<int>(row.live_text.size())) + "|" +
+            itos(static_cast<int64_t>(tail_hash(row.live_text))) + "|" +
             itos(static_cast<int>(row.live_tools.size())) + "|" +
             itos(static_cast<int>(row.transcript.size())) + "|" +
             (row_running ? "1" : "0");
@@ -10636,7 +10752,11 @@ VNodePtr UiApp::build_side_panel() {
         hooks.on_think_toggle = [this, toggle_for](const comp::ChatMsg&, int64_t uid) -> EventFn {
           return toggle_for(uid);
         };
-        body.add(build_chat_history("sub:" + sub_id, msgs, hooks, false, nullptr));
+        // CACHED, like the conversation. The rebuild above only runs when the
+        // content signature changes, and within one build the rows carry stable
+        // uids + revs - so the memo serves them instead of re-parsing markdown
+        // four times a second while the agent streams.
+        body.add(build_chat_history("sub:" + sub_id, msgs, hooks, true, nullptr));
       }
       // The RESULT comes AFTER the process it summarises. It is also what the
       // main conversation received - saying so removes the "is this the prompt
@@ -12528,7 +12648,11 @@ void UiApp::refresh_loop_state_seq(const std::string& sid, int seq, int epoch,
       refresh_loop_state_seq(sid, seq, turn_epoch_by_sid_[sid], retry + 1);
       return;
     }
-    apply_loop_state(sid, running, suspended, compacted);
+    // The row's dot is painted from `loop_state`, so the probe's state string
+    // has to reach it too. The probe cannot report an auto round (the route does
+    // not return one), so a still-running session leaves the row's round alone
+    // and a stopped one clears it.
+    apply_loop_state(sid, running, suspended, compacted, state, running ? -1 : 0);
   }, true);  // watchdog; a failed poll must not pop an error toast
 }
 
@@ -12551,7 +12675,12 @@ void UiApp::apply_loop_snapshot(const std::string& sid, const Json& snap) {
   bool running = jsonutil::get<bool>(snap, "busy", false);
   if (suspended) running = false;
   const bool compacted = jsonutil::get<bool>(snap, "compacted", false);
-  apply_loop_state(sid, running, suspended, compacted);
+  const int snap_auto_round = static_cast<int>(jsonutil::get_int(snap, "autoRound", 0));
+  // The sidebar dot is painted from the ROW's loop_state, so the snapshot's state
+  // string has to reach it: "waiting" (parked on an ask) is what turns the dot
+  // yellow, and a row left at the previous list value never showed it.
+  apply_loop_state(sid, running, suspended, compacted,
+                   suspended ? std::string("suspended") : state, snap_auto_round);
   // Config that lives on the loop and can change while a turn runs (the model
   // picker writes it). Mirroring it here is what stops the composer from
   // showing a model the loop is no longer using.
@@ -12640,10 +12769,56 @@ void UiApp::apply_loop_snapshot(const std::string& sid, const Json& snap) {
   }
 }
 
+// Write a session's loop state into its SIDEBAR row.
+//
+// THE SIDEBAR ROW IS UPDATED HERE, NOT BY A POLL.
+//
+// `projects[].sessions` learned a session's running state only from a
+// `session.list` reply, and `live_session_row()` special-cased the active tab.
+// A BACKGROUND session's row therefore kept whatever the last list said: it
+// stayed "running" after the turn ended, and did not switch on when it started,
+// until some refresh happened to land (the reported "左侧边栏的会话状态同步有
+// 问题"). `state.changed` is the authority, so write it through.
+//
+// Everything the dot draws is written, not just `running`: the colour depends on
+// loop_state (waiting = 等你确认) and auto_round (自动继续), and `dot_for()`
+// reads the STORED row - so updating only the flag still left the state string
+// from the last list, and a session that went waiting stayed green. The return
+// value is "the row changed", i.e. the shell has to be repainted.
+bool UiApp::sync_session_row(const std::string& sid, bool running,
+                             const std::string& state, int auto_round) {
+  if (sid.empty()) return false;
+  bool dirty = false;
+  for (size_t i = 0; i < st_.projects.size(); ++i) {
+    for (size_t k = 0; k < st_.projects[i].sessions.size(); ++k) {
+      ProjectCard::SessionRow& row = st_.projects[i].sessions[k];
+      if (row.sid != sid) continue;
+      if (row.running != running) {
+        row.running = running;
+        dirty = true;
+      }
+      if (!state.empty() && row.loop_state != state) {
+        row.loop_state = state;
+        dirty = true;
+      }
+      // A background auto round counts as running for the dot, so the round
+      // number has to travel too - otherwise the purple dot appeared only on
+      // the next list refresh.
+      if (auto_round >= 0 && row.auto_round != auto_round) {
+        row.auto_round = auto_round;
+        dirty = true;
+      }
+    }
+  }
+  return dirty;
+}
+
 // The single place that writes loop state, shared by the probe and the pump's
 // periodic re-sync so both agree on the "stop_pending never resurrects 中止" rule.
 void UiApp::apply_loop_state(const std::string& sid, bool running, bool suspended,
-                             bool compacted) {
+                             bool compacted, const std::string& state,
+                             int auto_round) {
+  bool dirty = sync_session_row(sid, running, state, auto_round);
   if (st_.active_tab != sid) {
     SessionView& v = views_.get_or_create(sid);
     v.suspended = suspended;
@@ -12653,13 +12828,15 @@ void UiApp::apply_loop_state(const std::string& sid, bool running, bool suspende
     if (!running) v.stop_pending = false;
     v.turn_running = running;
     v.context_compacted = compacted;
+    // The row DID change, so the rail must be repainted even though the visible
+    // session is another one (that is the whole point of this fix).
+    if (dirty) render();
     return;
   }
   // Same rule as apply_loop_snapshot: a snapshot that carried no news must not
   // cost a full repaint. `state.changed` arrives at most every 80 ms during a
   // turn, so rendering unconditionally here would peg the UI at 12 fps of tree
   // diffs for no visible change.
-  bool dirty = false;
   auto set_bool = [&](bool& dst, bool src) {
     if (dst != src) { dst = src; dirty = true; }
   };
@@ -15722,6 +15899,15 @@ uint64_t UiApp::message_sig(const comp::ChatMsg& m) {
     mix(m.tools[i].name.size());
     mix(m.tools[i].summary.size());
     mix(m.tools[i].detail.size());
+    // These three ARE rendered: `input` is the "输入" section, `live_text` is a
+    // subagent's streamed answer, `subagent_id` decides 打开记录. Leaving them
+    // out worked only because every writer also bumped `rev`; a writer that
+    // forgets would have been served a stale node instead of failing loudly.
+    mix(m.tools[i].input.size());
+    mix(m.tools[i].live_text.size());
+    mix(m.tools[i].subagent_id.size());
+    mix(static_cast<uint64_t>(m.tools[i].indent));
+    mix(static_cast<uint64_t>(m.tools[i].running));
     mix(static_cast<uint64_t>(m.tools[i].expanded));
     mix(static_cast<uint64_t>(m.tools[i].ok));
   }
@@ -15746,18 +15932,24 @@ uint64_t UiApp::message_sig(const comp::ChatMsg& m) {
 void UiApp::open_new_session() {
   // a real session needs a project; without one, fall back to a local tab
   if (!backend_ || st_.projects.empty()) {
+    std::string id;
     update([&](AppState& s) {
       s.session_seq++;
-      std::string id = "s" + itos(s.session_seq);
+      id = "s" + itos(s.session_seq);
       SessionTab t;
       t.id = id;
       t.title = tr("会话") + itos(s.session_seq);
       s.sessions.push_back(t);
       s.tab_ids.push_back(id);
-      s.active_tab = id;
-      s.messages.clear();
       s.session_input.clear();
     });
+    // VIA switch_tab, NOT by assigning active_tab.
+    //
+    // `active_tab = id` left `last_session_key_` pointing at the PREVIOUS
+    // session while the live slice already held the new one. The next tab
+    // switch then stashed the new session's state under the old sid and the old
+    // session's transcript was lost.
+    switch_tab(id, 0);
     return;
   }
   new_session_in_project(st_.projects[0].pid);
@@ -15814,16 +16006,13 @@ void UiApp::new_session_in_project(const std::string& pid) {
       t.title = tr("会话") + itos(static_cast<int>(s.sessions.size() + 1));
       s.sessions.push_back(t);
       s.tab_ids.push_back(sid);
-      // remember where we came from so closing this tab returns there
-      if (!s.active_tab.empty() && s.active_tab != sid) {
-        s.tab_history.push_back(s.active_tab);
-      }
-      s.active_tab = sid;
-      s.messages.clear();
-      s.session_input.clear();
     });
-    // The cleared input must reach a focused textarea too (see switch_tab).
-    sync_composer_textarea();
+    // VIA switch_tab (see open_new_session): the new tab has to OWN the live
+    // slice, which only a switch does (stash the old session, install a fresh
+    // one, update last_session_key_). Assigning active_tab left the previous
+    // session's state in place under the new id.
+    switch_tab(sid, 0);
+    // A brand-new session has no terminals; the drawer loads its list on open.
     // A brand-new session has no terminals; the drawer loads its list on open.
     // The card's list must show the new session (and its count), so re-read the
     // project's sessions rather than waiting for the next full refresh.
@@ -17724,6 +17913,15 @@ void UiApp::open_or_focus_side_tab(const std::string& kind) {
 // Load (or reload) one panel's data. Each panel loads its OWN state, so two
 // file panels can sit in different directories without fighting.
 void UiApp::load_side_tab(const std::string& id) {
+  // A PANEL SWITCH INVALIDATES THE MEMOISED DOM.
+  //
+  // Every side panel builds its rows under the same outer keys (uid 1/2/100+k
+  // are per panel, not per subagent), so switching from subagent A's tab to B's
+  // removes A's elements while their cached VNodes stay live. Handing those back
+  // gives rows that cannot be clicked or attached - the same failure
+  // `load_session` clears the cache for.
+  comp::tool_block_cache_clear();
+  msg_nodes_.clear();
   std::string kind;
   std::string path;
   for (size_t i = 0; i < st_.side_tabs.size(); ++i) {

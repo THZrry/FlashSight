@@ -3918,3 +3918,11 @@ The process of project: P0 环境搭建 + P1 AppCore
   - **修法**：补回 `if (dbl) {`。双击路径（`g_suppress_toggle_until` + `WM_NCLBUTTONDBLCLK`）和单击 debug 分支恢复成互斥的两支。
   - **验证**：`xmake build -r flashsight-web` 链接成功（`flashsight-web.exe`，71.9s）；`xmake build fs_tests` + 跑 `build/mingw/x86_64/release/fs_tests.exe` → 585 用例 5072 检查 0 失败。
   - **教训**：上一批的“全量测试通过”不含 `flashsight-web` 目标 —— `fs_tests` 不编译 `ui_dom_webview.cpp`（它属于 `fs_ui_host_webview`），所以这个语法错误在测试里完全看不见。改 UI 层文件后必须同时构建 `flashsight-web`。
+
+<191>(FIX): 提示词四条（调研≠完成 / parallel 补 complete_step / step 补 research / 委派工具索引 hint）
+  - **「调研不等于完成」硬规则（中英各一条）**：`work_guidance` 里紧跟“写 todo 之前先 research_step”那一条。反复出现“调研完了”就收尾的报告，而 todo 一项没动 —— 所以写成硬规则：research_step 回来的是**情报不是交付物**，读完摘要必须写 todo 并用 complete_step / emit_steps 真正实现；用“已经调研过”“主会话读过文件了”收尾等于什么都没做。
+  - **parallel 模式补 `complete_step`**（runtime block）：原文只说“互不依赖的用 emit_steps、每一步都用 emit_steps”，有依赖或改同一个文件必须串行的项没有出路，模型把它读成“parallel 模式不许用 complete_step”。现在写明这类项走 complete_step（或用 emit_steps 的依赖映射串行），并补上“先用 research_step 调研再建 todo”。
+  - **step 模式补 `research_step`**：原文只有“逐项 complete_step”，第一项常常是照猜写的。现在写明先 research_step 调研需求（只读，结论回给自己）再逐项 complete_step。
+  - **委派工具索引 hint**：`tool_hint_zh/en` 补 `research_step` / `complete_step` / `emit_steps` / `subagent_spawn` 四条。此前这四个都落到“description 首句”，首句全是“在子代理里跑…”，索引里四条读起来一样，而索引是唯一说 WHEN 用它的地方。hint 分别强调：写 todo 前的只读调研且不代表做完 / 逐项实现一个清单项（阻塞回摘要）/ 按依赖图并行发射 / 原始预置（逃生口，优先用前三个）。
+  - **验证**：601 用例 5168 检查全过。新增 `context_tool_index_describes_the_delegation_tools`（中英 hint 都在、`in.tools` 里没有的工具不出现在索引）；`main_context_carries_work_preferences` 增补 parallel 含 complete_step/research_step、step 含 research_step；`main_context_explains_the_three_delegation_tools` 增补中英“调研不等于完成”锚点。
+  - **未验证**：没有真实模型调用来确认这几条改写后行为真的变了（提示词效果只能靠使用中观察）。另：测试里“disabled 工具不出现在索引”不能用 `disabled_tools` 断言 —— 索引只遍历 `in.tools`，禁用是宿主从 tools 列表里移除后才生效的；断言改成“不在 in.tools 里”后通过。

@@ -58,6 +58,10 @@ std::string tool_hint_en(const std::string& name) {
   if (name == "remove_file") return "delete a file; no recycle bin, no second prompt";
   if (name == "file_regex") return "regex replace across files; returns before/after";
   if (name == "check_dir") return "let a subagent scan a directory against a requirement";
+  if (name == "research_step") return "read-only research BEFORE the todo; its answer is not the work";
+  if (name == "complete_step") return "implement ONE checklist item in a subagent; blocks, returns a summary";
+  if (name == "emit_steps") return "launch the whole checklist as a dependency graph, in parallel";
+  if (name == "subagent_spawn") return "raw preset spawn (escape hatch; prefer the three named tools)";
   if (name == "terminal_exec") return "run a command in the foreground and wait";
   if (name == "terminal_spawn") return "start a long-running command in the background";
   if (name == "terminal_poll") return "read new output from a background terminal";
@@ -90,6 +94,10 @@ std::string tool_hint_zh(const std::string& name) {
   if (name == "remove_file") return "删除文件；不进回收站、不二次确认";
   if (name == "file_regex") return "跨文件正则替换；返回 before/after";
   if (name == "check_dir") return "让子代理按需求筛选目录";
+  if (name == "research_step") return "写 todo 前的只读调研；结论回主代理，不代表任务做完";
+  if (name == "complete_step") return "逐项实现一个清单项（子代理，阻塞回摘要）";
+  if (name == "emit_steps") return "按依赖图并行发射整个清单";
+  if (name == "subagent_spawn") return "派一个原始预置子代理（逃生口，优先用上面三个）";
   if (name == "terminal_exec") return "前台跑一条命令并等待结果";
   if (name == "terminal_spawn") return "后台启动长任务";
   if (name == "terminal_poll") return "读后台终端的新输出";
@@ -210,6 +218,11 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
       out.push_back(
           "- 写 todo **之前**先 `research_step` 调研（只读子代理，结果回主代理）。"
           "它不能当步用：schema 里没有 todoId/step。");
+      // 硬规则：调研的产物是情报，不是交付物。不止一次见到“调研完了”就收尾的报告。
+      out.push_back(
+          "- **调研不等于完成（硬规则）**：`research_step` 回来的是情报，不是交付物。"
+          "看完摘要必须写 todo，再用 `complete_step` / `emit_steps` 真正实现；"
+          "用\"已经调研过\"或\"主会话读过文件了\"收尾，等于什么都没做。");
       out.push_back(
           "- 不要用 `subagent_spawn(kind=complete-step)` 代替 `complete_step`——"
           "前者不内联、不归档，主会话看不到过程。");
@@ -309,6 +322,14 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "- Call `research_step` BEFORE writing the todo (a read-only subagent "
           "whose answer comes back to you). It is not a step: its schema has no "
           "todoId/step.");
+      // HARD RULE: research produces INFORMATION, not a deliverable. Round reports
+      // kept ending at "I investigated it" with the todo still untouched.
+      out.push_back(
+          "- **Research is not completion (hard rule)**: what `research_step` "
+          "returns is information, not a deliverable. After reading its answer you "
+          "MUST write the todo and actually implement it with `complete_step` / "
+          "`emit_steps`. Wrapping up because \"it was already researched\" or \"I "
+          "read the files\" means nothing was done.");
       out.push_back(
           "- Do not use `subagent_spawn(kind=complete-step)` in place of "
           "`complete_step` - the former is neither inline nor archived, so the "
@@ -742,20 +763,24 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
           "This is an explicit choice - do not delegate anyway.");
   } else if (del == "parallel") {
     lines.push_back(zh(in)
-        ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成"
-          "你的责任是**调度**：使用 `research_step` 建立todo，用 `emit_steps` 完成每一步，"
-          "**不要自己完成**，尽量使用子代理做"
+        ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成；"
+          "有依赖、或改同一个文件的项用 `complete_step` 逐项做（`emit_steps` 的依赖映射也能串行化它们）。"
+          "你的责任是**调度**：先用 `research_step` 调研再建立 todo，然后用 `emit_steps` / "
+          "`complete_step` 完成每一项，**不要自己完成**，尽量使用子代理做。"
         : "- **The user chose \"parallel\"**: fire independent checklist items "
-          "with `emit_steps` in one go. Your job is SCHEDULING: build the todo "
-          "list with `research_step`, then complete every step with `emit_steps`. "
-          "**Do not do the work yourself** - delegate to subagents whenever you "
-          "can.");
+          "with `emit_steps` in one go; items that depend on each other or touch "
+          "the same file go through `complete_step` (or the `emit_steps` "
+          "dependency map). Your job is SCHEDULING: research with "
+          "`research_step`, build the todo list, then complete every step with "
+          "`emit_steps` / `complete_step`. **Do not do the work yourself** - "
+          "delegate to subagents whenever you can.");
   } else {
     lines.push_back(zh(in)
-        ? "- **用户选择了「一步步做」**：逐项 `complete_step` 一步步完成，**不要自己完成**，尽量使用子代理做"
-        : "- **The user chose \"one step at a time\"**: one `complete_step` per "
-          "item. **Do not do the work yourself** - delegate to subagents whenever "
-          "you can.");
+        ? "- **用户选择了「一步步做」**：先用 `research_step` 调研需求（只读，结论回给你），"
+          "再逐项 `complete_step` 一步步完成，**不要自己完成**，尽量使用子代理做。"
+        : "- **The user chose \"one step at a time\"**: research the request with "
+          "`research_step` first, then one `complete_step` per item. **Do not do "
+          "the work yourself** - delegate to subagents whenever you can.");
   }
   // 派出去的子代理继承本会话的权限档；只有 research_step 被压成只读。
   //

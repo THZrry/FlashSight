@@ -84,16 +84,27 @@ FsResult SessionManager::load_full_checked(const std::string& sid, Json* out) co
 }
 
 FsResult SessionManager::load_full(const std::string& sid, Json* out) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
-  return load_full_checked(sid, out);
-}
-
-FsResult SessionManager::load_head(const std::string& sid, Json* out) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (!valid_sid(sid)) {
     return FsResult::error(ErrCode::kInvalidArg, "invalid sid: " + sid);
   }
-  return make_store(sid).load_head(sid, out);
+  // THE PARSE RUNS OUTSIDE mu_.
+  //
+  // It used to hold the manager lock for the whole read: while one session's
+  // transcript was being parsed (every shard), `session.turns`, `session.list`
+  // and every other session's send queued behind it - the UI froze while a
+  // single message was sending. make_store() takes the lock only to resolve the
+  // project path; shards are written atomically, so a reader outside the lock
+  // sees at worst the previous snapshot, never a torn one.
+  SessionFileStore store = make_store(sid);
+  return store.load_full(sid, out);
+}
+
+FsResult SessionManager::load_head(const std::string& sid, Json* out) const {
+  if (!valid_sid(sid)) {
+    return FsResult::error(ErrCode::kInvalidArg, "invalid sid: " + sid);
+  }
+  SessionFileStore store = make_store(sid);
+  return store.load_head(sid, out);
 }
 
 FsResult SessionManager::new_session(const std::string& pid, const std::string& cwd) {
@@ -361,8 +372,12 @@ FsResult SessionManager::delete_session(const std::string& sid) {
 
 FsResult SessionManager::append_turn(const std::string& sid, const Json& turn) {
   std::lock_guard<std::recursive_mutex> lk(mu_);
-  FsResult r = load_full_checked(sid, nullptr);
-  if (!r.ok()) return r;
+  // Existence check only: full_exists() is one stat. load_full_checked parsed
+  // the whole transcript (every shard) just to throw the result away.
+  SessionFileStore store = make_store(sid);
+  if (!store.full_exists(sid)) {
+    return FsResult::error(ErrCode::kNotFound, "session not found: " + sid);
+  }
   // Stamp every turn with when it was written. The UI shows "finished at /
   // took 1m 20s" per turn, and that is only knowable if the time is stored with
   // the turn - recomputing it from file mtimes gives one number per session.
@@ -385,17 +400,17 @@ FsResult SessionManager::append_turn(const std::string& sid, const Json& turn) {
   if (!t.contains("startedAt")) {
     // A turn's start is the previous turn's end; the first turn of a session
     // starts now (unknown otherwise) so the duration is never negative.
-    Json full;
-    if (load_full(sid, &full).ok() && full.contains("turns") &&
-        full["turns"].is_array() && !full["turns"].empty()) {
-      const Json& prev = full["turns"][full["turns"].size() - 1];
-      int64_t prev_ts = jsonutil::get_int(prev, "ts", 0);
-      t["startedAt"] = prev_ts > 0 ? prev_ts : now;
-    } else {
-      t["startedAt"] = now;
+    //
+    // The previous ts comes from the HEAD (`lastTs`), not from a full parse of
+    // the transcript - this runs on every append (twice per turn).
+    Json head;
+    int64_t prev_ts = 0;
+    if (store.load_head(sid, &head).ok()) {
+      prev_ts = jsonutil::get_int(head, "lastTs", 0);
     }
+    t["startedAt"] = prev_ts > 0 ? prev_ts : now;
   }
-  return make_store(sid).append_turn(sid, t);
+  return store.append_turn(sid, t);
 }
 
 FsResult SessionManager::append_system_op(const std::string& sid, const std::string& op,

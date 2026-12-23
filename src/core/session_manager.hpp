@@ -145,6 +145,11 @@ class SessionManager {
   std::string gen_sid_for(const std::string& pid);
   bool valid_sid(const std::string& sid) const;
   FsResult load_full_checked(const std::string& sid, Json* out) const;
+
+ public:
+  // Merge several sessionSettings fields in ONE head write. The per-field
+  // setters (set_model / set_provider / set_thinking) each do their own
+  // read-modify-write, and a send sets all three.
   FsResult update_session_settings(const std::string& sid, const Json& fields);
 };
 

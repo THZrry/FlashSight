@@ -12,6 +12,21 @@ set_project("FlashSight")
 set_version("0.1.1")
 set_xmakever("2.8.0")
 
+-- ONE OUTPUT DIRECTORY, ALWAYS.
+--
+-- xmake names the output `build/<plat>/<arch>/<mode>`, and the arch comes from
+-- the cached configure value when the project does not set one. A single
+-- `xmake f -p mingw -a x64` therefore moved every artifact to build/mingw/x64
+-- while the platform's own default (and CI's --arch=x86_64) puts them in
+-- build/mingw/x86_64 - the mingw toolchain accepts `x64` as an alias of
+-- `x86_64`, so it silently worked and silently built into a second tree.
+-- Pin it here. CLI options are readonly and still win, so a cross build
+-- (`xmake f -a arm64`) is unaffected, and fs_ui_wasm keeps its per-target
+-- set_plat/set_arch.
+if is_plat("mingw") then
+    set_config("arch", "x86_64")
+end
+
 -- CI stamps the release tag into the binary. Local builds keep the header's
 -- default, so a dev build prints `FlashSight 0.1.1`.
 local build_version = os.getenv("FLASHSIGHT_VERSION")
