@@ -488,16 +488,15 @@ FS_TEST(fork_system_prompt_has_no_scheduling_guide) {
   EXPECT_TRUE(main_sys.find("complete_step") != std::string::npos);
 }
 
-// runtime_once: a fork's static <runtime> block is emitted once, not on every
-// user/guidance message.
-FS_TEST(loop_runtime_once_emits_block_once) {
+// The <runtime> block is attached to the REQUEST only: it appears exactly once,
+// on the last user message, and never accumulates in the history. Before this,
+// it was wrapped into each user message, so every replayed turn carried a stale
+// copy and each guidance message added another one.
+FS_TEST(loop_runtime_block_is_attached_to_the_request_only) {
   AgentLoop::Options opts;
   opts.sid = "s_rt";
   opts.permission = "full";
-  // A fork is unattended (like run_subagent): its transcript is kept between
-  // turns, so the second send replays the first user message with its runtime.
   opts.unattended = true;
-  opts.runtime_once = true;
   opts.context.lang = ContextLang::kZh;
   AgentLoop loop(std::move(opts));
   int calls = 0;
@@ -510,14 +509,13 @@ FS_TEST(loop_runtime_once_emits_block_once) {
       std::string c = jsonutil::get<std::string>(m, "content", "");
       if (c.find("<runtime>") != std::string::npos) ++wrapped;
     }
-    // Only the FIRST user message carries the runtime block.
-    if (calls == 1 && wrapped != 1) {
-      return FsResult::error(ErrCode::kInternal, "first call should carry one runtime");
+    // Exactly one runtime block per request, on the newest user message.
+    if (wrapped != 1) {
+      return FsResult::error(ErrCode::kInternal, "expected exactly one runtime block");
     }
-    // The FIRST message carries the runtime; later user/guidance messages must
-    // NOT add another one (the replayed first message still has its own).
-    if (calls >= 1 && wrapped != 1) {
-      return FsResult::error(ErrCode::kInternal, "runtime block repeated");
+    std::string last = jsonutil::get<std::string>(req.messages.back(), "content", "");
+    if (last.find("<runtime>") == std::string::npos) {
+      return FsResult::error(ErrCode::kInternal, "runtime block is not on the newest message");
     }
     out->text = "done";
     return FsResult::success();
@@ -525,4 +523,11 @@ FS_TEST(loop_runtime_once_emits_block_once) {
   ASSERT_TRUE(loop.send("first").ok());
   ASSERT_TRUE(loop.send("second").ok());
   EXPECT_EQ(calls, 2);
+  // The history itself stays clean: the user's words, no XML wrapper.
+  Json hist = loop.last_messages();
+  for (auto& m : hist) {
+    if (jsonutil::get<std::string>(m, "role", "") != "user") continue;
+    std::string c = jsonutil::get<std::string>(m, "content", "");
+    EXPECT_TRUE(c.find("<runtime>") == std::string::npos);
+  }
 }

@@ -890,6 +890,34 @@ bool is_delegation_tool(const std::string& name) {
          name == "subagent_follow_up";
 }
 
+// Display name for a subagent row / card. The backend's `kind` is an internal
+// preset id ("research", "complete-step", "step"); the user knows these agents
+// by the TOOL that started them, so the row says `research_step`, not
+// "research" ("为什么叫 research 不叫 research_step").
+std::string subagent_kind_label(const std::string& kind) {
+  if (kind == "research") return "research_step";
+  if (kind == "complete-step") return "complete_step";
+  if (kind == "step") return "step";
+  if (kind.empty()) return "subagent";
+  return kind;
+}
+
+// How many MAIN-AGENT tool calls a message has.
+//
+// The anchor of a thinking segment / narration / guidance is "how many tool
+// calls had already run when it arrived". The loop counts its own calls; the
+// renderer counts indent-0 rows (`main_i`). `msg.tools.size()` is NOT that
+// number: it also includes every nested subagent row, so a thought anchored at
+// 5 never matched main_i and was flushed after ALL tools - the reported "一堆
+// 调用下面还能出现一个主会话层级的思考块".
+size_t main_tool_count(const std::vector<comp::ToolBlock>& tools) {
+  size_t n = 0;
+  for (size_t i = 0; i < tools.size(); ++i) {
+    if (tools[i].indent == 0) ++n;
+  }
+  return n;
+}
+
 // End (exclusive) of the block OWNED by tools[at].
 //
 // An agent's row (sub:<id> / step:<id>) and its OWN tool rows share one level:
@@ -4937,12 +4965,14 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     // subagent event ever touches the main answer, tools, or loop state.
     std::string sub_id = jsonutil::get<std::string>(payload, "subagentId", "");
     std::string skind = jsonutil::get<std::string>(payload, "subagentKind", "");
-    // EVERY subagent paints its tool rows INTO the main work log, nested under
-    // the delegation call that started it. A fork (complete_step / research_step
-    // / step) is the main agent's own work in an isolated context; an
-    // emit_steps worker or a subagent_spawn child is the same shape one level
-    // down. Leaving any kind out made its work invisible in the transcript.
-    const bool inline_step = !skind.empty();
+    // ONLY A FORK PAINTS ITS TOOL ROWS INTO THE MAIN WORK LOG.
+    //
+    // research_step / complete_step are the main agent's own work executed in an
+    // isolated context, so their rows belong where the user is looking. An
+    // emit_steps worker (`step`) is a parallel task of its own: it gets ONE row
+    // under the emit_steps call and its tools live in its record - inlining them
+    // buried the main transcript under N agents' tool chains.
+    const bool inline_step = (skind == "research" || skind == "complete-step");
     // Real tool rows, not just "[调用 read_file]" text. The subagent's record is
     // fetched only when it finishes, so the detail page used to sit empty while
     // it worked; and a complete-step is supposed to look like normal work in the
@@ -5398,7 +5428,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         target->guidance.push_back(text);
         target->guidance_after.push_back(anchor >= 0
                                              ? static_cast<size_t>(anchor)
-                                             : target->tools.size());
+                                             : main_tool_count(target->tools));
         target->work_open = true;
         target->rev = next_msg_rev_++;
       }
@@ -5484,7 +5514,10 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     std::vector<comp::ChatMsg>& m = is_active ? st_.messages : vp->messages;
     int& total = is_active ? st_.history_total : vp->history_total;
     comp::ChatMsg& msg = ensure_turn_message(m, &next_live_uid_, &next_msg_rev_, now_ms());
-    const size_t after = msg.tools.size();
+    // MAIN-AGENT tools only: the renderer's anchor counts indent-0 rows, so a
+    // nested subagent row must not shift where a thought lands (see
+    // main_tool_count).
+    const size_t after = main_tool_count(msg.tools);
     if (!msg.thoughts.empty() && msg.thoughts.back().after == after &&
         msg.thoughts.back().streaming) {
       msg.thoughts.back().text += text;
@@ -5722,7 +5755,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // The anchor: how many tools had already run when this note arrived.
       int64_t done = jsonutil::get_int(payload, "tools", -1);
       msg.interim_after.push_back(
-          done >= 0 ? static_cast<size_t>(done) : msg.tools.size());
+          done >= 0 ? static_cast<size_t>(done) : main_tool_count(msg.tools));
       msg.rev = next_msg_rev_++;
       if (is_active) render();
     }
@@ -6060,7 +6093,10 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           }
           comp::ToolBlock child;
           child.key = "sub:" + id;
-          child.name = kind == "step" ? "step" : (kind.empty() ? "subagent" : kind);
+          // The row is named after the TOOL the model called, not after an
+          // internal preset id: "research" read as a mystery agent next to a
+          // `research_step` call ("为什么叫 research 不叫 research_step").
+          child.name = subagent_kind_label(kind);
           child.summary = jsonutil::get<std::string>(payload, "task", "");
           child.running = true;
           child.subagent_id = id;
@@ -10574,7 +10610,7 @@ VNodePtr UiApp::build_side_panel() {
                  .text(row_running ? "●" : (row_failed ? "✕" : "✓")));
       if (row_failed) hd.add(el("span", "sa-running-badge failed").text(tr("失败")));
       if (row_running) hd.add(el("span", "sa-running-badge").text(tr("运行中")));
-      hd.add(el("span", "sa-kind").text(row.kind));
+      hd.add(el("span", "sa-kind").text(subagent_kind_label(row.kind)));
       if (!row.model.empty()) hd.add(comp::badge(row.model));
       hd.add(el("span", "grow"));
       if (row_running && row.started_at > 0) {
@@ -10941,7 +10977,7 @@ VNodePtr UiApp::build_side_panel() {
       // A running agent must be unmistakable in a list that also holds finished
       // ones: the single "●" was easy to miss and the card said nothing else.
       if (a_running) head.add(el("span", "sa-running-badge").text(tr("运行中")));
-      head.add(el("span", "sa-kind").text(a.kind));
+      head.add(el("span", "sa-kind").text(subagent_kind_label(a.kind)));
       head.add(el("span", "sa-id dim").text(a.id));
       if (!a.model.empty()) head.add(comp::badge(a.model));
       head.add(el("span", "grow"));

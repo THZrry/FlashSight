@@ -2674,9 +2674,6 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   opts.unattended = true;  // no user to answer a permission prompt
   opts.context = ctx;
   opts.history.tools = tools;
-  // A fork's environment is static: emit its <runtime> block once, on the first
-  // user message, instead of repeating it on every input/guidance.
-  opts.runtime_once = true;
   // A SUBAGENT COMPRESSES LIKE THE MAIN AGENT; IT JUST HAS NOBODY TO ASK.
   //
   // Neither of these was set before. A long subagent (a multi-file refactor, a

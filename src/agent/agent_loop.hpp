@@ -121,11 +121,6 @@ class AgentLoop {
     // No token progress for this long aborts the model call (a relay can hold an
     // SSE socket open forever). 0 = the default 10 minutes; tests set it low.
     int64_t model_progress_timeout_ms = 10LL * 60 * 1000;
-    // A subagent/fork loop has a STATIC runtime block (its environment never
-    // changes). Wrapping every user/guidance message with the same <runtime>
-    // XML repeated it on every input and wasted tokens; with this flag the
-    // block is emitted once, on the first user message.
-    bool runtime_once = false;
     // Process shutdown. Aborts model calls and tools even when this loop never
     // received interrupt(); subagent loops are not in AgentHost::loops_, so they
     // had no way to be stopped and kept the app process alive on window close.
@@ -505,8 +500,6 @@ class AgentLoop {
   // In-flight request messages for forks (see messages_snapshot).
   mutable std::mutex msgs_mu_;
   Json live_messages_ = Json::array();
-  // runtime_once: the static runtime block was already emitted once.
-  bool runtime_emitted_ = false;
   std::atomic<bool> compress_requested_{false};
   // 当前轮是不是自动续跑轮（>0 = 第 N 轮自动续跑）。UI 据此画分隔线与后台小圆点，
   // 也据此决定是否把这一轮渲染成"用户消息"。

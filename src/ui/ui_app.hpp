@@ -514,17 +514,6 @@ struct AppState : SessionView {
   std::string usage_scope;  // provider id filter ("" = 总计)
   int usage_range = 1;      // index into 1天/7天/30天/全部
 
-  // ---- session (active one) ----
-  // 编辑并重发 armed on a turn: its text is back in the composer and the next
-  // send REPLACES that turn (and everything after it) instead of appending. The
-  // trim happens at send time, not on the click - pressing 编辑 and then changing
-  // your mind must not destroy the answer.
-  // Attached files/images shown as chips ABOVE the input (a path is not text:
-  // mixing it into the message made it impossible to tell what was attached).
-  // Plan document of this session, project-relative ("" = none). Shown as a
-  // direct link in the work-log header.
-  // Host-owned guidance queue shown above the composer while a turn runs.
-  Json steering_items = Json::array();
   // Paging: a session can hold hundreds of turns, so only the newest
   // `kHistoryPage` are loaded initially. Scrolling to the top asks for the
   // previous page; those turns are then FROZEN (one rev each, never re-parsed).

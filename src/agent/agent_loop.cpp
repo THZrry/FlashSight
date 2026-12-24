@@ -350,9 +350,9 @@ bool AgentLoop::apply_steering(Json* messages) {
   std::vector<int> ids;
   std::string combined = drain_pending_guidance(&ids);
   if (combined.empty()) return false;
-  messages->push_back(Json{{"role", "user"},
-                           {"content", AgentContext::wrap_user_turn(
-                                           runtime_block(), combined)}});
+  // Guidance is the user's own words: it goes into history PLAIN (no runtime
+  // block). The block is attached to the request only, see call_model_once.
+  messages->push_back(Json{{"role", "user"}, {"content", combined}});
   size_t after =
       executed_calls_.is_array() ? static_cast<size_t>(executed_calls_.size()) : 0;
   applied_steering_.push_back(combined);
@@ -376,18 +376,22 @@ const Json& AgentLoop::active_tools() const {
 }
 
 // ---------------------------------------------------------------------------
-// runtime block (volatile state, appended to the newest user message)
+// runtime block (volatile state, attached to the REQUEST, never to history)
 // ---------------------------------------------------------------------------
+//
+// The block describes the world RIGHT NOW (clock, git, permission, work
+// preference). It used to be wrapped into the user message itself, which made
+// it part of the transcript: every replayed turn carried a stale copy, a
+// subagent replayed the main session's copies, and every guidance message
+// added another one. It is now attached to the outgoing request only - the
+// history keeps the user's own words, and the block appears exactly once, at
+// the very end, where the model reads the newest state.
 std::string AgentLoop::runtime_block() {
-  // A subagent/fork's environment is static: emit the block ONCE instead of
-  // repeating the same <runtime> XML on every user/guidance message.
-  if (opts_.runtime_once && runtime_emitted_) return std::string();
   RuntimeState st;
   if (runtime_state) st = runtime_state();
   if (st.now_ms <= 0) st.now_ms = WallClock().now_ms();
   if (st.context_limit <= 0) st.context_limit = context_limit;
   if (st.context_tokens <= 0) st.context_tokens = last_in_tokens_;
-  if (opts_.runtime_once) runtime_emitted_ = true;
   return AgentContext::build_runtime(opts_.context, st);
 }
 
@@ -562,7 +566,28 @@ FsResult AgentLoop::call_model_once(const Json& messages, const Json& tools,
   ModelCallRequest req;
   req.model = opts_.model;
   req.provider = opts_.provider;
+  // THE RUNTIME BLOCK LIVES HERE, ON THE REQUEST ONLY.
+  //
+  // It is the volatile half of the context (clock, git, permission, work
+  // preference). It used to be wrapped INTO the user message, which made it part
+  // of the transcript: every replayed turn carried a stale copy, a fork replayed
+  // the main session's copies, and each guidance message added another one -
+  // the user's "每次引导都收到那么大一块，浪费上下文窗口". Attaching it to the
+  // request keeps the history clean and puts the block exactly once, at the end,
+  // where the model reads the newest state.
   req.messages = messages;
+  {
+    std::string rt = runtime_block();
+    if (!rt.empty() && req.messages.is_array() && !req.messages.empty()) {
+      Json& last = req.messages[req.messages.size() - 1];
+      if (last.is_object() && jsonutil::get<std::string>(last, "role", "") == "user") {
+        std::string content = last.contains("content") && last["content"].is_string()
+                                  ? last["content"].get<std::string>()
+                                  : std::string();
+        last["content"] = AgentContext::wrap_user_turn(rt, content);
+      }
+    }
+  }
   req.tools = tools;
   req.auto_mode = opts_.context.auto_mode;
   req.session_id = opts_.sid;
@@ -1453,12 +1478,13 @@ FsResult AgentLoop::run_turn_impl(const std::string& user_text) {
     messages[0]["content"] = hopts.system_prefix;
   }
 
-  // Newest user message carries the volatile block. Older turns keep their
-  // stored text (already unwrapped), so the cached prefix stays identical.
-  std::string runtime = runtime_block();
+  // The user's own words, PLAIN. The volatile runtime block is attached to the
+  // outgoing request only (call_model_once), so it never enters the transcript:
+  // a replayed turn used to carry a stale copy, a fork replayed the main
+  // session's copies, and every guidance message added another one.
   Json user_msg = Json::object();
   user_msg["role"] = "user";
-  user_msg["content"] = AgentContext::wrap_user_turn(runtime, user_text);
+  user_msg["content"] = user_text;
   messages.push_back(user_msg);
 
   last_user_text_ = user_text;
@@ -2228,7 +2254,6 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
         asst["content"] = result.text;
         msgs.push_back(asst);
       }
-      std::string runtime = runtime_block();
       // The nudge must NOT read like a user instruction. It is a TOOL notice:
       // the previous round hit the tool-call cap, which says nothing about the
       // user's wishes. Worded as "SYSTEM:" so the model can tell it apart from
@@ -2275,7 +2300,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
       }
       Json user_msg = Json::object();
       user_msg["role"] = "user";
-      user_msg["content"] = AgentContext::wrap_user_turn(runtime, nudge);
+      user_msg["content"] = nudge;
       msgs.push_back(user_msg);
       // The nudge is the stored prompt for THIS round; mark it as a system round
       // so a reload does not present "Continue." as something the user typed.
@@ -2315,9 +2340,7 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
         asst["content"] = result.text;
         msgs.push_back(asst);
       }
-      msgs.push_back(Json{{"role", "user"},
-                          {"content", AgentContext::wrap_user_turn(
-                                          runtime_block(), pending)}});
+      msgs.push_back(Json{{"role", "user"}, {"content", pending}});
       applied_steering_.push_back(pending);
       applied_steering_after_.push_back(
           executed_calls_.is_array() ? static_cast<size_t>(executed_calls_.size()) : 0);
