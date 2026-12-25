@@ -717,8 +717,12 @@ function whaleui_copy_dlls()
         local webdir = path.join(outdir, "web")
         os.mkdir(webdir)
         os.mkdir(path.join(webdir, "icons"))
-        for _, rel in ipairs({"style.css", "index.html", "icons/fa-subset.css",
-                              "icons/icons.css", "icons/fa-solid-900.woff2"}) do
+        os.mkdir(path.join(webdir, "css"))
+        for _, rel in ipairs({"index.html", "icons/fa-subset.css",
+                              "icons/icons.css", "icons/fa-solid-900.woff2",
+                              "css/tokens.css", "css/min.css", "css/base.css",
+                              "css/theme-classic.css", "css/theme-material.css",
+                              "css/theme-modern.css"}) do
             local src = path.join(os.projectdir(), "web", rel)
             if os.isfile(src) then
                 os.cp(src, path.join(webdir, rel))
