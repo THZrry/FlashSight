@@ -313,6 +313,8 @@ UiApi::UiApi(FsApi* api) : api_(api) {
     return api->settings_unset(s(a, "key"), s(a, "pid"));
   });
   reg("settings.dump", [api](const Json& a) { return api->settings_dump(s(a, "pid")); });
+  reg("css.userList", [api](const Json&) { return api->user_css_list(); });
+  reg("css.dataRoot", [api](const Json&) { return api->data_root_path(); });
   reg("settings.detectShells", [api](const Json&) { return api->settings_detect_shells(); });
   reg("environment.detectCliTools", [api](const Json&) {
     return api->environment_detect_cli_tools();

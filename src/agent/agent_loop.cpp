@@ -2040,60 +2040,12 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
       asst_turn["interimAfter"] = afters;
     }
   }
-  // ORDERED NARRATIVE (schema v2).
-  //
-  // The flat fields (`thoughts`/`interim`/`toolCalls`/`guidance`) each carry
-  // their own `after` index, which is enough to REBUILD the order but forces
-  // every future feature to re-derive it - and any new block type would need a
-  // new parallel array plus a new merge rule. `blocks` states the order
-  // directly: one array, each entry a tagged block, read top to bottom.
-  //
-  // The flat fields are still written so a v1 reader (an older build opening a
-  // new session, or a downgrade) keeps working; nothing reads `blocks` yet
-  // except the schema test.
-  {
-    Json blocks = Json::array();
-    Json thoughts_snapshot = asst_turn.contains("thoughts") ? asst_turn["thoughts"]
-                                                            : Json::array();
-    Json interim_snapshot = asst_turn.contains("interim") ? asst_turn["interim"]
-                                                          : Json::array();
-    Json calls_snapshot = executed_calls_.is_array() ? executed_calls_ : Json::array();
-    // Merge by `after`: at each position emit the thought, then the interim
-    // narration, then the tool call that followed it. Ties keep the order the
-    // loop produced them in (thought -> narration -> calls), which is what the
-    // live work log showed.
-    size_t ti = 0, ii = 0, ci = 0;
-    for (;;) {
-      int64_t t_after = ti < thoughts_snapshot.size()
-                            ? jsonutil::get_int(thoughts_snapshot[ti], "after", 0)
-                            : INT64_MAX;
-      int64_t i_after = ii < interim_snapshot.size()
-                            ? jsonutil::get_int(interim_snapshot[ii], "after", 0)
-                            : INT64_MAX;
-      int64_t c_pos = static_cast<int64_t>(ci);
-      if (ti >= thoughts_snapshot.size() && ii >= interim_snapshot.size() &&
-          ci >= calls_snapshot.size()) {
-        break;
-      }
-      if (t_after <= i_after && t_after <= c_pos && ti < thoughts_snapshot.size()) {
-        blocks.push_back(Json{{"kind", "thinking"},
-                              {"text", jsonutil::get<std::string>(thoughts_snapshot[ti], "text", "")},
-                              {"after", t_after}});
-        ++ti;
-      } else if (i_after <= c_pos && ii < interim_snapshot.size()) {
-        blocks.push_back(Json{{"kind", "interim"},
-                              {"text", jsonutil::get<std::string>(interim_snapshot[ii], "", "")},
-                              {"after", i_after}});
-        ++ii;
-      } else if (ci < calls_snapshot.size()) {
-        blocks.push_back(Json{{"kind", "tool"}, {"index", c_pos}});
-        ++ci;
-      } else {
-        break;
-      }
-    }
-    if (!blocks.empty()) asst_turn["blocks"] = blocks;
-  }
+  // `blocks` (a schema-v2 ordered narrative) is GONE. It duplicated
+  // `thoughts` + `interim` + `toolCalls` verbatim - every reasoning segment and
+  // narration note was written TWICE, once in the flat field and once as a
+  // block - which made a single turn 1.1 MB on real sessions. Nothing ever read
+  // it: the UI rebuilds the order from `after` / `interimAfter` / `guidanceAfter`
+  // (see assign_work_seq).
   // Guidance injected mid-turn is part of the conversation; persist it so a
   // replay does not silently lose what the user told the model.
   if (!applied_steering_.empty()) {

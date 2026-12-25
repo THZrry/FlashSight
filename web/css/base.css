@@ -1,134 +1,6 @@
-/* FlashSight UI - desktop-native style (NOT Material Design).
- *
- * Theming is variable-driven, and the app sets the variables on <html> (see
- * IDom::set_appearance / fs_dom_appearance):
- *   * `data-mode` picks light or dark for the CURRENT palette. The app resolves
- *     "auto" against the OS preference before writing it, so the CSS needs no
- *     theme media query - only the unset default below does (a page that has
- *     never been told, e.g. before the app mounts).
- *   * `palette-<name>` overrides the accent/hue variables of a palette; the
- *     greys come from the mode, so every palette has a light and a dark face.
- *   * `--font-user` / `--mono-user` / `--font-size-user` carry the user's font
- *     choices (empty = the built-in stack).
- *
- * Layout: single top tab strip (closable tabs + "+"), home with centered
- * title buttons, project cards, article-style chat, free side-panel tabs.
+/* base.css - component styles. No literal colours: every colour/radius/shadow
+ * comes from tokens.css, which is what makes the three themes pure overrides.
  */
-:root {
-  /* ---- built-in stacks (the user setting layers on top of these) ---- */
-  --font-base: "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei",
-               system-ui, sans-serif;
-  --mono-base: "Cascadia Mono", "JetBrains Mono", Consolas, "Courier New",
-               monospace;
-  --font: var(--font-user, var(--font-base));
-  --mono: var(--mono-user, var(--mono-base));
-  --font-size-base: 13.5px;
-  --font-size: var(--font-size-user, var(--font-size-base));
-
-  --radius: 6px;
-  --radius-sm: 4px;
-  --pop: var(--shadow-2);
-  /* Custom title bar height when the native window is frameless. Must match
-     kTitleBarHeight in src/ui/ui_dom.hpp (the host hit test uses it). */
-  --titlebar-h: 32px;
-  /* Top-tabs mode merges the title bar and the tab strip into one band; its
-     height and the drag handle width must match kTopBarHeight / kDragHandle-
-     Width in src/ui/ui_dom.hpp. */
-  --topbar-h: 32px;
-  --drag-handle-w: 100px;
-}
-
-/* ---- default palette: neutral greys + a single blue accent ---- */
-:root,
-:root[data-mode="light"] {
-  --bg: #f4f5f7;
-  --panel: #fbfbfc;
-  --panel-2: #ffffff;
-  --panel-3: #f0f1f4;
-  --border: #e2e4e9;
-  --border-strong: #c9cdd6;
-  --text: #16181d;
-  --text-dim: #5c6270;
-  --text-faint: #8b909c;
-  --accent: #2f6fed;
-  --accent-hover: #2559c8;
-  --accent-soft: #e8effd;
-  --accent-text: #ffffff;
-  --sel: #d6e4fb;
-  --hover: rgba(16, 18, 24, .05);
-  --active: rgba(16, 18, 24, .09);
-  --code-bg: #f6f8fa;
-  --code-text: #24292f;
-  --titlebar: #eceef2;
-  --warn-bg: #fff5d9;
-  --warn-text: #6a5200;
-  --ok: #12874a;
-  --err: #d13b2f;
-  --shadow-1: 0 1px 2px rgba(16, 18, 24, .06);
-  --shadow-2: 0 4px 14px rgba(16, 18, 24, .10);
-  --focus-ring: 0 0 0 3px var(--accent-soft);
-}
-
-:root[data-mode="dark"] {
-  --bg: #16181c;
-  --panel: #1c1f24;
-  --panel-2: #22262c;
-  --panel-3: #191c21;
-  --border: #2c3038;
-  --border-strong: #3c424c;
-  --text: #e8eaef;
-  --text-dim: #a2a8b4;
-  --text-faint: #767d8a;
-  --accent: #5b9dff;
-  --accent-hover: #7db1ff;
-  --accent-soft: #1b2c47;
-  --accent-text: #0b1523;
-  --sel: #2a4570;
-  --hover: rgba(255, 255, 255, .06);
-  --active: rgba(255, 255, 255, .11);
-  --code-bg: #121418;
-  --code-text: #d6d8de;
-  --titlebar: #1f2227;
-  --warn-bg: #3d3316;
-  --warn-text: #e8d18a;
-  --ok: #4ec97e;
-  --err: #ff7368;
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
-  --shadow-2: 0 4px 16px rgba(0, 0, 0, .5);
-  --focus-ring: 0 0 0 3px rgba(91, 157, 255, .18);
-}
-
-/* Before the app tells us anything, follow the OS (this is the only theme
-   media query left: once data-mode is set it always wins). */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-mode]) {
-    --bg: #16181c; --panel: #1c1f24; --panel-2: #22262c; --panel-3: #191c21;
-    --border: #2c3038; --border-strong: #3c424c;
-    --text: #e8eaef; --text-dim: #a2a8b4; --text-faint: #767d8a;
-    --accent: #5b9dff; --accent-hover: #7db1ff; --accent-soft: #1b2c47;
-    --accent-text: #0b1523; --sel: #2a4570;
-    --hover: rgba(255, 255, 255, .06); --active: rgba(255, 255, 255, .11);
-    --code-bg: #121418; --titlebar: #1f2227;
-    --warn-bg: #3d3316; --warn-text: #e8d18a; --ok: #4ec97e; --err: #ff7368;
-    --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
-    --shadow-2: 0 4px 16px rgba(0, 0, 0, .5);
-    --focus-ring: 0 0 0 3px rgba(91, 157, 255, .18);
-  }
-}
-
-/* ---- palettes: each overrides the HUE variables only, so it composes with
-   whichever mode is active (light/dark greys stay as they are) ---- */
-:root.palette-slate   { --accent: #5b7a99; --accent-hover: #6d8cad; --accent-soft: #e7edf3; --sel: #d3dfe9; }
-:root.palette-forest  { --accent: #2f8f5b; --accent-hover: #26794c; --accent-soft: #e3f2e9; --sel: #cfe8da; }
-:root.palette-plum    { --accent: #8b4a9c; --accent-hover: #774084; --accent-soft: #f2e7f5; --sel: #e4d2ea; }
-:root.palette-amber   { --accent: #b5761b; --accent-hover: #9a6416; --accent-soft: #fbf0dc; --sel: #f0dfc0; }
-:root[data-mode="dark"].palette-slate  { --accent: #8fb0cc; --accent-hover: #a6c3da; --accent-soft: #24313c; --sel: #2b3d4c; --accent-text: #0d151c; }
-:root[data-mode="dark"].palette-forest { --accent: #5cc98a; --accent-hover: #7ad7a1; --accent-soft: #1c3327; --sel: #234434; --accent-text: #08160e; }
-:root[data-mode="dark"].palette-plum   { --accent: #c48fd4; --accent-hover: #d3a5e0; --accent-soft: #2e2133; --sel: #3d2b45; --accent-text: #170d1a; }
-:root[data-mode="dark"].palette-amber  { --accent: #e0a94f; --accent-hover: #eabb6c; --accent-soft: #332a18; --sel: #453823; --accent-text: #1a1206; }
-
-* { box-sizing: border-box; }
-
 /* ============================ animations ============================
    Every animation the framework can apply, keyed by INTENT (see the anim
    registry in ui_vdom.hpp). A part declares what kind of appearance it is and
@@ -2652,21 +2524,16 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   outline: none; box-shadow: none; padding: 0;
   font-family: var(--font); font-size: 13.5px; color: var(--text);
 }
-/* 输入超过 8 行折叠到 8 行，其余滚动；展开时回到自然高度。
-   判定在 app 里（只有它知道行数），这里只负责折叠态的高度。 */
-.composer textarea.text-area.long-input {
-  max-height: calc(13.5px * 1.5 * 8 + 8px);
+/* A long USER BUBBLE folds to 8 lines (the app decides when: only it knows the
+   line count). The composer keeps growing naturally - clamping the box you are
+   typing in hides your own draft. */
+.bubble.folded {
+  max-height: calc(13.5px * 1.5 * 8 + 16px);
   overflow-y: auto;
-  border-bottom: 2px solid var(--accent);
-  padding-bottom: 4px;
 }
-.composer textarea.text-area.long-input.expanded {
-  max-height: 60vh;
-  border-bottom-color: transparent;
-}
-.input-fold-btn {
+.bubble-fold-btn {
   align-self: flex-end;
-  margin-top: -2px;
+  margin-top: 2px;
   padding: 0 6px;
   height: 20px;
   font-size: 11.5px;
@@ -2676,7 +2543,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
-.input-fold-btn:hover { color: var(--text); }
+.bubble-fold-btn:hover { color: var(--text); }
 .composer textarea.text-area:focus {
   outline: none; border-color: transparent; box-shadow: none;
 }
@@ -3419,6 +3286,28 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .about-page .about-tp th { padding: 9px 14px 9px 0; }
 .about-page .about-tp td { padding: 8px 14px 8px 0; }
 /* ---- 外观：调色板选择 + 字号步进 ---- */
+/* ---- 外观：风格（classic/material/modern）+ 调色板 + 字号步进 ---- */
+.style-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.style-card {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  cursor: pointer;
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+.style-card:hover { border-color: var(--border-strong); }
+.style-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.style-name { font-weight: 600; font-size: 13px; margin-bottom: 3px; }
+.style-note { font-size: 11.5px; line-height: 1.45; }
 .palette-row {
   display: flex; flex-wrap: wrap; gap: 10px;
   margin-bottom: 18px;

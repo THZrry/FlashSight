@@ -305,8 +305,6 @@ struct SessionView {
   int64_t hist_anchor_uid = 0;  // top message (see AppState::hist_anchor_uid)
   bool hist_follow = true;  // pinned to the end (see AppState::hist_follow)
   std::string session_input;
-  // 输入框超过 8 行时折叠到 8 行，用户可展开看全部。展开状态跟着会话走。
-  bool input_expanded = false;
   std::string edit_turn_id;  // see AppState::edit_turn_id
   std::vector<std::string> attachments;
   // 空 = 还没选模型。凭空给一个 gpt-4o-mini 会让人以为它已经配好且能用，而
@@ -344,7 +342,10 @@ struct SessionView {
   bool schedule_open = false;
   std::string schedule_text;
   std::string enter_send = "enter";
-  int context_pct = -1;
+  // Water level. 0 = "cannot be computed" (the session has no usable usage row
+  // yet) - never a negative sentinel and never an estimate: compaction reads the
+  // same number, so a guessed value could fold history nobody asked to fold.
+  int context_pct = 0;
   int64_t context_tokens = -1;
   int64_t context_window = 0;
   bool context_compacted = false;
@@ -667,6 +668,9 @@ struct AppState : SessionView {
   // pushed to the DOM adapter, which owns the CSS variables.
   std::string ui_theme = "default";   // palette name
   std::string ui_mode = "auto";       // "auto" | "light" | "dark"
+  // Which stylesheet theme is active: classic | material | modern. A pure CSS
+  // override (data-style on <html>), so switching one is an attribute flip.
+  std::string ui_style = "classic";
   std::string ui_font;                // ui.font.family ("" = built-in stack)
   std::string ui_mono;                // ui.font.monoFamily
   int ui_font_size = 0;               // ui.font.size (0 = built-in size)
@@ -1231,6 +1235,10 @@ class UiApp {
   // Push the appearance settings to the DOM adapter (palette/mode/fonts). Called
   // after apply_settings and whenever one of them changes.
   void apply_appearance();
+  // Read <data root>/css/*.css and hand the concatenation to the DOM adapter.
+  // Called at mount and from the appearance page's reload button: a user sheet
+  // is re-read every time, which is what makes editing it a hot swap.
+  void load_user_css();
 
   // actions (public: also callable from tests and future menu bindings)
   void toast(const std::string& text);

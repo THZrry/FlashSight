@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <thread>
 
@@ -3530,6 +3531,38 @@ FsResult FsApi::settings_dump(const std::string& pid) {
     }
   }
   return FsResult::success(out);
+}
+
+// User stylesheets live in <data root>/css/*.css. They are read at startup (and
+// on an explicit reload) and appended after every built-in sheet, so a user
+// sheet wins by cascade order without touching the app's own CSS. Re-reading
+// the file on each load is what makes the hot swap work: edit the file, reload
+// the window (or switch theme), the new rules are in.
+FsResult FsApi::user_css_list() {
+  Json out = Json::array();
+  ghc::filesystem::path dir = root_ / "css";
+  std::error_code ec;
+  if (!ghc::filesystem::is_directory(dir, ec)) return FsResult::success(out);
+  std::vector<ghc::filesystem::path> files;
+  for (ghc::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    if (!it->is_regular_file(ec)) continue;
+    if (it->path().extension() != ".css") continue;
+    files.push_back(it->path());
+  }
+  std::sort(files.begin(), files.end());
+  for (size_t i = 0; i < files.size(); ++i) {
+    std::ifstream in(files[i].string(), std::ios::binary);
+    if (!in) continue;
+    std::string text((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+    out.push_back(Json{{"name", files[i].filename().string()}, {"css", text}});
+  }
+  return FsResult::success(out);
+}
+
+FsResult FsApi::data_root_path() {
+  return FsResult::success(Json{{"path", root_.string()}});
 }
 FsResult FsApi::settings_detect_shells() {
   return FsResult::success(ShellDetector::detect_all_json());

@@ -1,0 +1,68 @@
+/* theme-material.css - Material-ish: flat surfaces, no hairline borders (elevation
+ * instead), larger radii, a filled primary accent, 8px spacing rhythm.
+ *
+ * Only tokens. Elevation is what separates surfaces here, so the border width
+ * goes to 0 and every panel gets a shadow level.
+ */
+:root[data-style="material"] {
+  --radius: 12px;
+  --radius-sm: 8px;
+  --border-w: 0px;
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, .14), 0 1px 2px rgba(0, 0, 0, .08);
+  --shadow-2: 0 3px 8px rgba(0, 0, 0, .16), 0 1px 3px rgba(0, 0, 0, .10);
+  --bubble-radius: 16px;
+  --pad-row: 10px 14px;
+  --gap-section: 28px;
+}
+
+/* Material light: a slightly warmer neutral surface with a filled primary. */
+:root[data-style="material"],
+:root[data-style="material"][data-mode="light"] {
+  --bg: #f7f7f9;
+  --panel: #ffffff;
+  --panel-2: #ffffff;
+  --panel-3: #f1f1f5;
+  --border: transparent;
+  --border-strong: #dedee4;
+  --text: #1b1b1f;
+  --text-dim: #5a5a66;
+  --text-faint: #8e8e9a;
+  --hover: rgba(26, 26, 34, .06);
+  --active: rgba(26, 26, 34, .10);
+  --titlebar: #ffffff;
+  --code-bg: #f3f3f7;
+}
+
+:root[data-style="material"][data-mode="dark"] {
+  --bg: #121216;
+  --panel: #1b1b21;
+  --panel-2: #212129;
+  --panel-3: #17171c;
+  --border: transparent;
+  --border-strong: #383842;
+  --text: #ecebf1;
+  --text-dim: #a6a5b3;
+  --text-faint: #787784;
+  --hover: rgba(255, 255, 255, .07);
+  --active: rgba(255, 255, 255, .12);
+  --titlebar: #1b1b21;
+  --code-bg: #16161b;
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, .5), 0 1px 2px rgba(0, 0, 0, .35);
+  --shadow-2: 0 4px 10px rgba(0, 0, 0, .55), 0 1px 4px rgba(0, 0, 0, .4);
+}
+
+/* Material draws its emphasis with a filled primary; a card is a raised box. */
+:root[data-style="material"] .proj-card,
+:root[data-style="material"] .side-panel,
+:root[data-style="material"] .composer,
+:root[data-style="material"] .todo-float {
+  box-shadow: var(--shadow-1);
+  border-width: 0;
+}
+:root[data-style="material"] .msg.user .bubble {
+  border-radius: var(--bubble-radius);
+}
+:root[data-style="material"] .ptab.active,
+:root[data-style="material"] .snav-item.active {
+  border-radius: var(--radius-sm);
+}

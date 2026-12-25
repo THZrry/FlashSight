@@ -215,14 +215,23 @@ int run_whale_ui(FsApi* api) {
   // Style sources: the UI stylesheet (web/style.css) + the Font Awesome subset
   // + the brand/file icon sheet, plus the icon font registered through the VFS
   // so the .fa-* glyphs resolve.
-  std::string css = read_asset("style.css");
+  std::string css;
+  {
+    const char* kParts[] = {"css/tokens.css", "css/min.css", "css/base.css",
+                            "css/theme-classic.css", "css/theme-material.css",
+                            "css/theme-modern.css"};
+    for (size_t i = 0; i < sizeof(kParts) / sizeof(kParts[0]); ++i) {
+      std::string part = read_asset(kParts[i]);
+      if (part.empty()) {
+        std::fprintf(stderr, "warning: %s missing (unstyled part)\n", kParts[i]);
+        continue;
+      }
+      css += part;
+      css += "\n";
+    }
+  }
   std::string fa_css = read_asset("icons/fa-subset.css");
   std::string icon_css = read_asset("icons/icons.css");
-  if (css.empty()) {
-    std::fprintf(stderr,
-                 "warning: style.css not found next to the exe or under web/ "
-                 "(running unstyled)\n");
-  }
   if (icon_css.empty()) {
     std::fprintf(stderr, "warning: icons/icons.css not found (brand/file icons "
                          "will be blank)\n");

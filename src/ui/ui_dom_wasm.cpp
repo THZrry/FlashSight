@@ -1166,7 +1166,7 @@ EM_JS(void, fs_dom_play_animation, (int node_id, const char* cls), {
 EM_JS(void, fs_dom_appearance, (const char* palette, const char* mode,
                                const char* font, const char* mono,
                                int font_size, int code_highlight,
-                               const char* tabs), {
+                               const char* tabs, const char* style), {
   var root = document.documentElement;
   var pal = UTF8ToString(palette);
   var m = UTF8ToString(mode);
@@ -1187,12 +1187,24 @@ EM_JS(void, fs_dom_appearance, (const char* palette, const char* mode,
   for (var k = 0; k < stale.length; k++) root.classList.remove(stale[k]);
   if (pal && pal !== 'default') root.classList.add('palette-' + pal);
   root.setAttribute('data-mode', m);
+  var st = UTF8ToString(style);
+  root.setAttribute('data-style', st || 'classic');
   // Tab placement is a layout switch driven by CSS (see [data-tabs="left"]).
   if (tb) root.setAttribute('data-tabs', tb); else root.removeAttribute('data-tabs');
   root.style.setProperty('--font-user', f ? ('"' + f + '", var(--font-base)') : '');
   root.style.setProperty('--mono-user', mo ? ('"' + mo + '", var(--mono-base)') : '');
   root.style.setProperty('--font-size-user', font_size > 0 ? (font_size + 'px') : '');
   root.setAttribute('data-code-highlight', code_highlight ? '1' : '0');
+});
+
+EM_JS(void, fs_dom_user_css, (const char* css), {
+  var st = document.getElementById('fs-user-css');
+  if (!st) {
+    st = document.createElement('style');
+    st.id = 'fs-user-css';
+    document.head.appendChild(st);
+  }
+  st.textContent = UTF8ToString(css);
 });
 
 EM_JS(int, fs_dom_root, (), {
@@ -1744,7 +1756,11 @@ class WasmDom : public IDom {
   void set_appearance(const Appearance& a) override {
     fs_dom_appearance(a.palette.c_str(), a.mode.c_str(), a.font.c_str(),
                       a.mono.c_str(), a.font_size, a.code_highlight ? 1 : 0,
-                      a.tabs.c_str());
+                      a.tabs.c_str(), a.style.c_str());
+  }
+
+  void set_user_css(const std::string& css) override {
+    fs_dom_user_css(css.c_str());
   }
 
  private:

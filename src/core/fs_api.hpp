@@ -261,6 +261,12 @@ class FsApi {
   FsResult settings_set(const std::string& key, const Json& value, const std::string& pid);
   FsResult settings_unset(const std::string& key, const std::string& pid);
   FsResult settings_dump(const std::string& pid);  // 全量（带来源标注）
+  // User stylesheets: every *.css under <data root>/css/, in name order. The UI
+  // appends them LAST so a user sheet overrides any built-in theme without
+  // editing the app, and a change is picked up on the next reload (hot swap).
+  FsResult user_css_list();
+  // The data root itself (for the settings page's "open the css folder" button).
+  FsResult data_root_path();
   FsResult settings_detect_shells();
   // 在 PATH 上探测常见开发 CLI 工具（设置-环境"自动探测"）
   FsResult environment_detect_cli_tools();

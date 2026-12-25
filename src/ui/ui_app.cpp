@@ -1004,6 +1004,9 @@ void UiApp::mount() {
     // STARTUP: waiting until the settings page is opened meant a saved
     // ui.tabs=left (or palette/font) was ignored on every fresh launch.
     load_settings_section("");
+    // User stylesheets from <data root>/css/*.css, injected LAST so they beat
+    // any built-in theme. Re-read on every mount, which is the hot swap.
+    load_user_css();
   }
   render();
   mounted_ = true;
@@ -2863,12 +2866,17 @@ void UiApp::load_session_usage(const std::string& sid) {
     int64_t window = jsonutil::get_int(r.data, "contextWindow", 0);
     double cache_hit = jsonutil::get_number(r.data, "cacheHit", -1.0);
     bool cache_reported = jsonutil::get<bool>(r.data, "cacheReported", false);
-    int pct = -1;
+    // THE WATER LEVEL IS 0% WHEN IT CANNOT BE COMPUTED - never a guess.
+    //
+    // `lastIn` comes from the usage log's tail; a session not sent to since the
+    // log rotated has no row there. The old code bumped a rounded-to-zero value
+    // to 1% and let the UI print "—", so "unknown" and "almost empty" looked
+    // the same - and compaction reads the SAME number, so an invented value
+    // could trigger a fold nobody asked for.
+    int pct = 0;
     if (window > 0 && last_in > 0) {
       pct = static_cast<int>((last_in * 100) / window);
-      // A real but tiny usage (a few thousand tokens in a 1M window) rounds to 0,
-      // which reads the same as "not computed". Keep it visibly non-zero.
-      if (pct <= 0) pct = 1;
+      if (pct < 0) pct = 0;
       if (pct > 100) pct = 100;
     }
     int cache_pct = -1;
@@ -8877,6 +8885,15 @@ VNodePtr UiApp::build_session() {
     return [this, uid](const std::string& v) {
       int i = find_message_by_uid(uid);
       if (i < 0) return;
+      if (v == "bubble") {
+        update([&](AppState& s) {
+          if (i < static_cast<int>(s.messages.size())) {
+            s.messages[i].bubble_open = !s.messages[i].bubble_open;
+            s.messages[i].rev = next_msg_rev_++;
+          }
+        });
+        return;
+      }
       if (v == "legacy-think") {
         update([&](AppState& s) {
           if (i < static_cast<int>(s.messages.size())) {
@@ -9575,16 +9592,9 @@ VNodePtr UiApp::build_session() {
   },
                         [this](const std::string&) { send_message(); });
   ta.key("session-input");  // send_message() clears it directly after sending
-  // 输入超过 8 行就折叠，并给一个展开/收起按钮。判定放在这里（而不是 CSS 的
-  // field-sizing）：只有 app 知道行数，而且折叠态需要用户看得见的入口。
-  size_t input_lines = 1;
-  for (size_t i = 0; i < st_.session_input.size(); ++i) {
-    if (st_.session_input[i] == '\n') ++input_lines;
-  }
-  const bool input_folded = input_lines > 8 && !st_.input_expanded;
-  if (input_lines > 8) {
-    ta.cls(input_folded ? "long-input" : "long-input expanded");
-  }
+  // The INPUT BOX grows naturally and never folds. Folding belongs to the user
+  // BUBBLE (a pasted log buries the answer); clamping the box you are typing in
+  // hides your own draft and made the composer feel broken.
   // The adapter reads this to decide whether plain Enter sends (see the
   // keyenter handler): the setting has to reach the DOM or it does nothing.
   ta.attr("data-enter-send", enter_mode);
@@ -9617,16 +9627,6 @@ VNodePtr UiApp::build_session() {
     }
   });
   comp_box.add(ta);
-  if (input_lines > 8) {
-    // 展开/收起入口紧贴输入框，不占工具栏（工具栏已经有十几个按钮）。
-    H fold = el("button", "input-fold-btn");
-    fold.attr("type", "button");
-    fold.text(input_folded ? tr("展开全部") : tr("收起"));
-    fold.on(EventKind::kClick, [this](const std::string&) {
-      update([&](AppState& s) { s.input_expanded = !s.input_expanded; });
-    });
-    comp_box.add(fold);
-  }
   // The completion menu floats ABOVE the textarea (same slot the "/" menu uses),
   // so it never pushes the input around while the user types.
   if (st_.complete_kind != CompleteKind::kNone) {
@@ -9890,21 +9890,19 @@ VNodePtr UiApp::build_session() {
     H mb = el("div", "model-btn-wrap");
     mb.key("model-btn-wrap");
     mb.add(model_btn);
-    int pct = st_.context_pct < 0 ? 0 : (st_.context_pct > 100 ? 100 : st_.context_pct);
+    int pct = st_.context_pct > 100 ? 100 : (st_.context_pct < 0 ? 0 : st_.context_pct);
     H lvl = el("div", "model-level");
     H lvl_fill = el("div", "model-level-fill");
     lvl_fill.style("width", itos(pct) + "%");
     if (st_.context_pct >= 85) lvl_fill.cls("hot");
     else if (st_.context_pct >= 60) lvl_fill.cls("warm");
     lvl.add(lvl_fill);
-    lvl.attr("title", st_.context_pct < 0
-                          ? tr("上下文水位：还没有用量数据")
-                          : (tr("上下文水位 ") + itos(st_.context_pct) + "%"));
+    lvl.attr("title", tr("上下文水位 ") + itos(st_.context_pct) + "%");
     mb.add(lvl);
-    // A 2px hairline is not readable as a number. Once the level is known, show
-    // it as text too: "-1%" told the user nothing was computed, and 1% looked
-    // identical to 0%.
-    if (st_.context_pct >= 0) {
+    // A 2px hairline is not readable as a number, so the percentage is text too.
+    // It is ALWAYS shown: 0% means "not computed yet", which is honest - an
+    // estimate would be a number nobody can trust.
+    {
       H txt = el("span", "model-ctx-pct");
       txt.text(itos(st_.context_pct) + "%");
       if (st_.context_pct >= 85) txt.cls("hot");
@@ -10413,11 +10411,9 @@ VNodePtr UiApp::build_side_panel() {
     // Context: percentage AND absolute numbers. "42%" of a 1M window and 42% of
     // a 32k window are different situations, and only the absolute numbers
     // answer "is there room for one more file read".
-    if (st_.context_pct < 0) {
-      body.add(comp::key_value(tr("上下文水位"), "—"));
-    } else {
+    {
       std::string level = itos(st_.context_pct) + "%";
-      if (st_.context_window > 0) {
+      if (st_.context_window > 0 && st_.context_tokens > 0) {
         level += "  (" + fmt_tokens(st_.context_tokens) + " / " +
                  fmt_tokens(st_.context_window) + ")";
       }
@@ -12391,6 +12387,11 @@ void UiApp::apply_settings(const Json& values) {
     }    st_.ui_font = sv_str(st_.settings_values, "ui.font.family", "");
     st_.ui_mono = sv_str(st_.settings_values, "ui.font.monoFamily", "");
     st_.ui_font_size = sv_int(st_.settings_values, "ui.font.size", 0);
+    {
+      std::string sty = sv_str(st_.settings_values, "ui.style", "classic");
+      if (sty != "material" && sty != "modern") sty = "classic";
+      st_.ui_style = sty;
+    }
     apply_appearance();
   }
 }
@@ -12402,12 +12403,34 @@ void UiApp::apply_appearance() {
   IDom::Appearance a;
   a.palette = st_.ui_theme;
   a.mode = st_.ui_mode;
+  a.style = st_.ui_style;
   a.font = st_.ui_font;
   a.mono = st_.ui_mono;
   a.font_size = st_.ui_font_size;
   a.code_highlight = sv_bool(st_.settings_values, "ui.codeHighlight", true);
   a.tabs = sv_str(st_.settings_values, "ui.tabs", "top");
   dom_.set_appearance(a);
+}
+
+// User stylesheets: <data root>/css/*.css, concatenated in name order and
+// injected after every built-in sheet. No backend (unit tests / the demo
+// shell) means nothing to read - the built-in themes are already in the tree.
+void UiApp::load_user_css() {
+  if (!backend_) return;
+  call_async("css.userList", Json::object(), [this](const BackendResult& r) {
+    if (!r.ok || !r.data.is_array()) return;
+    std::string all;
+    for (size_t i = 0; i < r.data.size(); ++i) {
+      const Json& e = r.data[i];
+      std::string name = jsonutil::get<std::string>(e, "name", "");
+      std::string css = jsonutil::get<std::string>(e, "css", "");
+      if (css.empty()) continue;
+      all += "/* user:" + name + " */\n";
+      all += css;
+      all += "\n";
+    }
+    dom_.set_user_css(all);
+  }, true);
 }
 
 void UiApp::load_settings_section(const std::string& section) {
@@ -13029,7 +13052,7 @@ void UiApp::refresh_model_availability() {
         // dead name next to a disabled send button says nothing useful.
         s.model.clear();
         s.model_provider.clear();
-        s.context_pct = -1;
+        s.context_pct = 0;  // unknown = 0%, never a negative sentinel
         toast(tr("上次使用的模型已不可用，请重新选择"));
       }
     });
@@ -14387,6 +14410,44 @@ VNodePtr UiApp::build_settings() {
     // 外观：调色板 / 深浅 / 语言 / 字体 / 代码高亮。每一项都直接生效（写设置 +
     // 立即 apply_appearance），所以没有"保存"按钮，也不需要解释性文字。
     body.add(comp::section_title(tr("主题")));
+    // STYLE first: it is the big choice (classic / material / modern) - a pure
+    // CSS override, so switching is an attribute flip and nothing re-renders.
+    {
+      struct StyleRow {
+        const char* id;
+        const char* label;
+        const char* note;
+      };
+      static const StyleRow kStyles[] = {
+          {"classic", "经典", "紧凑、细边框、小圆角（默认）"},
+          {"material", "Material", "无边框、浮起的面板、大圆角"},
+          {"modern", "Modern", "开放留白、无框、宽阅读栏"},
+      };
+      H row = el("div", "style-row");
+      for (size_t i = 0; i < sizeof(kStyles) / sizeof(kStyles[0]); ++i) {
+        std::string id = kStyles[i].id;
+        bool active = st_.ui_style == id;
+        H card = el("div", active ? "style-card active" : "style-card");
+        card.on(EventKind::kClick, [this, id](const std::string&) {
+          update([&](AppState& s) { s.ui_style = id; });
+          set_setting("ui.style", id);
+          apply_appearance();
+        });
+        card.add(el("div", "style-name").text(tr(kStyles[i].label)));
+        card.add(el("div", "style-note dim").text(tr(kStyles[i].note)));
+        row.add(card);
+      }
+      body.add(row);
+      // User stylesheets: re-read <data root>/css/*.css right now (hot swap).
+      H ucss = el("div", "settings-actions");
+      ucss.add(comp::button(tr("重新加载自定义 CSS"), [this](const std::string&) {
+        load_user_css();
+        toast(tr("已重新加载 css/ 下的样式"));
+      }, "ghost"));
+      body.add(ucss);
+      body.add(comp::hint(tr(
+          "自定义样式放在数据目录的 css/ 里（任意 *.css，按文件名顺序叠加在内置主题之上）。")));
+    }
     struct PaletteRow {
       const char* id;
       const char* label;
@@ -15961,6 +16022,7 @@ uint64_t UiApp::message_sig(const comp::ChatMsg& m) {
   // would hand back the rows of the previous generation.
   mix(m.work_seq);
   mix(static_cast<uint64_t>(m.thinking_open));
+  mix(static_cast<uint64_t>(m.bubble_open));
   mix(static_cast<uint64_t>(m.streaming));
   // Both are rendered as their own bars under the bubble (中断原因 / 截断原因),
   // not folded into the answer text.

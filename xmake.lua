@@ -489,11 +489,15 @@ ui_shared = {
 web_assets = {
     "web/index.html",
     "web/favicon.svg",
-    "web/style.css",
     "web/icons/fa-subset.css",
     "web/icons/fa-solid-900.woff2",
     "web/icons/icons.css",
 }
+-- The stylesheet is split into tokens / fallback / components / themes (web/css).
+-- Enumerate the directory so a new theme file needs no build-file edit.
+for _, f in ipairs(os.files("web/css/*.css") or {}) do
+    table.insert(web_assets, f)
+end
 
 -- Icon sets are directories of many small SVGs. They are inputs to the packer,
 -- so they need the same dependency edge as web_assets: enumerating them here
@@ -878,7 +882,12 @@ target("fs_ui")
             local items = {
                 {name = "index.html", mime = "text/html; charset=utf-8"},
                 {name = "favicon.svg", mime = "image/svg+xml"},
-                {name = "style.css",  mime = "text/css; charset=utf-8"},
+                {name = "css/tokens.css",  mime = "text/css; charset=utf-8"},
+                {name = "css/min.css",     mime = "text/css; charset=utf-8"},
+                {name = "css/base.css",    mime = "text/css; charset=utf-8"},
+                {name = "css/theme-classic.css",  mime = "text/css; charset=utf-8"},
+                {name = "css/theme-material.css", mime = "text/css; charset=utf-8"},
+                {name = "css/theme-modern.css",   mime = "text/css; charset=utf-8"},
                 {name = "icons/fa-subset.css", mime = "text/css; charset=utf-8"},
                 {name = "icons/fa-solid-900.woff2", mime = "font/woff2"},
                 {name = "icons/icons.css", mime = "text/css; charset=utf-8"},

@@ -210,6 +210,9 @@ struct ChatMsg {
   std::string role;      // "user" | "assistant" | "system"
   std::string text;
   std::string time;      // small, hover-revealed
+  // A user bubble longer than 8 lines renders folded; this is the user's
+  // expand/collapse choice (kept on the message, like every other fold).
+  bool bubble_open = false;
   bool streaming = false;
   // Reasoning text, when the provider returned it (or a stored turn carries it).
   // Rendered as a foldable block BEFORE the answer: it is context, not the

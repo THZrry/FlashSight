@@ -614,13 +614,44 @@ class WhaleDom : public IDom {
 
   // ---- appearance ---------------------------------------------------------
 
+  // User stylesheet: one <style id="fs-user-css"> in <head>, replaced in place.
+  void set_user_css(const std::string& css) override {
+    whaleui_dom_element_t* head = whaleui_dom_head(doc_);
+    if (!head) return;
+    whaleui_dom_element_t* st =
+        whaleui_dom_get_element_by_id(doc_, "fs-user-css");
+    if (!st) {
+      st = whaleui_dom_create_element(doc_, "style");
+      if (!st) return;
+      whaleui_dom_set_attribute(st, "id", "fs-user-css");
+      whaleui_dom_append_child(head, st);
+    }
+    whaleui_dom_set_text(st, css.c_str());
+  }
+
   void set_appearance(const Appearance& a) override {
     whaleui_dom_element_t* root = whaleui_dom_document_element(doc_);
     if (!root) return;
     // The stylesheet is variable-driven and reads these off :root, so this is
-    // the whole theming surface (see the web/style.css header).
+    // the whole theming surface (see the web/css/tokens.css header).
+    //
+    // WHALEUI'S OWN CHROME MUST FOLLOW THE SAME CHOICE. This used to only read
+    // `whaleui_app_resolved_theme`, which is fixed at app creation and was set
+    // to SYSTEM once at startup - so picking 深色 in settings repainted the page
+    // but left the native title bar / scrollbars / controls light ("WhaleUI 深色
+    // 模式需要手动开启同步系统"). Push the choice into WhaleUI here instead.
+    whaleui_theme_t want_theme = WHALEUI_THEME_SYSTEM;
+    if (a.mode == "dark") want_theme = WHALEUI_THEME_DARK;
+    else if (a.mode == "light") want_theme = WHALEUI_THEME_LIGHT;
+    if (app_ && whaleui_app_get_theme(app_) != want_theme) {
+      whaleui_app_set_theme(app_, want_theme);
+    }
+    // "auto" re-resolves against the OS now: the library only detects the
+    // system scheme at creation, so a window that stayed open across a
+    // light/dark switch would otherwise keep the old scheme forever.
     std::string mode = a.mode;
     if (mode != "light" && mode != "dark") {
+      if (app_) whaleui_app_set_theme(app_, WHALEUI_THEME_SYSTEM);
       mode = whaleui_app_resolved_theme(app_) == WHALEUI_THEME_DARK ? "dark"
                                                                    : "light";
     }
@@ -647,6 +678,8 @@ class WhaleDom : public IDom {
     }
     whaleui_dom_set_attribute(root, "class", classes.c_str());
     whaleui_dom_set_attribute(root, "data-mode", mode.c_str());
+    whaleui_dom_set_attribute(root, "data-style",
+                              a.style.empty() ? "classic" : a.style.c_str());
     // Tab placement is a layout switch (horizontal strip vs vertical side
     // strip), so it is an attribute on the root, like the mode.
     if (!a.tabs.empty()) {

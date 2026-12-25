@@ -1,0 +1,109 @@
+/* theme-modern.css - open, airy, editorial. The reference is the current
+ * generation of agent UIs (DeepSeek / Codex style): a wide reading column, no
+ * boxes around content, generous line height, monochrome surfaces where the
+ * accent is used for ONE thing at a time, and fully rounded pills for controls.
+ *
+ * Like the other themes it is tokens + a handful of structural overrides; the
+ * component CSS in base.css stays the single source of layout truth.
+ */
+:root[data-style="modern"] {
+  --radius: 14px;
+  --radius-sm: 10px;
+  --border-w: 0px;
+  --shadow-1: none;
+  --shadow-2: 0 8px 28px rgba(0, 0, 0, .18);
+  --bubble-radius: 18px;
+  --pad-row: 12px 16px;
+  --gap-section: 34px;
+  --font-size-base: 14.5px;
+  --line-height: 1.72;
+}
+
+/* Modern light: near-white surfaces, no borders, colour only on the accent. */
+:root[data-style="modern"],
+:root[data-style="modern"][data-mode="light"] {
+  --bg: #fdfdfe;
+  --panel: #ffffff;
+  --panel-2: #ffffff;
+  --panel-3: #f6f7f9;
+  --border: transparent;
+  --border-strong: #e6e8ee;
+  --text: #141519;
+  --text-dim: #5f6370;
+  --text-faint: #9aa0ac;
+  --accent: #111318;
+  --accent-hover: #2a2d36;
+  --accent-soft: #f0f1f5;
+  --accent-text: #ffffff;
+  --sel: #e9ebf2;
+  --hover: rgba(20, 21, 25, .04);
+  --active: rgba(20, 21, 25, .08);
+  --titlebar: #ffffff;
+  --code-bg: #f5f6f9;
+  --code-text: #24292f;
+}
+
+/* Modern dark: true black-ish canvas, text-led, one high-contrast accent. */
+:root[data-style="modern"][data-mode="dark"] {
+  --bg: #0e0f11;
+  --panel: #141519;
+  --panel-2: #191b20;
+  --panel-3: #101114;
+  --border: transparent;
+  --border-strong: #262a31;
+  --text: #f2f3f6;
+  --text-dim: #a3a8b4;
+  --text-faint: #727884;
+  --accent: #f2f3f6;
+  --accent-hover: #ffffff;
+  --accent-soft: #1d2027;
+  --accent-text: #0e0f11;
+  --sel: #262b34;
+  --hover: rgba(255, 255, 255, .05);
+  --active: rgba(255, 255, 255, .09);
+  --titlebar: #0e0f11;
+  --code-bg: #121317;
+}
+
+/* ---- structure: no boxes, more air ------------------------------------- */
+
+/* A wide reading column with a real line height - the whole point of this
+   look. The composition stays centred because .history-inner already is. */
+:root[data-style="modern"] .history-inner { max-width: 62%; gap: 34px; }
+:root[data-style="modern"] .msg.assistant .article,
+:root[data-style="modern"] .msg.user .bubble,
+:root[data-style="modern"] .md-p,
+:root[data-style="modern"] .md-ul,
+:root[data-style="modern"] .md-ol { line-height: var(--line-height); }
+
+/* The user bubble loses its box: a tinted slab reads as "input", not "speech". */
+:root[data-style="modern"] .msg.user .bubble {
+  background: var(--panel-3);
+  border: 0;
+  border-radius: var(--bubble-radius);
+  padding: 12px 16px;
+}
+
+/* Panels and the composer are surfaces, not bordered boxes. */
+:root[data-style="modern"] .proj-card,
+:root[data-style="modern"] .side-panel,
+:root[data-style="modern"] .composer,
+:root[data-style="modern"] .todo-float,
+:root[data-style="modern"] .settings-body {
+  border-width: 0;
+  box-shadow: none;
+}
+:root[data-style="modern"] .composer {
+  background: var(--panel-3);
+  border-radius: 20px;
+  padding: 10px 14px;
+}
+
+/* Controls are pills. */
+:root[data-style="modern"] .mini-btn,
+:root[data-style="modern"] .icon-text-btn,
+:root[data-style="modern"] .choice,
+:root[data-style="modern"] .ptab { border-radius: 999px; }
+
+/* Tabs read as text with an underline, not as chips. */
+:root[data-style="modern"] .tab.active { background: transparent; }

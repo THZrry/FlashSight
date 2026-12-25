@@ -1,0 +1,61 @@
+/* min.css - the SAFETY NET. Loaded before base.css so every rule here can be
+ * overridden, but if a user stylesheet replaces base.css and leaves something
+ * uncovered, the app still lays out and still has readable colours.
+ *
+ * Keep it small: only what makes the shell usable - the flex skeleton, text
+ * colour, the bubbles, buttons and inputs. No decoration.
+ */
+html, body { height: 100%; margin: 0; }
+body {
+  font-family: var(--font, system-ui, sans-serif);
+  font-size: var(--font-size, 13.5px);
+  color: var(--text, #16181d);
+  background: var(--bg, #f4f5f7);
+}
+#fs-root, .window { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.page-slot { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.page { flex: 1; display: flex; min-height: 0; }
+.session-page { flex-direction: column; }
+.session-top { flex: 1; display: flex; min-height: 0; }
+.session-mid { flex: 1; display: flex; min-height: 0; min-width: 0; }
+.session-center { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.history { flex: 1; overflow-y: auto; min-height: 0; }
+.history-inner { display: flex; flex-direction: column; gap: 18px; }
+.side-panel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.side-body { flex: 1; overflow-y: auto; min-height: 0; }
+.msg { width: 100%; }
+.msg.user { display: flex; flex-direction: column; align-items: flex-end; }
+.msg.user .bubble {
+  background: var(--accent-soft, #e8effd);
+  color: var(--text, #16181d);
+  border-radius: var(--bubble-radius, 10px);
+  padding: 8px 12px;
+  max-width: 78%;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg.assistant .article { padding: 0 2px; }
+.msg.system { text-align: center; color: var(--text-faint, #8b909c); }
+.composer { display: flex; flex-direction: column; gap: 6px; }
+.composer textarea.text-area { width: 100%; resize: none; }
+.composer-tools { display: flex; align-items: center; gap: 6px; }
+button, .mini-btn, .icon-btn { cursor: pointer; font: inherit; }
+button { color: inherit; }
+input, textarea, select {
+  font: inherit; color: var(--text, #16181d);
+  background: var(--panel-2, #fff);
+  border: 1px solid var(--border, #e2e4e9);
+  border-radius: var(--radius-sm, 4px);
+  padding: 5px 8px;
+}
+.tool-block, .work-body { min-width: 0; }
+.tb-body { white-space: pre-wrap; word-break: break-word; overflow-x: auto; }
+.tabs { display: flex; align-items: center; gap: 4px; }
+.tab { padding: 4px 10px; cursor: pointer; }
+.side-add-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+.settings-cols { flex: 1; display: flex; min-height: 0; }
+.settings-nav { flex: none; overflow-y: auto; }
+.settings-body { flex: 1; overflow-y: auto; min-width: 0; }
+.hidden { display: none; }
+.grow { flex: 1 1 auto; }
+.dim { color: var(--text-dim, #5c6270); }

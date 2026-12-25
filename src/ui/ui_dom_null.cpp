@@ -382,7 +382,12 @@ void NullDom::set_appearance(const Appearance& a) {
                         "palette=" + a.palette + " mode=" + a.mode +
                             " font=" + a.font + " mono=" + a.mono +
                             " size=" + std::to_string(a.font_size) +
-                            " tabs=" + a.tabs});
+                            " tabs=" + a.tabs + " style=" + a.style});
+}
+
+void NullDom::set_user_css(const std::string& css) {
+  user_css_ = css;
+  calls_.push_back(Call{"set_user_css", 0, "bytes=" + std::to_string(css.size())});
 }
 
 std::string NullDom::dump() const {

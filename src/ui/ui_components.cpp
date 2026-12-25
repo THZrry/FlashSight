@@ -726,7 +726,28 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
   }
   if (m.role == "user") {
     // user input: pure bubble, no name, no extras
-    wrap.add(el("div", "bubble").text(m.text));
+    //
+    // A LONG PASTE FOLDS. A pasted log or a stack trace filled the whole
+    // viewport and buried the answer; the bubble now clamps at 8 lines with an
+    // explicit expand control, and the state lives on the message (the same
+    // place every other fold in this renderer keeps it).
+    size_t bubble_lines = 1;
+    for (size_t i = 0; i < m.text.size(); ++i) {
+      if (m.text[i] == '\n') ++bubble_lines;
+    }
+    const bool long_bubble = bubble_lines > 8;
+    const bool bubble_open = m.bubble_open;
+    H buf = el("div", long_bubble && !bubble_open ? "bubble folded" : "bubble");
+    buf.text(m.text);
+    wrap.add(buf);
+    if (long_bubble && on_tool_toggle) {
+      H fold = el("button", "bubble-fold-btn");
+      fold.attr("type", "button");
+      fold.text(bubble_open ? tr("收起") : tr("展开全部"));
+      EventFn cb = on_tool_toggle;
+      fold.on(EventKind::kClick, [cb](const std::string&) { cb("bubble"); });
+      wrap.add(fold);
+    }
     H meta = el("div", "meta");
     if (!m.time.empty()) meta.add(el("span", "time").text(m.time));
     // 编辑并重发. A user turn is where a do-over starts, so the action belongs on

@@ -1,0 +1,24 @@
+/* theme-classic.css - the built-in look: neutral greys, one accent, small radii,
+ * hairline borders, quiet shadows. This is what an unset `data-style` gets.
+ *
+ * A theme only overrides TOKENS (colours, radii, shadows, spacing). Component
+ * rules live in base.css and never mention a literal colour, so a theme cannot
+ * leave half the app on the old palette.
+ */
+:root,
+:root[data-style="classic"] {
+  --radius: 6px;
+  --radius-sm: 4px;
+  --border-w: 1px;
+  --shadow-1: 0 1px 2px rgba(16, 18, 24, .06);
+  --shadow-2: 0 4px 14px rgba(16, 18, 24, .10);
+  --bubble-radius: 10px;
+  --pad-row: 8px 12px;
+  --gap-section: 22px;
+}
+
+:root[data-mode="dark"],
+:root[data-style="classic"][data-mode="dark"] {
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow-2: 0 4px 16px rgba(0, 0, 0, .5);
+}

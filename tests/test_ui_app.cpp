@@ -4452,7 +4452,8 @@ FS_TEST(uiapp_usage_panel_uses_real_session_usage) {
 }
 
 // No reported window (the endpoint does not list context_length) => the level
-// stays unknown rather than being estimated from the model name.
+// is 0%, not an estimate. Compaction reads the SAME number, so a guessed value
+// could fold history nobody asked to fold.
 FS_TEST(uiapp_context_level_needs_a_reported_window) {
   NullDom dom;
   AppState st = AppState::make();
@@ -4474,11 +4475,10 @@ FS_TEST(uiapp_context_level_needs_a_reported_window) {
   app.update([](AppState& s) { seed_session(s, "sess_a"); s.model = "some-model"; });
   app.load_session_usage("sess_a");
   EXPECT_TRUE(app.state().session_usage_loaded);
-  EXPECT_EQ(app.state().context_pct, -1);
-  // The panel renders the placeholder, not a percentage.
+  EXPECT_EQ(app.state().context_pct, 0);
+  // 0% is shown as a real number, not a placeholder and not a made-up 20%.
   std::string d = dom.dump();
   EXPECT_TRUE(d.find("上下文水位") != std::string::npos);
-  EXPECT_TRUE(d.find("—") != std::string::npos);
   EXPECT_TRUE(d.find("20%") == std::string::npos);
 }
 
@@ -6601,32 +6601,43 @@ FS_TEST(uiapp_next_round_note_is_not_a_panel_kind) {
   EXPECT_TRUE(dom.dump().find("下一轮备注") == std::string::npos);
 }
 
-// 输入过长折叠：超过 8 行时 textarea 带 long-input（滚 + 展开/收起按钮），
-// 8 行以内保持自然高度。
-FS_TEST(uiapp_long_input_is_marked_for_folding) {
+// 气泡折叠：超过 8 行的用户气泡折叠 + 展开/收起；输入框永远自然增长。
+FS_TEST(uiapp_long_user_bubble_folds_and_expands) {
   NullDom dom;
   AppState st = AppState::make();
   UiApp app(dom, st, nullptr);
   app.mount();
-  // Exactly 8 lines = 7 newlines: still natural height.
+  app.update([&](AppState& s) {
+    seed_session(s, "sess_a");
+    comp::ChatMsg m;
+    m.role = "user";
+    m.text = "short";
+    s.messages.push_back(m);
+  });
+  // A short bubble gets no fold control.
+  EXPECT_TRUE(dom.dump().find("bubble-fold-btn") == std::string::npos);
+  EXPECT_TRUE(dom.dump().find("bubble folded") == std::string::npos);
+  // 8 lines = 7 newlines: still natural.
   std::string eight;
   for (int i = 0; i < 7; ++i) eight += "line\n";
   eight += "line";
-  app.update([&](AppState& s) {
-    seed_session(s, "sess_a");
-    s.session_input = eight;
-  });
-  EXPECT_TRUE(dom.dump().find("long-input") == std::string::npos);
-  EXPECT_TRUE(dom.dump().find("input-fold-btn") == std::string::npos);
+  app.update([&](AppState& s) { s.messages[0].text = eight; });
+  EXPECT_TRUE(dom.dump().find("bubble folded") == std::string::npos);
+  // 25 lines folds, with an explicit expand control.
   std::string many;
   for (int i = 0; i < 25; ++i) many += "line\n";
-  app.update([&](AppState& s) { s.session_input = many; });
-  EXPECT_TRUE(dom.dump().find("long-input") != std::string::npos);
-  // The fold control offers to expand, and expanding drops the fold class.
+  app.update([&](AppState& s) { s.messages[0].text = many; });
+  EXPECT_TRUE(dom.dump().find("bubble folded") != std::string::npos);
+  EXPECT_TRUE(dom.dump().find("bubble-fold-btn") != std::string::npos);
   EXPECT_TRUE(dom.dump().find("展开全部") != std::string::npos);
-  app.update([&](AppState& s) { s.input_expanded = true; });
-  EXPECT_TRUE(dom.dump().find("long-input expanded") != std::string::npos);
+  // Expanding drops the fold class and offers to collapse again.
+  app.update([&](AppState& s) { s.messages[0].bubble_open = true; });
+  EXPECT_TRUE(dom.dump().find("bubble folded") == std::string::npos);
   EXPECT_TRUE(dom.dump().find("收起") != std::string::npos);
+  // The INPUT BOX is never clamped: a long draft keeps its natural height.
+  app.update([&](AppState& s) { s.session_input = many; });
+  EXPECT_TRUE(dom.dump().find("long-input") == std::string::npos);
+  EXPECT_TRUE(dom.dump().find("input-fold-btn") == std::string::npos);
 }
 
 // 右键菜单：在选中内容上右键 -> 菜单多出「复制选中内容」，点它走带样式的

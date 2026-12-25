@@ -128,14 +128,35 @@ std::string inline_font(const std::string& fa_css, const std::string& woff2) {
   return out;
 }
 
+// The stylesheet is SPLIT (web/css): tokens -> fallback -> components -> themes.
+// Order matters: tokens define the variables, min.css is the safety net,
+// base.css is the real component CSS, and every theme file is emitted as its
+// own <style data-theme="..."> so switching a theme is one attribute flip.
 std::string shell_html() {
-  std::string css = asset("style.css");
+  std::string css;
+  const char* kParts[] = {"css/tokens.css", "css/min.css", "css/base.css"};
+  for (size_t i = 0; i < sizeof(kParts) / sizeof(kParts[0]); ++i) {
+    std::string part = asset(kParts[i]);
+    if (part.empty()) {
+      std::fprintf(stderr, "warning: %s missing from the embedded assets\n", kParts[i]);
+      continue;
+    }
+    css += part;
+    css += "\n";
+  }
+  // Themes: each gets a data-theme attribute so the adapter can enable one.
+  const char* kThemes[] = {"classic", "material", "modern"};
+  for (size_t i = 0; i < sizeof(kThemes) / sizeof(kThemes[0]); ++i) {
+    std::string rel = std::string("css/theme-") + kThemes[i] + ".css";
+    std::string part = asset(rel.c_str());
+    if (part.empty()) continue;
+    css += "/* theme:" + std::string(kThemes[i]) + " */\n";
+    css += part;
+    css += "\n";
+  }
   std::string fa = inline_font(asset("icons/fa-subset.css"),
                                asset("icons/fa-solid-900.woff2"));
   std::string icons = asset("icons/icons.css");
-  if (css.empty()) {
-    std::fprintf(stderr, "warning: style.css missing from the embedded assets\n");
-  }
   std::string html;
   html += "<!DOCTYPE html><html><head><meta charset=\"utf-8\">";
   html += "<title>FlashSight</title><style>";

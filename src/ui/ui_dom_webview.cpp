@@ -1051,12 +1051,23 @@ const char* kGlueJs = R"JS(
           }).catch(function () {});
         })();
         return;
+      case 'userCss': {
+        var st = document.getElementById('fs-user-css');
+        if (!st) {
+          st = document.createElement('style');
+          st.id = 'fs-user-css';
+          document.head.appendChild(st);
+        }
+        st.textContent = a;
+        return;
+      }
       case 'appearance': {
         var root = document.documentElement;
         var parts = b.split('\u001f');
         var pal = a, mode = parts[0] || 'auto', font = parts[1] || '';
         var mono = parts[2] || '', size = parseInt(parts[3], 10) || 0;
         var tabs = parts[4] || 'top', hl = parts[5] || '1';
+        var style = parts[6] || 'classic';
         if (mode === 'auto' || !mode) {
           mode = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
                  ? 'dark' : 'light';
@@ -1069,6 +1080,7 @@ const char* kGlueJs = R"JS(
         if (pal && pal !== 'default') cls.push('palette-' + pal);
         root.className = cls.join(' ');
         root.setAttribute('data-mode', mode);
+        root.setAttribute('data-style', style);
         root.setAttribute('data-tabs', tabs);
         root.setAttribute('data-code-highlight', hl === '1' ? '1' : '0');
         root.style.setProperty('--font-user', font ? ('"' + font + '", var(--font-base)') : '');
@@ -2152,8 +2164,12 @@ class WebViewDom : public IDom {
   void set_appearance(const Appearance& a) override {
     std::string packed = a.mode + "\x1f" + a.font + "\x1f" + a.mono + "\x1f" +
                          std::to_string(a.font_size) + "\x1f" + a.tabs + "\x1f" +
-                         (a.code_highlight ? "1" : "0");
+                         (a.code_highlight ? "1" : "0") + "\x1f" + a.style;
     call("appearance", 0, 0, a.palette, packed);
+  }
+
+  void set_user_css(const std::string& css) override {
+    call("userCss", 0, 0, css, std::string());
   }
 
   // ---- root / identity ---------------------------------------------------

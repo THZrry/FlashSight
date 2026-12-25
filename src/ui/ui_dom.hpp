@@ -468,6 +468,10 @@ class IDom {
   struct Appearance {
     std::string palette;     // palette name ("default", "slate", ...)
     std::string mode;        // "auto" | "light" | "dark"
+    // Which stylesheet theme is active (classic | material | modern). Written as
+    // `data-style` on the root, so a theme is a pure CSS override and switching
+    // one is an attribute flip - no rebuild, no reload.
+    std::string style;
     std::string font;        // UI font family ("" = built-in stack)
     std::string mono;        // monospace family ("" = built-in stack)
     int font_size = 0;       // px (0 = built-in size)
@@ -478,6 +482,11 @@ class IDom {
     std::string tabs;        // "top" | "left"
   };
   virtual void set_appearance(const Appearance& a) { (void)a; }
+
+  // User stylesheets (every *.css under <data root>/css/). Injected as the LAST
+  // <style> in <head>, so a user sheet overrides any built-in theme by cascade
+  // order. Called again whenever the files change (hot swap).
+  virtual void set_user_css(const std::string& css) { (void)css; }
 
   // --- root container the app renders into ---
   virtual Node root() = 0;
@@ -538,8 +547,11 @@ class NullDom : public IDom {
   void copy_text(const std::string& text) override;
   void play_animation(Node node, const std::string& cls) override;
   void set_appearance(const Appearance& a) override;
+  void set_user_css(const std::string& css) override;
   // test hook: the last appearance the app applied
   const Appearance& appearance_for_test() const { return appearance_; }
+  // test hook: the last user stylesheet the app injected
+  const std::string& user_css_for_test() const { return user_css_; }
   // test hook: run every pending scheduled callback (tests have no timers)
   void run_scheduled_for_test() {
     std::vector<std::function<void()> > pending = scheduled_;
@@ -672,6 +684,7 @@ class NullDom : public IDom {
   WindowCaps window_caps_;
   std::vector<WindowAction> window_actions_;
   Appearance appearance_;
+  std::string user_css_;
   // test hook: the node the app treats as focused
   uint64_t focused_for_test_ = 0;
   // test hook: whether copy_selection() should report a live selection
