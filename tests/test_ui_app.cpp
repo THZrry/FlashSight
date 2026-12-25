@@ -1425,6 +1425,16 @@ FS_TEST(uiapp_appearance_applies_to_dom) {
   app.set_setting("ui.theme", "light");
   EXPECT_EQ(dom.appearance_for_test().mode, std::string("light"));
   EXPECT_EQ(dom.appearance_for_test().palette, std::string("default"));
+  // The stylesheet theme is its own setting and reaches the adapter as
+  // `style` (data-style on the root), so switching one is an attribute flip.
+  EXPECT_EQ(dom.appearance_for_test().style, std::string("classic"));
+  app.set_setting("ui.style", "modern");
+  EXPECT_EQ(dom.appearance_for_test().style, std::string("modern"));
+  app.set_setting("ui.style", "material");
+  EXPECT_EQ(dom.appearance_for_test().style, std::string("material"));
+  // An unknown value falls back to classic rather than leaving no theme on.
+  app.set_setting("ui.style", "nonsense");
+  EXPECT_EQ(dom.appearance_for_test().style, std::string("classic"));
 }
 
 // Switching a settings section must animate the new section in. The body is
