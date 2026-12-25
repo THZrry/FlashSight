@@ -69,7 +69,7 @@ FsResult UsageStore::record(const Json& row) {
   return FsResult::success();
 }
 
-// One-time scan of the log, then a map lookup per call.
+// One-time scan of the log's TAIL, then a map lookup per call.
 //
 // The water level only needs the most recent row WITH `in` for a session, so the
 // scan is a single pass that overwrites as it goes. `cache_loaded_` means "we
@@ -77,15 +77,52 @@ FsResult UsageStore::record(const Json& row) {
 // record(). A row written by ANOTHER INSTANCE is not picked up until the next
 // process start - acceptable, because the water level is a display/compaction
 // hint and the compaction decision also re-reads the real usage when it matters.
+//
+// TAIL ONLY. calls.jsonl grows without bound (20 MB on this machine) and the
+// old full scan parsed every line at startup - that is a big part of the
+// reported "启动要等 30 秒". A session that is actually being sent to has a row
+// near the end of the file; a session with no row in the tail returns 0 and the
+// loop estimates from its history instead (which is what it did before the
+// cache existed).
 void UsageStore::ensure_last_cache() const {
   if (cache_loaded_) return;
-  std::vector<Json> lines;
-  uint64_t bad = 0;
-  read_jsonl(calls_file_.string(), &lines, &bad);
-  for (auto& j : lines) {
-    std::string sid = jsonutil::get<std::string>(j, "sid", "");
-    int64_t in = jsonutil::get_int(j, "in", 0);
-    if (!sid.empty() && in > 0) last_in_cache_[sid] = in;
+  const size_t kTailBytes = 512 * 1024;
+  std::ifstream ifs(calls_file_.string(), std::ios::binary);
+  if (!ifs) {
+    cache_loaded_ = true;
+    return;
+  }
+  ifs.seekg(0, std::ios::end);
+  const std::streamoff size = ifs.tellg();
+  std::streamoff from = size > static_cast<std::streamoff>(kTailBytes)
+                            ? size - static_cast<std::streamoff>(kTailBytes)
+                            : 0;
+  ifs.seekg(from, std::ios::beg);
+  std::string chunk;
+  chunk.resize(static_cast<size_t>(size - from));
+  ifs.read(&chunk[0], static_cast<std::streamsize>(chunk.size()));
+  chunk.resize(static_cast<size_t>(ifs.gcount()));
+  // A tail cut can land mid-line: drop the first (partial) line unless we read
+  // from the very beginning.
+  size_t pos = 0;
+  if (from > 0) {
+    size_t nl = chunk.find('\n');
+    pos = (nl == std::string::npos) ? chunk.size() : nl + 1;
+  }
+  while (pos < chunk.size()) {
+    size_t nl = chunk.find('\n', pos);
+    if (nl == std::string::npos) nl = chunk.size();
+    std::string line = chunk.substr(pos, nl - pos);
+    pos = nl + 1;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty()) continue;
+    try {
+      Json j = Json::parse(line);
+      std::string sid = jsonutil::get<std::string>(j, "sid", "");
+      int64_t in = jsonutil::get_int(j, "in", 0);
+      if (!sid.empty() && in > 0) last_in_cache_[sid] = in;
+    } catch (...) {
+    }
   }
   cache_loaded_ = true;
 }

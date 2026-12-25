@@ -430,9 +430,14 @@ Json SessionFileStore::search_turns(const std::string& sid,
     for (size_t t = 0; t < part.size(); ++t) {
       const Json& turn = part[t];
       if (!turn.is_object()) continue;
-      // The fields a user might remember: their own text, the answer, and the
-      // reasoning/interim notes. Everything else is tool payload noise.
-      const char* kFields[] = {"userText", "text", "title"};
+      // The fields a user might remember: their own text and the answer.
+      //
+      // The stored turn keeps the question in `promptRaw` and the answer in
+      // `streamSummary`; searching `userText`/`text` (which exist on NO stored
+      // turn) made every content search come back empty - the reported “搜索
+      // 功能失效”. The old names stay as a fallback for an early-format session.
+      const char* kFields[] = {"promptRaw", "streamSummary", "userText", "text",
+                               "title"};
       for (size_t f = 0; f < sizeof(kFields) / sizeof(kFields[0]); ++f) {
         std::string v = jsonutil::get<std::string>(turn, kFields[f], "");
         if (v.empty()) continue;
@@ -449,8 +454,10 @@ Json SessionFileStore::search_turns(const std::string& sid,
                          (e < v.size() ? std::string("…") : std::string());
         Json hit = Json::object();
         hit["turnIndex"] = from + static_cast<int64_t>(t);
-        hit["role"] = std::string(kFields[f]) == "text" ? std::string("assistant")
-                                                          : std::string("user");
+        const std::string field = kFields[f];
+        const bool answer =
+            field == "streamSummary" || field == "text";
+        hit["role"] = answer ? std::string("assistant") : std::string("user");
         hit["excerpt"] = ex;
         hits.push_back(hit);
         if (static_cast<int>(hits.size()) >= max_hits) return hits;

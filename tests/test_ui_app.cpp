@@ -1008,7 +1008,11 @@ FS_TEST(uiapp_side_add_page_lists_kinds) {
   EXPECT_TRUE(dump_has(dom, "side-add"));
   EXPECT_TRUE(dump_has(dom, "添加面板"));
   EXPECT_TRUE(dump_has(dom, "项目文件树"));          // each kind explains itself
-  EXPECT_TRUE(dump_has(dom, "文件内容"));            // preview is its own panel
+  // A kind that NEEDS an argument (a subagent id, a file path) cannot be added
+  // from the picker: choosing it opened an empty panel with no way to fill it
+  // in, which the user reported as "这两个入口没有作用".
+  EXPECT_TRUE(!dump_has(dom, "文件内容"));
+  EXPECT_TRUE(!dump_has(dom, "单个子代理的完整记录"));
   // Trigger-opened panels are NOT in the picker any more: a subagent record, a
   // preview, an ops log and a tool-call list appear on their own when they have
   // content, so listing them made the picker a catalogue of things nobody would
@@ -1496,16 +1500,17 @@ FS_TEST(uiapp_settings_page) {
   // every nav entry must render its own body (nav key == body branch).
   // 常规 is 界面显示 + 会话行为 (UI behaviour); 上下文 was dropped entirely and
   // MCP/Skill are two pages now. 浏览器控制 is gone: nothing drove a browser, so
-  // every switch on that page was inert.
-  const char* sec_keys[] = {"general", "appearance", "computer",
+  // every switch on that page was inert. 截图 moved under 权限 (it gates the
+  // model's screenshot tool).
+  const char* sec_keys[] = {"general", "appearance",
                             "providers", "session_defaults",
                             "model_prefs", "subagents", "mcp", "skills", "memory",
-                            "network", "terminal", "files", "environment",
-                            "shortcuts", "about"};
-  const char* sec_text[] = {"界面显示", "主题", "截图",
+                            "network", "terminal", "files", "computer",
+                            "environment", "shortcuts", "about"};
+  const char* sec_text[] = {"界面显示", "主题",
                             "Endpoint", "会话默认",
                             "输出语言", "并行上限", "手动导入", "搜索 Skill", "长期记忆",
-                            "网络总开关", "重新探测", "自动 git init",
+                            "网络总开关", "重新探测", "自动 git init", "截图",
                             "自动探测", "发送 / 换行", "版本"};
   for (size_t i = 0; i < sizeof(sec_keys) / sizeof(sec_keys[0]); ++i) {
     std::string key = sec_keys[i];
@@ -6596,26 +6601,32 @@ FS_TEST(uiapp_next_round_note_is_not_a_panel_kind) {
   EXPECT_TRUE(dom.dump().find("下一轮备注") == std::string::npos);
 }
 
-// 输入过长折叠：超过 10 行时 textarea 带 long-input（滚动 + 可见提示），
-// 10 行以内保持自然高度。
+// 输入过长折叠：超过 8 行时 textarea 带 long-input（滚 + 展开/收起按钮），
+// 8 行以内保持自然高度。
 FS_TEST(uiapp_long_input_is_marked_for_folding) {
   NullDom dom;
   AppState st = AppState::make();
   UiApp app(dom, st, nullptr);
   app.mount();
-  // Exactly 10 lines = 9 newlines: still natural height.
-  std::string ten;
-  for (int i = 0; i < 9; ++i) ten += "line\n";
-  ten += "line";
+  // Exactly 8 lines = 7 newlines: still natural height.
+  std::string eight;
+  for (int i = 0; i < 7; ++i) eight += "line\n";
+  eight += "line";
   app.update([&](AppState& s) {
     seed_session(s, "sess_a");
-    s.session_input = ten;
+    s.session_input = eight;
   });
   EXPECT_TRUE(dom.dump().find("long-input") == std::string::npos);
+  EXPECT_TRUE(dom.dump().find("input-fold-btn") == std::string::npos);
   std::string many;
   for (int i = 0; i < 25; ++i) many += "line\n";
   app.update([&](AppState& s) { s.session_input = many; });
   EXPECT_TRUE(dom.dump().find("long-input") != std::string::npos);
+  // The fold control offers to expand, and expanding drops the fold class.
+  EXPECT_TRUE(dom.dump().find("展开全部") != std::string::npos);
+  app.update([&](AppState& s) { s.input_expanded = true; });
+  EXPECT_TRUE(dom.dump().find("long-input expanded") != std::string::npos);
+  EXPECT_TRUE(dom.dump().find("收起") != std::string::npos);
 }
 
 // 右键菜单：在选中内容上右键 -> 菜单多出「复制选中内容」，点它走带样式的

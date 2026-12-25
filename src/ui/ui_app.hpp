@@ -305,6 +305,8 @@ struct SessionView {
   int64_t hist_anchor_uid = 0;  // top message (see AppState::hist_anchor_uid)
   bool hist_follow = true;  // pinned to the end (see AppState::hist_follow)
   std::string session_input;
+  // 输入框超过 8 行时折叠到 8 行，用户可展开看全部。展开状态跟着会话走。
+  bool input_expanded = false;
   std::string edit_turn_id;  // see AppState::edit_turn_id
   std::vector<std::string> attachments;
   // 空 = 还没选模型。凭空给一个 gpt-4o-mini 会让人以为它已经配好且能用，而

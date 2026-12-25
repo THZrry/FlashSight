@@ -1247,7 +1247,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   width: 100%;
   max-width: 50%;
   margin: 0 auto;
-  display: flex; flex-direction: column; gap: 18px;
+  display: flex; flex-direction: column; gap: 26px;
 }
 @container (max-width: 1119px) {
   .history-inner { max-width: calc(100% - 20px); }
@@ -2435,19 +2435,41 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
      expects it (under the transcript, above the panel edge) instead of scrolling
      away with the content. It is the LAST child of the body, so a follow-up's new
      messages append ABOVE it. */
-  display: flex; align-items: flex-end; gap: 4px;
+  display: flex; align-items: flex-end; gap: 6px;
   flex: none;
   position: sticky; bottom: 0;
   z-index: 2;
-  margin-top: 4px;
-  padding-top: 6px;
-  background: var(--bg);
+  margin: 8px -10px -10px;   /* bleed to the panel edges: it is a composer, not a row */
+  padding: 10px 10px 10px;
+  background: var(--panel);
   border-top: 1px solid var(--border);
 }
+/* Same shape as the main composer: a bordered box holding the textarea, with the
+   send control beside it. A bare textarea + icon button in the sidebar read as
+   "a stray box floating in the middle" because it had neither the border nor the
+   panel surface the conversation's input has. */
 .sa-steer .text-area {
-  flex: 1 1 auto; min-width: 0; font-size: 12px;
-  min-height: 56px; max-height: 200px; resize: vertical;
+  flex: 1 1 auto; min-width: 0; font-size: 12.5px;
+  min-height: 40px; max-height: 160px; resize: none;
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  line-height: 1.5;
 }
+.sa-steer .text-area:focus {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.sa-steer .icon-btn {
+  flex: none;
+  width: 30px; height: 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--panel-2);
+  color: var(--text-dim);
+}
+.sa-steer .icon-btn:hover { color: var(--accent); border-color: var(--accent); }
 
 /* A nested subagent card: indent + a guide line, like a nested markdown list.
    The line runs down the left edge so a child reads as belonging to the card
@@ -2630,16 +2652,31 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   outline: none; box-shadow: none; padding: 0;
   font-family: var(--font); font-size: 13.5px; color: var(--text);
 }
-/* 输入过长时折叠：最多 10 行，其余默认折叠、手动展开。
-   max-height 已经是 6 行的视觉上限；这里把"超过 10 行"的判定交给 JS-free 的
-   field-sizing + overflow，并给折叠态一个明确的可见提示（底部阴影），
-   否则用户不知道下面还有内容。 */
+/* 输入超过 8 行折叠到 8 行，其余滚动；展开时回到自然高度。
+   判定在 app 里（只有它知道行数），这里只负责折叠态的高度。 */
 .composer textarea.text-area.long-input {
-  max-height: calc(13.5px * 1.5 * 10 + 8px);
+  max-height: calc(13.5px * 1.5 * 8 + 8px);
   overflow-y: auto;
   border-bottom: 2px solid var(--accent);
   padding-bottom: 4px;
 }
+.composer textarea.text-area.long-input.expanded {
+  max-height: 60vh;
+  border-bottom-color: transparent;
+}
+.input-fold-btn {
+  align-self: flex-end;
+  margin-top: -2px;
+  padding: 0 6px;
+  height: 20px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.input-fold-btn:hover { color: var(--text); }
 .composer textarea.text-area:focus {
   outline: none; border-color: transparent; box-shadow: none;
 }
@@ -3282,17 +3319,43 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
    control across the whole window; anything that is wide by nature (section
    headings, hints, action rows, lists, and the pages that bring their own
    multi-column layout) spans the full row and is unaffected. */
+/* The settings body lives in its own relative box so a section switch is a
+   real two-view transition: the leaving body is pinned over the incoming one
+   (absolute, inset 0) and fades out while the new one enters. Without it both
+   bodies sat side by side in the flex row and the page jumped. */
+.settings-content { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+/* A leaving section is pinned over the incoming one for its fade-out; in flow
+   both would each take half the column and the page would jump. */
+.settings-content > .exiting { position: absolute; inset: 0; }
 .settings-body {
-  flex: 1; padding: 20px 26px; overflow: auto; max-width: 1180px;
+  flex: 1; padding: 22px 26px 48px; overflow: auto; max-width: 1180px;
+  height: 100%;
+  /* CENTRED in the space the nav leaves. A form pinned to the left of a wide
+     window left half the screen empty and read as cramped. */
+  margin: 0 auto;
+  width: 100%;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
   column-gap: 30px;
+  row-gap: 4px;
   align-content: start;
 }
 .settings-body > * { grid-column: 1 / -1; }
 /* only the plain label+control rows pair up */
 .settings-body > .field { grid-column: auto; }
-.settings-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+/* 工作偏好：一轴一块，标题单独一行，选项在下面。 */
+.pref-axis { margin-bottom: 16px; }
+.pref-axis-title {
+  font-size: 13px; font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 7px;
+}
+.pref-axis .choice-list { margin-bottom: 0; }
+/* A row of action buttons belongs to the block ABOVE it; without a gap it sat
+   flush against the last control and the page read as one dense column. */
+.settings-actions { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+.settings-body > .section-title { margin-top: 22px; }
+.settings-body > .section-title:first-child { margin-top: 0; }
 .settings-row {
   display: flex; align-items: center; gap: 14px;
   padding: 9px 0;
@@ -4227,15 +4290,21 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
 .plan-step { display: flex; gap: 8px; padding: 3px 0; font-size: 13px; align-items: center; }
 .plan-text { flex: 1; min-width: 0; }
 /* Status marker: the checklist exists to show PROGRESS, so the state has to be
-   visible at a glance, not only by reading the text. */
+   visible at a glance, not only by reading the text.
+
+   The marker sits at the TOP-LEFT of the row (`align-items: flex-start` on the
+   row, a small line-height offset on the icon) because a two-line task put a
+   vertically-centred check next to the second line, which read as belonging to
+   that line. The app already colour-codes done items, so the text keeps normal
+   decoration - a strikethrough on top of the dim colour was just noise. */
+.plan-step { align-items: flex-start; }
 .plan-status {
   width: 16px; flex: none; text-align: center;
-  font-size: 11px; line-height: 1;
+  font-size: 11px; line-height: 1.55;
   color: var(--text-faint);
 }
 .plan-step.st-done .plan-status { color: var(--ok, #3fb950); }
 .plan-step.st-done .plan-text { color: var(--text-dim); }
-.plan-step.st-done .plan-text { text-decoration: line-through; text-decoration-color: var(--border-strong); }
 
 /* scrollbars (desktop-ish, subtle) */
 ::-webkit-scrollbar { width: 10px; height: 10px; }

@@ -9,7 +9,7 @@
 -- hardcoded paths). See rules/addon3.md.
 
 set_project("FlashSight")
-set_version("0.1.1")
+set_version("0.1.2")
 set_xmakever("2.8.0")
 
 -- ONE OUTPUT DIRECTORY, ALWAYS.
@@ -28,7 +28,7 @@ if is_plat("mingw") then
 end
 
 -- CI stamps the release tag into the binary. Local builds keep the header's
--- default, so a dev build prints `FlashSight 0.1.1`.
+-- default, so a dev build prints `FlashSight 0.1.2`.
 local build_version = os.getenv("FLASHSIGHT_VERSION")
 if build_version and build_version ~= "" then
     set_version(build_version)
@@ -277,7 +277,7 @@ rule("buildinfo")
                 "namespace fs { namespace buildinfo {\n" ..
                 "struct ThirdParty { const char* name; const char* version;" ..
                 " const char* url; };\n" ..
-                "inline const char* version() { return \"0.1.1\"; }\n" ..
+                "inline const char* version() { return \"0.1.2\"; }\n" ..
                 "inline const char* git_hash() { return \"\"; }\n" ..
                 "inline const char* xmake_version() { return \"\"; }\n" ..
                 "inline const char* cc_name() { return \"\"; }\n" ..

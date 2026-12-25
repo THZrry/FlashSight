@@ -143,18 +143,13 @@ std::string AgentContext::tool_index(const ContextInput& in) {
 
 std::string AgentContext::work_guidance(const ContextInput& in) {
   // A FORK (complete_step / research_step / step) is the main agent continuing
-  // in an isolated context, not a scheduler. It must NOT see the delegation
-  // guide: that is exactly what made a fork try to spawn another fork instead
-  // of doing the work itself.
-  if (in.role == "fork") {
-    return zh(in)
-        ? "## 工作准则\n"
-          "- 你只做交给你的这一项任务，自己动手完成，不要派子代理。\n"
-          "- 完成后只返回摘要（结论 + 关键文件:行号 + 风险）。"
-        : "## Rules\n"
-          "- Do only the task you were handed, yourself. Do not delegate.\n"
-          "- When done, return only a summary (conclusion + file:line evidence + risks).";
-  }
+  // in an isolated context, so it gets the SAME guide as the main agent - with
+  // the delegation half skipped (allow_subagents is false for a fork).
+  //
+  // It used to return a short stand-in block instead. That made the fork's
+  // system prompt differ from the main agent's in the MIDDLE of the prompt, so
+  // the provider's prompt cache missed on every fork and the whole replayed
+  // transcript was re-charged. Sharing the text keeps the common prefix.
   std::vector<std::string> out;
 
   if (zh(in)) {
@@ -177,9 +172,11 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
         "也不要猜。把问题、原因和可选项留在当前上下文/工作记录里，先做其他安全且独立的步骤；"
         "本轮结束时在最终回复里明确报告这些未决点，让用户决定。只有确实没有任何安全下一步时"
         "才调用 auto_stop（强制停止自动续跑；平常不要用）。");
-    out.push_back(
-        "- 自动模式一轮使用 research_step 调研并根据结果生成 todo，"
-        "再用 complete_step 串行或 emit_steps 并行实现");
+    if (in.allow_subagents) {
+      out.push_back(
+          "- 自动模式一轮使用 research_step 调研并根据结果生成 todo，"
+          "再用 complete_step 串行或 emit_steps 并行实现");
+    }
     out.push_back(
         "- 先调查再动手：不确定的事实用 read_file / find_files / terminal 去确认，"
         "不要用\"应该\"\"通常\"代替验证。");
@@ -196,6 +193,9 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
       // 这一节是“本轮怎么干活”的全部机制。写成一堆并列建议时模型会挑最省事的那条
       // （自己在主会话里把整轮做完），所以顺序就是决策顺序：先认轮次，再认派活是
       // 默认，最后才是“什么留在主会话”的例外。
+      out.push_back(
+          "- **在主会话里你是调度者**：动手的活默认交给 `complete_step` / "
+          "`emit_steps` 派出的子代理，主会话只保留 plan、todo 和摘要。");
       out.push_back(
           "- **一轮 = 一次对话往返；todo 是本轮的清单。** 清单建好后，本轮的工作"
           "默认**不在主会话里做**，而是派给子代理：");
@@ -271,10 +271,12 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
         "points explicitly in the final reply so the user can decide. Only when NO "
         "safe next step exists, call auto_stop (the emergency brake for auto "
         "rounds; do not use it normally).");
-    out.push_back(
-        "- An auto round uses research_step to investigate and writes the todo from "
-        "its answer, then implements with complete_step (serial) or emit_steps "
-        "(parallel).");
+    if (in.allow_subagents) {
+      out.push_back(
+          "- An auto round uses research_step to investigate and writes the todo from "
+          "its answer, then implements with complete_step (serial) or emit_steps "
+          "(parallel).");
+    }
     out.push_back(
         "- Investigate before acting. Confirm facts with read_file / find_files / "
         "terminal instead of substituting \"should be\" or \"usually\" for evidence.");
@@ -295,6 +297,10 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
     if (in.allow_subagents) {
       // 这一节是“本轮怎么干活”的全部机制。写成一堆并列建议时模型会挑最省事的那条
       // （自己在主会话里把整轮做完），所以顺序就是决策顺序。
+      out.push_back(
+          "- **In the main conversation you are the SCHEDULER**: hands-on work goes "
+          "to the subagents spawned by `complete_step` / `emit_steps`; the main "
+          "context keeps only the plan, the todo and the summaries.");
       out.push_back(
           "- **A round is one exchange; the todo is THIS round's checklist.** "
           "Once the checklist exists, the round's work is NOT done in the main "
@@ -373,14 +379,19 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
   }
 
   if (in.allow_subagents) {
+    // 这一节只说“怎么派”，不说“什么时候派”——前者是机制，后者是决策，
+    // 决策已经写在上面【准则】里（“判断标准”那条）。两处都写“看情况”会把
+    // 模型引导成“先自己看看再决定”，而它应该直接派。
+    // 测试锚点：英文变体保留 "context cost" 这个说法（它是判断标准的名字）。
     if (zh(in)) {
-      out.push_back("## 子代理：什么时候该派、派哪种");
+      out.push_back("## 子代理：工具怎么用");
       out.push_back(
           "- 判断标准是\"上下文成本\"：需要读很多文件才能得出结论、而你只需要结论时，"
           "派子代理；结论回来只占几行，原文不进主上下文。");
       out.push_back(
-          "- 典型场景：全库找 bug / 找某个符号的所有引用 / 审查一批文件 / "
-          "并行调研两个不相关的方向。");
+          "- 三个工具的区别：`research_step` 只读调研（写 todo 前用，不占清单项）；"
+          "`complete_step` 实现一个清单项（阻塞，回摘要，自动勾 todo）；"
+          "`emit_steps` 按依赖图并行发射整个清单（不等结果）。");
       out.push_back(
           "- 任务要写成\"目标 + 已知信息 + 验收标准\"，子代理看不到你的对话历史。");
       out.push_back(
@@ -388,15 +399,16 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
       out.push_back("- 上限：" + std::to_string(in.max_subagent_parallel) +
                     " 个并行，嵌套深度 " + std::to_string(in.max_subagent_depth) + "。");
     } else {
-      out.push_back("## Subagents: when to delegate, and which");
+      out.push_back("## Subagents: how the tools work");
       out.push_back(
           "- The test is context cost: if answering requires reading a lot of files "
           "and you only need the conclusion, delegate. The conclusion costs a few "
           "lines; the sources never enter this conversation.");
       out.push_back(
-          "- Typical cases: hunt a bug across the tree, find every reference to a "
-          "symbol, review a batch of files, research two unrelated directions in "
-          "parallel.");
+          "- The three tools differ: `research_step` is READ-ONLY research (before "
+          "the todo; never a checklist item); `complete_step` implements ONE item "
+          "(blocks, returns a summary, ticks the todo); `emit_steps` launches the "
+          "whole checklist as a dependency graph (does not wait).");
       out.push_back(
           "- Write the task as goal + known facts + acceptance criteria. A subagent "
           "cannot see this conversation.");
@@ -457,49 +469,28 @@ std::string AgentContext::build_system(const ContextInput& in) {
     if (!in.subagent_task.empty()) {
       s.push_back((zh(in) ? "任务：\n" : "Task:\n") + in.subagent_task);
     }
-  } else if (in.role == "fork") {
-    // A FORK is the main agent itself, continuing the main conversation in an
-    // isolated context: same identity and rules, no scheduling guide (see
-    // work_guidance), and the main transcript is replayed as seed messages.
-    s.push_back(zh(in) ? ("你是 " + in.agent_name + " 的分身（独立上下文）。")
-                       : ("You are a fork of " + in.agent_name + " (isolated context)."));
-    s.push_back(zh(in)
-        ? "你已进入独立上下文，请在这里完成任务：主会话的对话已经带过来，但这里发生"
-          "的一切不会回到主会话，只把最终摘要交回。不要派子代理，自己动手做完。"
-        : "You are now in an isolated context; complete the task here. The main "
-          "conversation was carried over, but nothing here returns to it except "
-          "your final summary. Do not delegate - do the work yourself.");
-    if (!in.subagent_step.empty()) {
-      s.push_back(zh(in) ? ("清单项：" + in.subagent_step + "\n只做这一项。")
-                         : ("Checklist item: " + in.subagent_step + "\nDo only this item."));
-    }
   } else {
+    // A FORK (complete_step / research_step / step) is the main agent itself
+    // continuing the conversation in an isolated context, so it gets the SAME
+    // identity and operating rules, byte for byte.
+    //
+    // It used to get its own first line ("你是 ... 的分身"), which made the
+    // provider's prompt cache miss on EVERY fork: the prefix differed at line 1,
+    // so the whole replayed transcript behind it was re-charged. The fork-only
+    // instruction is appended at the END of this prompt (see the fork block
+    // below) - everything before it stays cached.
     s.push_back(zh(in) ? ("You are " + in.agent_name + ", a coding agent running on the "
                           "user's machine.")
                        : ("You are " + in.agent_name + ", a coding agent running on the "
                           "user's machine."));
-    // The identity line is the FIRST thing the model reads and it used to say
-    // "act on the project directly: read files, edit files, run commands" with
-    // no qualification - a direct contradiction of the delegation rules further
-    // down, and the model followed the first instruction it saw ("不积极使用
-    // complete_step"). With subagents enabled, say what the main agent's job
-    // actually is: scheduling.
-    if (in.allow_subagents) {
-      s.push_back(zh(in)
-          ? "你直接操作用户的项目：读文件、改文件、跑命令。做完再说，不要只说\"将会\"。\n"
-            "在主会话里你是**调度者**：动手的活默认交给 `complete_step` / `emit_steps` "
-            "派出的子代理（见下方【准则】），主会话只保留 plan、todo 和摘要。"
-          : "You act on the user's project directly: read files, edit files, run "
-            "commands. Do the work, then report - never announce what you \"will\" do.\n"
-            "In the main conversation you are the SCHEDULER: hands-on work goes to the "
-            "subagents spawned by `complete_step` / `emit_steps` (see [RULES] below); "
-            "the main context keeps only the plan, the todo and the summaries.");
-    } else {
-      s.push_back(zh(in)
-          ? "你直接操作用户的项目：读文件、改文件、跑命令。做完再说，不要只说\"将会\"。"
-          : "You act on the user's project directly: read files, edit files, run "
-            "commands. Do the work, then report - never announce what you \"will\" do.");
-    }
+    // The identity line is the FIRST thing the model reads, so it must be the
+    // SAME for the main agent and a fork (a fork shares the main agent's prefix
+    // to keep the provider's prompt cache). What the main agent's job IS
+    // (scheduling) is said in the guide below, which a fork does not get.
+    s.push_back(zh(in)
+        ? "你直接操作用户的项目：读文件、改文件、跑命令。做完再说，不要只说\"将会\"。"
+        : "You act on the user's project directly: read files, edit files, run "
+          "commands. Do the work, then report - never announce what you \"will\" do.");
   }
   s.push_back("");
 
@@ -675,6 +666,27 @@ std::string AgentContext::build_system(const ContextInput& in) {
     s.push_back("Answer in Chinese. 用中文回答。");
   } else if (in.output_lang == "en") {
     s.push_back("Answer in English.");
+  }
+
+  // 11. Fork instruction ---------------------------------------------------
+  // APPENDED, not prepended: a fork shares the main agent's prefix up to here,
+  // so the provider's prompt cache still hits on the whole replayed transcript.
+  // (The old fork prompt differed at line 1 and in the middle, which made every
+  // fork a full-price request.)
+  if (in.role == "fork") {
+    s.push_back("");
+    s.push_back(zh(in)
+        ? "## 独立上下文\n"
+          "你已进入独立上下文，请在这里完成任务：主会话的对话已经带过来，但这里发生"
+          "的一切不会回到主会话，只把最终摘要交回。不要派子代理，自己动手做完。"
+        : "## Isolated context\n"
+          "You are now in an isolated context; complete the task here. The main "
+          "conversation was carried over, but nothing here returns to it except "
+          "your final summary. Do not delegate - do the work yourself.");
+    if (!in.subagent_step.empty()) {
+      s.push_back(zh(in) ? ("清单项：" + in.subagent_step + "\n只做这一项。")
+                         : ("Checklist item: " + in.subagent_step + "\nDo only this item."));
+    }
   }
 
   // Trim trailing blank lines so the prefix is byte-stable.

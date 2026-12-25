@@ -474,26 +474,20 @@ struct SideKind {
   const char* title;
   const char* desc;
   bool multi;
+  // Shown in the "+" picker. A kind that NEEDS an argument (a subagent id, a
+  // file path) cannot be added by hand: choosing it from the picker opened an
+  // empty panel with no way to fill it in, which the user read as "这两个入口没有
+  // 作用". They stay reachable from the place that HAS the argument.
+  bool pickable;
 };
-// Only panels the user OPENS BY HAND belong in the "+" picker.
-//
-// A panel the app pushes open on its own (a subagent record, a file preview, an
-// ops log, a tool-call list) is not something to "add": it already appears when
-// it has content, and listing it made the picker a catalogue of things nobody
-// would add by hand. `workflow` is retired entirely (rules/workflows.md).
+
 const SideKind kSideKinds[] = {
-    {"usage", "用量", "上下文水位与本会话成本", false},
-    {"subagents", "子代理", "子代理运行状态与引导", false},
-    // One subagent's full transcript. A `multi` kind: you may want several open
-    // (two running agents side by side). Not listed in the "+" picker (it needs
-    // an agent id) - it is opened from a card or a tool row.
-    {"subagent", "子代理记录", "单个子代理的完整记录", true},
-    {"files", "文件", "项目文件树（可多开）", true},
-    // A preview is its OWN tab, not an inline block under the tree: reading a
-    // file and browsing the tree are two things you want to see at once, and an
-    // inline block pushed the tree out of view.
-    {"preview", "预览", "文件内容（可多开）", true},
-    {"git", "Git", "Git 状态与变更（可多开）", true},
+    {"usage", "用量", "上下文水位与本会话成本", false, true},
+    {"subagents", "子代理", "子代理运行状态与引导", false, true},
+    {"subagent", "子代理记录", "单个子代理的完整记录", true, false},
+    {"files", "文件", "项目文件树（可多开）", true, true},
+    {"preview", "预览", "文件内容（可多开）", true, false},
+    {"git", "Git", "Git 状态与变更（可多开）", true, true},
     // 「下一轮备注」不在这里：它是自动模式的一个输入口，不是一块可开的侧栏
     // 面板。做成面板等于把“输入”藏进一个需要先点开的标签里。
 };
@@ -4279,11 +4273,18 @@ void UiApp::send_subagent_steer_text(const std::string& id, const std::string& t
     toast(running ? tr("已发送引导") : tr("已追加任务，子代理正在继续"));
     // Clear the box: the message is queued, and leaving it there would send it
     // twice on the next press.
+    //
+    // The state alone is not enough: the textarea keeps FOCUS, and a focused
+    // control's `value` attribute is deliberately skipped by the diff (so a
+    // re-render cannot reset the caret mid-typing). Writing the empty value
+    // straight to the DOM is what actually clears what the user sees.
     update([&](AppState& s) {
       std::map<std::string, SessionView::SubagentDetail>::iterator it =
           s.subagent_details.find(id);
       if (it != s.subagent_details.end()) it->second.steer_draft.clear();
     });
+    VNodePtr ta = find_by_key(tree_, "sa-detail-steer:" + id);
+    if (ta && ta->dom.valid()) dom_.set_attr(ta->dom, "value", "");
     // A follow-up produced a new summary; refresh the row from the backend.
     if (!running) load_subagents(active_sid());
   });
@@ -7917,10 +7918,13 @@ VNodePtr UiApp::build_new_tab() {
   head.add(el("div", "hint").text(
       tr("选一个项目新建会话，或打开一个已有的会话。")));
   H acts = el("div", "new-acts");
-  // 搜索框：新建页同样是"找到某个会话"的入口，所以这里也能直接搜
+  // 搜索框：新建页同样是"找到某个会话"的入口，所以这里也能直接搜。
+  // 它必须像主页那个一样发 search.query：只写 search_query 的话页面会切到
+  // 搜索结果布局，但一个请求都没发出去，永远显示"搜索中…"。
   H nsearch = comp::search_box(st_.search_query, tr("搜索会话…"),
                                [this](const std::string& v) {
     update([&](AppState& s) { s.search_query = v; });
+    run_search(v);
   });
   nsearch.key("new-search-input");
   acts.add(nsearch);
@@ -9571,14 +9575,15 @@ VNodePtr UiApp::build_session() {
   },
                         [this](const std::string&) { send_message(); });
   ta.key("session-input");  // send_message() clears it directly after sending
-  // 输入过长折叠：最多 10 行，其余滚动。超过 10 行的判定放在这里（而不是 CSS
-  // 的 field-sizing），因为折叠态需要用户看得见的提示，而只有 app 知道行数。
-  {
-    size_t lines = 1;
-    for (size_t i = 0; i < st_.session_input.size(); ++i) {
-      if (st_.session_input[i] == '\n') ++lines;
-    }
-    if (lines > 10) ta.cls("long-input");
+  // 输入超过 8 行就折叠，并给一个展开/收起按钮。判定放在这里（而不是 CSS 的
+  // field-sizing）：只有 app 知道行数，而且折叠态需要用户看得见的入口。
+  size_t input_lines = 1;
+  for (size_t i = 0; i < st_.session_input.size(); ++i) {
+    if (st_.session_input[i] == '\n') ++input_lines;
+  }
+  const bool input_folded = input_lines > 8 && !st_.input_expanded;
+  if (input_lines > 8) {
+    ta.cls(input_folded ? "long-input" : "long-input expanded");
   }
   // The adapter reads this to decide whether plain Enter sends (see the
   // keyenter handler): the setting has to reach the DOM or it does nothing.
@@ -9612,6 +9617,16 @@ VNodePtr UiApp::build_session() {
     }
   });
   comp_box.add(ta);
+  if (input_lines > 8) {
+    // 展开/收起入口紧贴输入框，不占工具栏（工具栏已经有十几个按钮）。
+    H fold = el("button", "input-fold-btn");
+    fold.attr("type", "button");
+    fold.text(input_folded ? tr("展开全部") : tr("收起"));
+    fold.on(EventKind::kClick, [this](const std::string&) {
+      update([&](AppState& s) { s.input_expanded = !s.input_expanded; });
+    });
+    comp_box.add(fold);
+  }
   // The completion menu floats ABOVE the textarea (same slot the "/" menu uses),
   // so it never pushes the input around while the user types.
   if (st_.complete_kind != CompleteKind::kNone) {
@@ -10296,6 +10311,9 @@ VNodePtr UiApp::build_side_panel() {
     page.add(comp::hint(tr("选一个面板加到右侧栏；文件/Git 可以多开。")));
     H grid = el("div", "side-add-grid");
     for (size_t i = 0; i < kSideKindCount; ++i) {
+      // A kind that needs an argument is opened from the thing that HAS it (a
+      // tool row, a file) - it cannot be added from this picker.
+      if (!kSideKinds[i].pickable) continue;
       std::string kind = kSideKinds[i].kind;
       bool multi = kSideKinds[i].multi;
       H card = el("div", "side-add-card");
@@ -12181,9 +12199,6 @@ struct SettingsItem {
 const SettingsItem kSettingsNav[] = {
     {"通用", "general", "常规"},
     {"通用", "appearance", "外观"},
-    // 浏览器控制: removed. Nothing drives a browser yet (no driver, no tools that
-    // use one), so every switch on that page was inert.
-    {"通用", "computer", "截图"},
     {"模型", "providers", "供应商"},
     {"模型", "session_defaults", "会话默认"},
     {"模型", "model_prefs", "模型偏好"},
@@ -12197,6 +12212,8 @@ const SettingsItem kSettingsNav[] = {
     {"权限", "webserver", "Web 服务"},
     {"权限", "terminal", "终端"},
     {"权限", "files", "文件"},
+    // 截图现在是权限项（它 gate 的是模型的 screenshot 工具）。
+    {"权限", "computer", "截图"},
     {"权限", "environment", "环境"},
     {"其他", "shortcuts", "快捷键"},
     {"其他", "about", "关于"},
@@ -13247,6 +13264,13 @@ VNodePtr UiApp::build_settings() {
   }
   cols.add(nav);
 
+  // The body lives in its own relative container so a section swap is a real
+  // two-view transition: the leaving body is pinned over the incoming one
+  // (absolute, inset 0) and fades out while the new one enters. Without the
+  // wrapper both bodies sat side by side in the flex row for ~200 ms and the
+  // page jumped.
+  H content = el("div", "settings-content");
+  content.key("settings-content");
   H body = el("div", st_.settings_nav == "about" ? "settings-body about-page"
                                                : "settings-body");
   const std::string& sec = st_.settings_nav;
@@ -13259,6 +13283,7 @@ VNodePtr UiApp::build_settings() {
   // patched in place and never animate). This is the per-page animation the
   // settings pages were missing.
   body.anim(anim::kEnter).anim_key("sec:" + sec);
+  body.exit(anim::kExitFade);
 
   if (sec == "providers") {
     fsdbg("build providers creating=%d picked=%d selected=%s templates=%zu",
@@ -14608,16 +14633,20 @@ VNodePtr UiApp::build_settings() {
         o.desc = tr("架构/接口/命名/交互先问用户"); a.opts.push_back(o);
         axes.push_back(a);
       }
+      // 一轴一块，上下排列：标题单独一行，选项在下面。
+      // 以前用 comp::field（label 左、控件右、flex 横排），三个轴挤在网格的
+      // 两列里，标题和选项坨在一块。
       for (size_t i = 0; i < axes.size(); ++i) {
         const PrefAxis& a = axes[i];
         std::string cur = sv_str(st_.settings_values, a.key, a.def);
         std::string key = a.key;
-        body.add(comp::field(
-            a.title,
-            comp::choice_list(a.opts, cur.empty() ? std::string(a.def) : cur,
-                              [this, key](const std::string& v) {
-            set_setting(key, v);
-          })));
+        H block = el("div", "pref-axis");
+        block.add(el("div", "pref-axis-title").text(a.title));
+        block.add(comp::choice_list(a.opts, cur.empty() ? std::string(a.def) : cur,
+                                    [this, key](const std::string& v) {
+          set_setting(key, v);
+        }));
+        body.add(block);
       }
     }
     // Enter behaviour. It used to be removed because it had no visible effect -
@@ -15136,7 +15165,7 @@ VNodePtr UiApp::build_settings() {
     // build/gen/build_info_gen.hpp（见 xmake.lua 的 build_info before_build）。
     // 变体不在头文件里：fs_ui 是三个变体共用的一套目标文件，编译期常量在其中两个
     // 里必然写错，所以从 DOM 适配器运行时取。
-    body.add(comp::section_title(tr("关于")));
+    // 标题栏已经显示“关于”，页面里不再重复一个 section_title。
     {
       H intro = el("div", "about-intro");
       intro.add(el("div", "about-name").text("FlashSight"));
@@ -15269,7 +15298,8 @@ VNodePtr UiApp::build_settings() {
     }));
     body.add(comp::field(tr("用量记录保留"), days_row));
   }
-  cols.add(body);
+  content.add(body);
+  cols.add(content);
   wrap.add(cols);
   return wrap.get();
 }

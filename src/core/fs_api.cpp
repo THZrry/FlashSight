@@ -3506,7 +3506,20 @@ FsResult FsApi::settings_unset(const std::string& key, const std::string& pid) {
 }
 FsResult FsApi::settings_dump(const std::string& pid) {
   Json out = Json::object();
-  out["global"] = settings_->dump_global();
+  Json global = settings_->dump_global();
+  // TWO KEYS ARE NOT PART OF THE SETTINGS UI, AND THEY ARE HUGE.
+  //
+  // `provider.apiModels` is every model every provider ever reported (~63 KB)
+  // and `skills.entries` is the whole skill catalogue (~177 KB). Neither is
+  // read by the UI (the model list has its own call, skills have skill.list),
+  // yet both were serialised, shipped over the bridge and parsed on EVERY
+  // settings dump - which happens at startup. That is the bulk of the ~300 KB
+  // config.json and most of the reported "启动要等 30 秒".
+  if (global.is_object()) {
+    global.erase(kKeyProviderApiModels);
+    global.erase(kKeySkills);
+  }
+  out["global"] = global;
   if (!pid.empty()) {
     std::string path = path_for(pid);
     if (!path.empty()) {

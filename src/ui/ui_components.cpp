@@ -1151,7 +1151,11 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
   // Turn-scoped actions. They appear on hover (CSS) because a transcript should
   // read as prose; they act on THIS turn, which is why they live on the message
   // rather than in a global menu.
-  if (on_turn_action) {
+  //
+  // A RUNNING turn has no actions yet: it is not written to disk until it ends,
+  // so fork / rollback / forget cannot address it (the click only produced a
+  // toast). Hiding them is the honest shape - they appear once the turn lands.
+  if (on_turn_action && !m.streaming) {
     H acts = el("div", "msg-actions");
     auto act = [&acts, on_turn_action](const char* label, const char* value) {
       H b = el("button", "mini-btn");

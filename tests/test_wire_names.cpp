@@ -17,6 +17,7 @@
 
 #include "test_framework.hpp"
 
+#include "agent/agent_context.hpp"
 #include "agent/agent_host.hpp"
 #include "common/fs_json.hpp"
 #include "provider/prompt_adapter.hpp"
@@ -475,6 +476,7 @@ FS_TEST(fork_system_prompt_has_no_scheduling_guide) {
   in.agent_name = "FlashSight";
   in.lang = ContextLang::kZh;
   in.role = "fork";
+  in.allow_subagents = false;  // what AgentHost sets for a fork
   in.subagent_kind = "complete-step";
   in.subagent_step = "fix the bug";
   std::string sys = AgentContext::build_system(in);
@@ -484,8 +486,45 @@ FS_TEST(fork_system_prompt_has_no_scheduling_guide) {
   // The main agent still gets the scheduling guide.
   ContextInput main_in = in;
   main_in.role.clear();
+  main_in.allow_subagents = true;
   std::string main_sys = AgentContext::build_system(main_in);
   EXPECT_TRUE(main_sys.find("complete_step") != std::string::npos);
+}
+
+// A fork shares the main agent's system prefix so the provider's prompt cache
+// still hits on the replayed transcript. It used to differ at line 1 and in the
+// middle of the guide, which made every fork a full-price request.
+FS_TEST(fork_system_prompt_shares_the_main_prefix) {
+  ContextInput main_in;
+  main_in.agent_name = "FlashSight";
+  main_in.lang = ContextLang::kZh;
+  main_in.allow_subagents = true;
+  std::string main_sys = AgentContext::build_system(main_in);
+
+  ContextInput fork = main_in;
+  fork.role = "fork";
+  fork.allow_subagents = false;
+  fork.subagent_kind = "complete-step";
+  fork.subagent_step = "fix the bug";
+  std::string fork_sys = AgentContext::build_system(fork);
+
+  // The fork's prompt starts with the main prompt: everything up to the
+  // delegation guide is byte-identical, so the provider's cache still hits on
+  // the replayed transcript. (The fork prompt is SHORTER overall - it has no
+  // delegation guide - and carries its own instruction at the END.)
+  size_t common = 0;
+  while (common < main_sys.size() && common < fork_sys.size() &&
+         main_sys[common] == fork_sys[common]) {
+    ++common;
+  }
+  EXPECT_TRUE(common >= 400);
+  // The identity line (the first thing the model reads) is identical.
+  EXPECT_TRUE(main_sys.compare(0, 60, fork_sys, 0, 60) == 0);
+  // The fork-only instruction is at the very end.
+  EXPECT_TRUE(fork_sys.find("独立上下文") != std::string::npos);
+  EXPECT_TRUE(fork_sys.find("独立上下文") > common);
+  // A fork is never told it is the scheduler.
+  EXPECT_TRUE(fork_sys.find("调度者") == std::string::npos);
 }
 
 // The <runtime> block is attached to the REQUEST only: it appears exactly once,

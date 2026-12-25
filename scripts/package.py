@@ -4,7 +4,7 @@
     python scripts/package.py --variant web     --build-dir build/web     --out dist
     python scripts/package.py --variant webview --build-dir build/webview --out dist
     python scripts/package.py --variant webview --build-dir build/webview --out dist \
-        --version v0.1.1 --platform windows-x86_64
+        --version v0.1.2 --platform windows-x86_64
 
 What goes in the archive
 ------------------------
@@ -199,7 +199,7 @@ def main():
     ap.add_argument("--variant", required=True, choices=["web", "webview", "whaleui"])
     ap.add_argument("--build-dir", required=True)
     ap.add_argument("--out", default="dist")
-    ap.add_argument("--version", default="0.1.1")
+    ap.add_argument("--version", default="0.1.2")
     ap.add_argument("--platform", default=None,
                     help="e.g. windows-x86_64 (default: derived from the host)")
     args = ap.parse_args()
