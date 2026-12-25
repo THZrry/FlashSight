@@ -59,7 +59,7 @@ std::string tool_hint_en(const std::string& name) {
   if (name == "file_regex") return "regex replace across files; returns before/after";
   if (name == "check_dir") return "let a subagent scan a directory against a requirement";
   if (name == "research_step") return "read-only research BEFORE the todo; its answer is not the work";
-  if (name == "complete_step") return "implement ONE checklist item in a subagent; blocks, returns a summary";
+  if (name == "complete_step") return "implement ONE checklist item in a subagent; blocks, returns a summary - the DEFAULT action after planning";
   if (name == "emit_steps") return "launch the whole checklist as a dependency graph, in parallel";
   if (name == "subagent_spawn") return "raw preset spawn (escape hatch; prefer the three named tools)";
   if (name == "terminal_exec") return "run a command in the foreground and wait";
@@ -95,7 +95,7 @@ std::string tool_hint_zh(const std::string& name) {
   if (name == "file_regex") return "跨文件正则替换；返回 before/after";
   if (name == "check_dir") return "让子代理按需求筛选目录";
   if (name == "research_step") return "写 todo 前的只读调研；结论回主代理，不代表任务做完";
-  if (name == "complete_step") return "逐项实现一个清单项（子代理，阻塞回摘要）";
+  if (name == "complete_step") return "逐项实现一个清单项（子代理，阻塞回摘要）—— todo 建好后默认用它";
   if (name == "emit_steps") return "按依赖图并行发射整个清单";
   if (name == "subagent_spawn") return "派一个原始预置子代理（逃生口，优先用上面三个）";
   if (name == "terminal_exec") return "前台跑一条命令并等待结果";
@@ -216,6 +216,10 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "- **反模式**：在主会话里连续调用 read_file / edit_file / terminal 把整轮"
           "做完。这等于绕过架构，是本框架最常被违反的一条。");
       out.push_back(
+          "- **默认动作**：todo 建好之后，下一个调用就是 `complete_step`（逐项）或 "
+          "`emit_steps`（并行）。在主会话里调 read_file / edit_file / terminal 是例外，"
+          "只有单点确认才用；不要先自己读一圈再决定派不派。");
+      out.push_back(
           "- 写 todo **之前**先 `research_step` 调研（只读子代理，结果回主代理）。"
           "它不能当步用：schema 里没有 todoId/step。");
       // 硬规则：调研的产物是情报，不是交付物。不止一次见到“调研完了”就收尾的报告。
@@ -318,6 +322,12 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "- **Anti-pattern**: chaining read_file / edit_file / terminal in the "
           "main conversation to finish the whole round yourself. That bypasses "
           "the architecture and is the most frequently violated rule here.");
+      out.push_back(
+          "- **Default next action**: once the todo list exists, the next call is "
+          "`complete_step` (one item) or `emit_steps` (parallel). Calling read_file / "
+          "edit_file / terminal in the main conversation is the exception, for a "
+          "single-point check only - do not read around first and then decide "
+          "whether to delegate.");
       out.push_back(
           "- Call `research_step` BEFORE writing the todo (a read-only subagent "
           "whose answer comes back to you). It is not a step: its schema has no "
@@ -468,10 +478,28 @@ std::string AgentContext::build_system(const ContextInput& in) {
                           "user's machine.")
                        : ("You are " + in.agent_name + ", a coding agent running on the "
                           "user's machine."));
-    s.push_back(zh(in)
-        ? "你直接操作用户的项目：读文件、改文件、跑命令。做完再说，不要只说\"将会\"。"
-        : "You act on the user's project directly: read files, edit files, run "
-          "commands. Do the work, then report - never announce what you \"will\" do.");
+    // The identity line is the FIRST thing the model reads and it used to say
+    // "act on the project directly: read files, edit files, run commands" with
+    // no qualification - a direct contradiction of the delegation rules further
+    // down, and the model followed the first instruction it saw ("不积极使用
+    // complete_step"). With subagents enabled, say what the main agent's job
+    // actually is: scheduling.
+    if (in.allow_subagents) {
+      s.push_back(zh(in)
+          ? "你直接操作用户的项目：读文件、改文件、跑命令。做完再说，不要只说\"将会\"。\n"
+            "在主会话里你是**调度者**：动手的活默认交给 `complete_step` / `emit_steps` "
+            "派出的子代理（见下方【准则】），主会话只保留 plan、todo 和摘要。"
+          : "You act on the user's project directly: read files, edit files, run "
+            "commands. Do the work, then report - never announce what you \"will\" do.\n"
+            "In the main conversation you are the SCHEDULER: hands-on work goes to the "
+            "subagents spawned by `complete_step` / `emit_steps` (see [RULES] below); "
+            "the main context keeps only the plan, the todo and the summaries.");
+    } else {
+      s.push_back(zh(in)
+          ? "你直接操作用户的项目：读文件、改文件、跑命令。做完再说，不要只说\"将会\"。"
+          : "You act on the user's project directly: read files, edit files, run "
+            "commands. Do the work, then report - never announce what you \"will\" do.");
+    }
   }
   s.push_back("");
 
@@ -750,49 +778,58 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
   }
   // 工作偏好：用户的显式选择，优先级高于提示词里的默认建议。空值归一到默认，
   // 否则“从未设置过”和“选了默认项”在提示词里就区分不出来。
-  std::string del = st.work_delegation.empty() ? in.work_delegation : st.work_delegation;
-  if (del.empty()) del = "step";
-  if (del == "none") {
+  // A FORK runs with allow_subagents=false: its rule set is "do the work
+  // yourself", so telling it how to delegate (or how subagent permissions
+  // work) directly contradicts the instructions it was given.
+  if (in.allow_subagents) {
+    std::string del = st.work_delegation.empty() ? in.work_delegation : st.work_delegation;
+    if (del.empty()) del = "step";
+    if (del == "none") {
+      lines.push_back(zh(in)
+          ? "- **用户选择了「不用子代理」**：不要调用 `complete_step`、`emit_steps`、"
+            "`research_step` 或 `subagent_spawn`。所有工作都在主会话里做，"
+            "工具过程就留在当前对话。这是用户的明确选择，不要自作主张派子代理。"
+          : "- **The user chose \"no subagents\"**: do NOT call `complete_step`, "
+            "`emit_steps`, `research_step` or `subagent_spawn`. Do all the work in "
+            "the main conversation; the tool process stays in this transcript. "
+            "This is an explicit choice - do not delegate anyway.");
+    } else if (del == "parallel") {
+      lines.push_back(zh(in)
+          ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成；"
+            "有依赖、或改同一个文件的项用 `complete_step` 逐项做（`emit_steps` 的依赖映射也能串行化它们）。"
+            "你的责任是**调度**：先用 `research_step` 调研再建立 todo，然后用 `emit_steps` / "
+            "`complete_step` 完成每一项，**不要自己完成**，尽量使用子代理做。"
+            "todo 建好后的下一个动作默认就是 `emit_steps` / `complete_step`；"
+            "在主会话里直接调 read_file / edit_file / terminal 是例外，不是默认。"
+          : "- **The user chose \"parallel\"**: fire independent checklist items "
+            "with `emit_steps` in one go; items that depend on each other or touch "
+            "the same file go through `complete_step` (or the `emit_steps` "
+            "dependency map). Your job is SCHEDULING: research with "
+            "`research_step`, build the todo list, then complete every step with "
+            "`emit_steps` / `complete_step`. **Do not do the work yourself** - "
+            "delegate to subagents whenever you can.");
+    } else {
+      lines.push_back(zh(in)
+          ? "- **用户选择了「一步步做」**：先用 `research_step` 调研需求（只读，结论回给你），"
+            "再逐项 `complete_step` 一步步完成，**不要自己完成**，尽量使用子代理做。"
+            "todo 建好后的下一个动作默认就是 `complete_step`；"
+            "在主会话里直接调 read_file / edit_file / terminal 是例外，不是默认。"
+          : "- **The user chose \"one step at a time\"**: research the request with "
+            "`research_step` first, then one `complete_step` per item. **Do not do "
+            "the work yourself** - delegate to subagents whenever you can.");
+    }
+    // 派出去的子代理继承本会话的权限档；只有 research_step 被压成只读。
+    //
+    // 这条不写，模型会以为 "写文件要用户批准" 只约束它自己，于是把越界的写
+    // 推给子代理去干——而 complete_step / emit_steps 派出的子代理拿的是同一个
+    // 权限档，越界照样会被拒。写清楚，它就不会绕这一圈。
     lines.push_back(zh(in)
-        ? "- **用户选择了「不用子代理」**：不要调用 `complete_step`、`emit_steps`、"
-          "`research_step` 或 `subagent_spawn`。所有工作都在主会话里做，"
-          "工具过程就留在当前对话。这是用户的明确选择，不要自作主张派子代理。"
-        : "- **The user chose \"no subagents\"**: do NOT call `complete_step`, "
-          "`emit_steps`, `research_step` or `subagent_spawn`. Do all the work in "
-          "the main conversation; the tool process stays in this transcript. "
-          "This is an explicit choice - do not delegate anyway.");
-  } else if (del == "parallel") {
-    lines.push_back(zh(in)
-        ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成；"
-          "有依赖、或改同一个文件的项用 `complete_step` 逐项做（`emit_steps` 的依赖映射也能串行化它们）。"
-          "你的责任是**调度**：先用 `research_step` 调研再建立 todo，然后用 `emit_steps` / "
-          "`complete_step` 完成每一项，**不要自己完成**，尽量使用子代理做。"
-        : "- **The user chose \"parallel\"**: fire independent checklist items "
-          "with `emit_steps` in one go; items that depend on each other or touch "
-          "the same file go through `complete_step` (or the `emit_steps` "
-          "dependency map). Your job is SCHEDULING: research with "
-          "`research_step`, build the todo list, then complete every step with "
-          "`emit_steps` / `complete_step`. **Do not do the work yourself** - "
-          "delegate to subagents whenever you can.");
-  } else {
-    lines.push_back(zh(in)
-        ? "- **用户选择了「一步步做」**：先用 `research_step` 调研需求（只读，结论回给你），"
-          "再逐项 `complete_step` 一步步完成，**不要自己完成**，尽量使用子代理做。"
-        : "- **The user chose \"one step at a time\"**: research the request with "
-          "`research_step` first, then one `complete_step` per item. **Do not do "
-          "the work yourself** - delegate to subagents whenever you can.");
+        ? "- **子代理的权限**：`complete_step` / `emit_steps` 派出的子代理继承本会话的"
+          "文件权限，写操作受同一个 deny-list 约束"
+        : "- **Subagent permissions**: agents spawned by `complete_step` / "
+          "`emit_steps` INHERIT this session's file permission and are bound by the "
+          "same deny list.");
   }
-  // 派出去的子代理继承本会话的权限档；只有 research_step 被压成只读。
-  //
-  // 这条不写，模型会以为 "写文件要用户批准" 只约束它自己，于是把越界的写
-  // 推给子代理去干——而 complete_step / emit_steps 派出的子代理拿的是同一个
-  // 权限档，越界照样会被拒。写清楚，它就不会绕这一圈。
-  lines.push_back(zh(in)
-      ? "- **子代理的权限**：`complete_step` / `emit_steps` 派出的子代理继承本会话的"
-        "文件权限，写操作受同一个 deny-list 约束"
-      : "- **Subagent permissions**: agents spawned by `complete_step` / "
-        "`emit_steps` INHERIT this session's file permission and are bound by the "
-        "same deny list.");
   std::string cad = st.work_cadence.empty() ? in.work_cadence : st.work_cadence;
   if (cad.empty()) cad = "report";
   if (cad == "long") {
@@ -857,10 +894,24 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
                           : "All checklist items are done: todo_clear them; if the "
                             "plan is still active, finish it before summarizing.");
     } else if (todo_total > todo_done) {
-      lines.push_back(zh(in)
-                          ? "清单仍有未完成项：先做下一项，不要在本轮以总结收尾。"
-                          : "Checklist has open items: do the next one; do not end "
-                            "this turn with a summary yet.");
+      // The contextual nudge: this line is in the VOLATILE block, so it is
+      // re-sent on every model call and only appears while work is left. It
+      // names the tool - "do the next item" alone was read as "do it yourself".
+      if (in.allow_subagents) {
+        lines.push_back(zh(in)
+            ? "清单仍有未完成项：用 `complete_step`（逐项）或 `emit_steps`（并行）交给"
+              "子代理做，**不要在主会话里自己 read_file / edit_file / terminal**；"
+              "不要在本轮以总结收尾。"
+            : "Checklist has open items: hand them to a subagent with "
+              "`complete_step` (one at a time) or `emit_steps` (parallel) - do NOT "
+              "run read_file / edit_file / terminal yourself in the main "
+              "conversation; do not end this turn with a summary yet.");
+      } else {
+        lines.push_back(zh(in)
+                            ? "清单仍有未完成项：先做下一项，不要在本轮以总结收尾。"
+                            : "Checklist has open items: do the next one; do not end "
+                              "this turn with a summary yet.");
+      }
     }
   }
 

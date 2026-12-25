@@ -7022,3 +7022,94 @@ FS_TEST(uiapp_new_session_starts_from_a_clean_slice) {
   }
   EXPECT_TRUE(found);
 }
+
+// The work log is ONE stream: a subagent's rows hang under the call that
+// started them, depth first, and the next main-agent call comes after the
+// whole group. The tree is resolved from parent keys on every render, so the
+// order of the writers cannot change it.
+FS_TEST(uiapp_work_log_nests_by_parent_key_depth_first) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.text = "answer";
+    m.work_open = true;
+    m.work_touched = true;
+    comp::ToolBlock call;
+    call.name = "complete_step";
+    call.summary = "CALL_ROW";
+    call.call_id = "call_p";
+    call.seq = 0;
+    m.tools.push_back(call);
+    comp::ToolBlock sub;
+    sub.key = "sub:sub_p";
+    sub.name = "complete_step";
+    sub.summary = "SUB_ROW";
+    sub.parent_call_id = "call_p";
+    sub.seq = 1;
+    m.tools.push_back(sub);
+    comp::ToolBlock inner;
+    inner.key = "sub:sub_p:call_t1";
+    inner.name = "read_file";
+    inner.summary = "INNER_ROW";
+    inner.parent_key = "sub:sub_p";
+    inner.seq = 2;
+    m.tools.push_back(inner);
+    comp::ToolBlock after;
+    after.name = "edit_file";
+    after.summary = "AFTER_ROW";
+    after.call_id = "call_q";
+    after.seq = 3;
+    m.tools.push_back(after);
+    s.messages.push_back(m);
+  });
+  std::string d = dom.dump();
+  size_t p = d.find("CALL_ROW");
+  size_t s = d.find("SUB_ROW");
+  size_t i = d.find("INNER_ROW");
+  size_t a = d.find("AFTER_ROW");
+  ASSERT_TRUE(p != std::string::npos && s != std::string::npos &&
+              i != std::string::npos && a != std::string::npos);
+  EXPECT_TRUE(p < s);
+  EXPECT_TRUE(s < i);
+  EXPECT_TRUE(i < a);
+}
+
+// A parent CYCLE (a corrupt transcript) must not hide rows: anything not
+// reachable from a top-level row is emitted at the top level instead.
+FS_TEST(uiapp_work_log_cycle_does_not_hide_rows) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.text = "answer";
+    m.work_open = true;
+    m.work_touched = true;
+    comp::ToolBlock a;
+    a.key = "sub:a";
+    a.name = "complete_step";
+    a.summary = "CYCLE_A";
+    a.parent_key = "sub:b";
+    a.seq = 0;
+    m.tools.push_back(a);
+    comp::ToolBlock b;
+    b.key = "sub:b";
+    b.name = "complete_step";
+    b.summary = "CYCLE_B";
+    b.parent_key = "sub:a";
+    b.seq = 1;
+    m.tools.push_back(b);
+    s.messages.push_back(m);
+  });
+  std::string d = dom.dump();
+  EXPECT_TRUE(d.find("CYCLE_A") != std::string::npos);
+  EXPECT_TRUE(d.find("CYCLE_B") != std::string::npos);
+}

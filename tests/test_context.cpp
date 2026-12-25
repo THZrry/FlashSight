@@ -824,3 +824,40 @@ FS_TEST(history_forget_and_keypoints) {
   EXPECT_TRUE(has_alpha);
   EXPECT_FALSE(has_forgotten);
 }
+
+// The main agent must be told it is the SCHEDULER, and the per-call nudge must
+// NAME the delegation tool. Both were missing: the identity line said "act on
+// the project directly" and the nudge said "do the next item" - which the model
+// read as "do it yourself", so complete_step was rarely called.
+FS_TEST(context_identity_and_nudge_name_complete_step) {
+  ContextInput in = make_ctx(ContextLang::kEn);
+  in.allow_subagents = true;
+  std::string sys = AgentContext::build_system(in);
+  EXPECT_TRUE(sys.find("SCHEDULER") != std::string::npos);
+  EXPECT_TRUE(sys.find("Default next action") != std::string::npos);
+  ContextInput zh = in;
+  zh.lang = ContextLang::kZh;
+  std::string zsys = AgentContext::build_system(zh);
+  EXPECT_TRUE(zsys.find("调度者") != std::string::npos);
+  EXPECT_TRUE(zsys.find("默认动作") != std::string::npos);
+
+  // The volatile nudge is re-sent on every model call; while items are open it
+  // must name the tools, not just say "do the next one".
+  RuntimeState st;
+  st.todos = Json::array({Json{{"id", 1}, {"task", "do it"}, {"done", false}}});
+  std::string rt = AgentContext::build_runtime(in, st);
+  EXPECT_TRUE(rt.find("complete_step") != std::string::npos);
+  EXPECT_TRUE(rt.find("emit_steps") != std::string::npos);
+
+  // A FORK (allow_subagents=false) is told to do the work itself - it must NOT
+  // be told to delegate, and its runtime block must not mention the tools.
+  ContextInput fork = in;
+  fork.allow_subagents = false;
+  fork.role = "fork";
+  std::string fsys = AgentContext::build_system(fork);
+  EXPECT_TRUE(fsys.find("SCHEDULER") == std::string::npos);
+  EXPECT_TRUE(fsys.find("Default next action") == std::string::npos);
+  std::string frt = AgentContext::build_runtime(fork, st);
+  EXPECT_TRUE(frt.find("complete_step") == std::string::npos);
+  EXPECT_TRUE(frt.find("emit_steps") == std::string::npos);
+}

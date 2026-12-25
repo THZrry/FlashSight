@@ -846,7 +846,15 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
       std::map<std::string, size_t> by_call;
       for (size_t i = 0; i < m.tools.size(); ++i) {
         if (!m.tools[i].key.empty()) by_key[m.tools[i].key] = i;
-        if (!m.tools[i].call_id.empty()) by_call[m.tools[i].call_id] = i;
+        // Only a TOP-LEVEL row can be the call that spawned an agent. Inner
+        // rows carry the subagent loop's own call ids, and a provider that
+        // omits ids falls back to `call_<start>_<i>` in BOTH loops - so a
+        // collision would nest an agent under an unrelated inner tool row.
+        const bool top_row = m.tools[i].parent_key.empty() &&
+                             m.tools[i].parent_call_id.empty();
+        if (top_row && !m.tools[i].call_id.empty()) {
+          by_call[m.tools[i].call_id] = i;
+        }
       }
       std::map<size_t, std::vector<size_t> > children;
       std::vector<bool> nested(m.tools.size(), false);
@@ -868,12 +876,47 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
           nested[i] = true;
         }
       }
+      // A parent CYCLE (a corrupt transcript) would leave every row in the loop
+      // out of `top` and therefore invisible. Anything not reachable from a
+      // top-level row is emitted at top level instead of vanishing.
+      {
+        std::vector<bool> seen(m.tools.size(), false);
+        std::vector<size_t> stack;
+        for (size_t i = 0; i < m.tools.size(); ++i) {
+          if (!nested[i]) stack.push_back(i);
+        }
+        while (!stack.empty()) {
+          size_t cur = stack.back();
+          stack.pop_back();
+          if (seen[cur]) continue;
+          seen[cur] = true;
+          std::map<size_t, std::vector<size_t> >::const_iterator it =
+              children.find(cur);
+          if (it == children.end()) continue;
+          for (size_t k = 0; k < it->second.size(); ++k) {
+            if (!seen[it->second[k]]) stack.push_back(it->second[k]);
+          }
+        }
+        for (size_t i = 0; i < m.tools.size(); ++i) {
+          if (nested[i] && !seen[i]) nested[i] = false;
+        }
+        for (std::map<size_t, std::vector<size_t> >::iterator it = children.begin();
+             it != children.end(); ++it) {
+          std::vector<size_t> keep;
+          for (size_t k = 0; k < it->second.size(); ++k) {
+            if (nested[it->second[k]]) keep.push_back(it->second[k]);
+          }
+          it->second.swap(keep);
+        }
+      }
       auto by_seq = [&m](size_t a, size_t b) {
         return m.tools[a].seq < m.tools[b].seq;
       };
       for (std::map<size_t, std::vector<size_t> >::iterator it = children.begin();
            it != children.end(); ++it) {
-        std::sort(it->second.begin(), it->second.end(), by_seq);
+        // stable: siblings that share a seq (a legacy row with no key) keep
+        // their array order instead of an arbitrary one.
+        std::stable_sort(it->second.begin(), it->second.end(), by_seq);
       }
       std::vector<Entry> top;
       for (size_t i = 0; i < m.tools.size(); ++i) {

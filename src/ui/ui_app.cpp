@@ -882,7 +882,6 @@ void fsdbg(const char* fmt, ...) {
 }
 
 // Display name for a subagent row / card. The backend's `kind` is an internal
-// Display name for a subagent row / card. The backend's `kind` is an internal
 // preset id ("research", "complete-step", "step"); the user knows these agents
 // by the TOOL that started them, so the row says `research_step`, not
 // "research" ("为什么叫 research 不叫 research_step").
@@ -934,6 +933,15 @@ void assign_work_seq(comp::ChatMsg* m, const std::vector<size_t>& g_after,
       ++ii;
     }
     if (mi < main_tools.size()) m->tools[main_tools[mi]].seq = seq++;
+  }
+  // A nested row (a subagent's own tool call) is not part of the main anchor
+  // sequence. Give it an arrival key in array order so its sibling sort is
+  // deterministic instead of every nested row tying at 0.
+  for (size_t i = 0; i < m->tools.size(); ++i) {
+    const comp::ToolBlock& tb = m->tools[i];
+    if (!tb.parent_key.empty() || !tb.parent_call_id.empty()) {
+      m->tools[i].seq = seq++;
+    }
   }
   m->work_seq_next = seq;
 }
@@ -4999,7 +5007,8 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       const bool starting = (event == "tool.start");
       const std::string row_key = "sub:" + sub_id + ":" + call_id;
       if (!sub_id.empty() && !call_id.empty()) {
-        auto apply_live = [&](std::vector<comp::ToolBlock>* tools) {
+        auto apply_live = [&](std::vector<comp::ToolBlock>* tools,
+                              comp::ChatMsg* owner) {
           if (!tools) return;
           comp::ToolBlock* tb = nullptr;
           for (size_t i = 0; i < tools->size(); ++i) {
@@ -5026,7 +5035,11 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
             // under that row. No insertion index, no stored indent - both of
             // those had to be kept in sync by every writer and drifted.
             fresh.parent_key = "sub:" + sub_id;
-            fresh.seq = tools->empty() ? 0 : tools->back().seq + 1;
+            // The arrival key comes from the MESSAGE's counter when there is
+            // one: a key derived from tools->back() collided with entries the
+            // message was about to create (a thought or a nested agent row).
+            fresh.seq = owner ? owner->next_work_seq()
+                              : (tools->empty() ? 0 : tools->back().seq + 1);
             tools->push_back(fresh);
             tb = &tools->back();
           }
@@ -5044,7 +5057,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
             is_active ? st_.subagents : views_.get_or_create(sid).subagents;
         for (size_t k = 0; k < rows.size(); ++k) {
           if (rows[k].id != sub_id) continue;
-          apply_live(&rows[k].live_tools);
+          apply_live(&rows[k].live_tools, nullptr);
           // Bounded: a long-running agent must not grow this without limit. The
           // stored transcript is the complete record once it finishes.
           if (rows[k].live_tools.size() > 240) {
@@ -5063,7 +5076,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         if (dit != tool_details.end()) {
           // Same rule as stream.delta: live rows accumulate even before the
           // record request lands, or a running agent's page renders empty.
-          apply_live(&dit->second.row.live_tools);
+          apply_live(&dit->second.row.live_tools, nullptr);
           if (dit->second.row.live_tools.size() > 240) {
             dit->second.row.live_tools.erase(
                 dit->second.row.live_tools.begin(),
@@ -5094,7 +5107,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
               is_active ? st_.history_total : views_.get_or_create(sid).history_total;
           comp::ChatMsg& msg =
               ensure_turn_message(msgs, &next_live_uid_, &next_msg_rev_, now_ms());
-          apply_live(&msg.tools);
+          apply_live(&msg.tools, &msg);
           msg.rev = next_msg_rev_++;
         }
       }
