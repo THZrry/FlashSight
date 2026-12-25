@@ -881,15 +881,7 @@ void fsdbg(const char* fmt, ...) {
   std::fclose(f);
 }
 
-// Is this tool row the CALL that started a subagent? Only those rows can own
-// nested children in the work log, so only those are candidates when a child
-// looks for the row to hang under.
-bool is_delegation_tool(const std::string& name) {
-  return name == "complete_step" || name == "research_step" ||
-         name == "emit_steps" || name == "subagent_spawn" ||
-         name == "subagent_follow_up";
-}
-
+// Display name for a subagent row / card. The backend's `kind` is an internal
 // Display name for a subagent row / card. The backend's `kind` is an internal
 // preset id ("research", "complete-step", "step"); the user knows these agents
 // by the TOOL that started them, so the row says `research_step`, not
@@ -902,47 +894,48 @@ std::string subagent_kind_label(const std::string& kind) {
   return kind;
 }
 
-// How many MAIN-AGENT tool calls a message has.
+// Assign the arrival key (`seq`) of every work entry of a message from the
+// STORED anchors (thoughts' `after`, interimAfter, guidanceAfter).
 //
-// The anchor of a thinking segment / narration / guidance is "how many tool
-// calls had already run when it arrived". The loop counts its own calls; the
-// renderer counts indent-0 rows (`main_i`). `msg.tools.size()` is NOT that
-// number: it also includes every nested subagent row, so a thought anchored at
-// 5 never matched main_i and was flushed after ALL tools - the reported "一堆
-// 调用下面还能出现一个主会话层级的思考块".
-size_t main_tool_count(const std::vector<comp::ToolBlock>& tools) {
-  size_t n = 0;
-  for (size_t i = 0; i < tools.size(); ++i) {
-    if (tools[i].indent == 0) ++n;
-  }
-  return n;
-}
-
-// End (exclusive) of the block OWNED by tools[at].
-//
-// An agent's row (sub:<id> / step:<id>) and its OWN tool rows share one level:
-// one fork is one level of nesting, not two. So the block is everything deeper
-// (a nested agent) plus the rows at this level that do NOT name another agent
-// (the tools it ran). A row at the same level naming a DIFFERENT agent is a
-// sibling and starts the next block.
-long agent_block_end(const std::vector<comp::ToolBlock>& tools, long at) {
-  const comp::ToolBlock& owner = tools[static_cast<size_t>(at)];
-  const bool owner_is_agent = !owner.subagent_id.empty();
-  long end = at + 1;
-  while (end < static_cast<long>(tools.size())) {
-    const comp::ToolBlock& cand = tools[static_cast<size_t>(end)];
-    if (cand.indent > owner.indent) {
-      ++end;
-      continue;
+// A stored turn predates `seq`: it records, per entry, how many main-agent tool
+// calls had already run. The old renderer emitted guidance -> thoughts ->
+// interim before each main tool, then the tool itself; reproducing that order
+// here keeps an existing transcript identical on screen while giving every
+// entry the ONE ordering key the renderer sorts by.
+void assign_work_seq(comp::ChatMsg* m, const std::vector<size_t>& g_after,
+                     const std::vector<size_t>& t_after,
+                     const std::vector<size_t>& i_after) {
+  if (!m) return;
+  std::vector<size_t> main_tools;
+  for (size_t i = 0; i < m->tools.size(); ++i) {
+    // A stored turn has no nesting, and a live one nests by parent key. A row
+    // that names a parent is a subagent's own row and does NOT count against
+    // the main agent's anchor.
+    if (m->tools[i].parent_key.empty() && m->tools[i].parent_call_id.empty()) {
+      main_tools.push_back(i);
     }
-    if (owner_is_agent && cand.indent == owner.indent &&
-        cand.subagent_id.empty()) {
-      ++end;
-      continue;
-    }
-    break;
   }
-  return end;
+  int64_t seq = 0;
+  size_t gi = 0, ti = 0, ii = 0;
+  for (size_t mi = 0; mi <= main_tools.size(); ++mi) {
+    while (gi < m->guidance.size() &&
+           (gi < g_after.size() ? g_after[gi] : 0) <= mi) {
+      m->guidance[gi].seq = seq++;
+      ++gi;
+    }
+    while (ti < m->thoughts.size() &&
+           (ti < t_after.size() ? t_after[ti] : 0) <= mi) {
+      m->thoughts[ti].seq = seq++;
+      ++ti;
+    }
+    while (ii < m->interim.size() &&
+           (ii < i_after.size() ? i_after[ii] : ii) <= mi) {
+      m->interim[ii].seq = seq++;
+      ++ii;
+    }
+    if (mi < main_tools.size()) m->tools[main_tools[mi]].seq = seq++;
+  }
+  m->work_seq_next = seq;
 }
 
 }  // namespace
@@ -1885,26 +1878,31 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
   }
   // The model's between-tools narration (see ChatMsg::interim): stored with the
   // turn, rendered in the work log.
+  std::vector<size_t> interim_after;
+  std::vector<size_t> guidance_after;
+  std::vector<size_t> thought_after;
   if (m.role == "assistant" && t.contains("interim") && t["interim"].is_array()) {
     for (size_t k = 0; k < t["interim"].size(); ++k) {
       if (t["interim"][k].is_string()) {
-        m.interim.push_back(t["interim"][k].get<std::string>());
+        comp::WorkNote n;
+        n.text = t["interim"][k].get<std::string>();
+        m.interim.push_back(n);
       }
     }
-    // Where each note sits relative to the tool calls. Older stored turns do not
-    // have it; the stream then falls back to the note index.
     if (t.contains("interimAfter") && t["interimAfter"].is_array()) {
       for (size_t k = 0; k < t["interimAfter"].size(); ++k) {
         int64_t n = 0;
         if (t["interimAfter"][k].is_number()) n = t["interimAfter"][k].get<int64_t>();
-        m.interim_after.push_back(static_cast<size_t>(n < 0 ? 0 : n));
+        interim_after.push_back(static_cast<size_t>(n < 0 ? 0 : n));
       }
     }
   }
   if (m.role == "assistant" && t.contains("guidance") && t["guidance"].is_array()) {
     for (size_t k = 0; k < t["guidance"].size(); ++k) {
       if (t["guidance"][k].is_string()) {
-        m.guidance.push_back(t["guidance"][k].get<std::string>());
+        comp::WorkNote n;
+        n.text = t["guidance"][k].get<std::string>();
+        m.guidance.push_back(n);
         size_t after = 0;
         if (t.contains("guidanceAfter") && t["guidanceAfter"].is_array() &&
             k < t["guidanceAfter"].size()) {
@@ -1913,7 +1911,7 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
                           : 0;
           after = v > 0 ? static_cast<size_t>(v) : 0;
         }
-        m.guidance_after.push_back(after);
+        guidance_after.push_back(after);
       }
     }
   }
@@ -1924,7 +1922,8 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
       b.text = jsonutil::get<std::string>(th, "text", "");
       // Whitespace-only segments are noise, not reasoning.
       if (comp::text_is_blank(b.text)) continue;
-      b.after = static_cast<size_t>(jsonutil::get_int(th, "after", 0));
+      thought_after.push_back(
+          static_cast<size_t>(jsonutil::get_int(th, "after", 0)));
       b.open = jsonutil::get<bool>(th, "open", false);  // stored = folded
       b.rev = next_msg_rev_++;
       m.thoughts.push_back(b);
@@ -1938,6 +1937,9 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
   //
   // Keep only one: the segmented form when it exists, the blob otherwise.
   if (!m.thoughts.empty()) m.thinking.clear();
+  if (m.role == "assistant") {
+    assign_work_seq(&m, guidance_after, thought_after, interim_after);
+  }
   return m;
 }
 
@@ -2973,13 +2975,15 @@ void UiApp::attach_live_turn(const std::string& sid) {
     std::string text = jsonutil::get<std::string>(r.data, "text", "");
     std::string thinking = jsonutil::get<std::string>(r.data, "thinking", "");
     std::vector<comp::ChatMsg::ThinkBlock> live_thoughts;
+    std::vector<size_t> thought_after;
     if (r.data.contains("thoughts") && r.data["thoughts"].is_array()) {
       for (auto& th : r.data["thoughts"]) {
         if (!th.is_object()) continue;
         comp::ChatMsg::ThinkBlock b;
         b.text = jsonutil::get<std::string>(th, "text", "");
         if (comp::text_is_blank(b.text)) continue;
-        b.after = static_cast<size_t>(jsonutil::get_int(th, "after", 0));
+        thought_after.push_back(
+            static_cast<size_t>(jsonutil::get_int(th, "after", 0)));
         b.open = jsonutil::get<bool>(th, "open", true);
         b.streaming = jsonutil::get<bool>(th, "streaming", false);
         b.rev = next_msg_rev_++;
@@ -2992,14 +2996,18 @@ void UiApp::attach_live_turn(const std::string& sid) {
     // Narration from completed rounds travels with the live snapshot so a tab
     // reopened mid-turn still shows it in the WORK LOG, not concatenated into
     // the answer. Without this, switching pages turned thinking into output.
-    std::vector<std::string> interim;
+    std::vector<comp::WorkNote> interim;
     std::vector<size_t> interim_after;
     Json live_tools = r.data.contains("tools") && r.data["tools"].is_array()
                           ? r.data["tools"] : Json::array();
     if (r.data.contains("interim") && r.data["interim"].is_array()) {
       const Json& arr = r.data["interim"];
       for (size_t i = 0; i < arr.size(); ++i) {
-        if (arr[i].is_string()) interim.push_back(arr[i].get<std::string>());
+        if (arr[i].is_string()) {
+          comp::WorkNote n;
+          n.text = arr[i].get<std::string>();
+          interim.push_back(n);
+        }
       }
     }
     if (r.data.contains("interimAfter") && r.data["interimAfter"].is_array()) {
@@ -3020,7 +3028,6 @@ void UiApp::attach_live_turn(const std::string& sid) {
       if (!thinking.empty()) a->thinking_open = true;
       a->thoughts = live_thoughts;
       a->interim = interim;
-      a->interim_after = interim_after;
       // Rebuild the running turn's tool rows. They live only in the loop's
       // memory until the turn persists, so a tab switch used to lose them.
       a->tools.clear();
@@ -3043,12 +3050,13 @@ void UiApp::attach_live_turn(const std::string& sid) {
         if (!tb.name.empty()) a->tools.push_back(tb);
       }
       a->streaming = running;  // a crashed turn is not still being written
+      // The snapshot carries the same per-entry anchors a stored turn does, so
+      // the reopened tab gets the SAME arrival keys as the live one.
+      assign_work_seq(a, std::vector<size_t>(), thought_after, interim_after);
       // Do not force a fold the user closed during the turn.
       if (!a->work_touched) a->work_open = running;
       a->started_at = started > 0 ? started : now_ms();
       if (!running) a->ended_at = a->started_at;
-      a->now_ms = running ? now_ms() : 0;
-      a->rev = next_msg_rev_++;
     };
     update([&](AppState& s) {
       // The question itself may be missing: a crashed turn's user message was
@@ -5013,56 +5021,14 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
             // on every single tool. Only the subagent's own spawn/complete_step
             // row owns the link.
             //
-            // PLACE IT INSIDE ITS PARENT'S BLOCK, AT THE PARENT'S LEVEL.
-            //
-            // A subagent's own row sits at parent.indent + 1; its tools used to
-            // be drawn one level deeper (parent.indent + 2), so a single fork
-            // read as two levels of nesting. Its tools belong to the fold above
-            // them, not to a sub-tree of their own.
-            //
-            // Appending them put a subagent's work after whatever the MAIN agent
-            // did last, below unrelated rows and the guidance strip instead of
-            // under the call that started it ("子代理挂在调用下面").
-            fresh.indent = 1;
-            long insert_at = static_cast<long>(tools->size());
-            // Prefer the subagent's OWN row (inserted by subagent.started and
-            // carrying subagent_id), so a nested agent's work lands under its
-            // own parent, not under whatever top-level delegation happens to be
-            // last. Fall back to the last indent-0 delegation row.
-            long parent_at = -1;
-            for (long i = static_cast<long>(tools->size()) - 1; i >= 0; --i) {
-              const comp::ToolBlock& cand = (*tools)[static_cast<size_t>(i)];
-              if (cand.subagent_id == sub_id) { parent_at = i; break; }
-            }
-            if (parent_at >= 0) {
-              // THE AGENT'S OWN ROW IS THE LEVEL. Its tools belong to that
-              // fold, so they are drawn AT it - drawing them a step deeper made
-              // one fork read as two levels of nesting, with the tool rows
-              // hanging off nothing.
-              const comp::ToolBlock& owner = (*tools)[static_cast<size_t>(parent_at)];
-              fresh.indent = owner.indent;
-              insert_at = agent_block_end(*tools, parent_at);
-            } else {
-              for (long i = static_cast<long>(tools->size()) - 1; i >= 0; --i) {
-                const comp::ToolBlock& cand = (*tools)[static_cast<size_t>(i)];
-                if (cand.indent != 0) continue;
-                if (!is_delegation_tool(cand.name)) continue;
-                // Walk past this parent's existing children.
-                long end = i + 1;
-                while (end < static_cast<long>(tools->size()) &&
-                       (*tools)[static_cast<size_t>(end)].indent > 0) {
-                  ++end;
-                }
-                insert_at = end;
-                break;
-              }
-            }
-            if (insert_at >= static_cast<long>(tools->size())) {
-              tools->push_back(fresh);
-            } else {
-              tools->insert(tools->begin() + insert_at, fresh);
-            }
-            tb = &(*tools)[static_cast<size_t>(insert_at)];
+            // NESTING IS A PARENT KEY. The row names the AGENT row it belongs
+            // to; the renderer resolves that to a depth and emits it right
+            // under that row. No insertion index, no stored indent - both of
+            // those had to be kept in sync by every writer and drifted.
+            fresh.parent_key = "sub:" + sub_id;
+            fresh.seq = tools->empty() ? 0 : tools->back().seq + 1;
+            tools->push_back(fresh);
+            tb = &tools->back();
           }
           if (starting && !args.empty()) {
             tb->input = cut_display(dump_safe(args, 2), 4000,
@@ -5318,7 +5284,10 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       bool placed = false;
       for (size_t i = vp->messages.size(); i-- > 0;) {
         if (vp->messages[i].role != "assistant") continue;
-        vp->messages[i].notices.push_back(note);
+        comp::WorkNote wn;
+        wn.text = note;
+        wn.seq = vp->messages[i].next_work_seq();
+        vp->messages[i].notices.push_back(wn);
         vp->messages[i].rev = next_msg_rev_++;
         placed = true;
         break;
@@ -5425,10 +5394,10 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         target = &ensure_turn_message(msgs, &next_live_uid_, &next_msg_rev_, now_ms());
       }
       if (target) {
-        target->guidance.push_back(text);
-        target->guidance_after.push_back(anchor >= 0
-                                             ? static_cast<size_t>(anchor)
-                                             : main_tool_count(target->tools));
+        comp::WorkNote wn;
+        wn.text = text;
+        wn.seq = target->next_work_seq();
+        target->guidance.push_back(wn);
         target->work_open = true;
         target->rev = next_msg_rev_++;
       }
@@ -5514,12 +5483,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     std::vector<comp::ChatMsg>& m = is_active ? st_.messages : vp->messages;
     int& total = is_active ? st_.history_total : vp->history_total;
     comp::ChatMsg& msg = ensure_turn_message(m, &next_live_uid_, &next_msg_rev_, now_ms());
-    // MAIN-AGENT tools only: the renderer's anchor counts indent-0 rows, so a
-    // nested subagent row must not shift where a thought lands (see
-    // main_tool_count).
-    const size_t after = main_tool_count(msg.tools);
-    if (!msg.thoughts.empty() && msg.thoughts.back().after == after &&
-        msg.thoughts.back().streaming) {
+    if (!msg.thoughts.empty() && msg.thoughts.back().streaming) {
       msg.thoughts.back().text += text;
       msg.thoughts.back().rev = next_msg_rev_++;
     } else if (!comp::text_is_blank(text)) {
@@ -5527,7 +5491,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // it starts its own row; a whitespace-only segment is never visible.
       comp::ChatMsg::ThinkBlock b;
       b.text = text;
-      b.after = after;
+      b.seq = msg.next_work_seq();
       b.open = true;
       b.streaming = true;
       b.rev = next_msg_rev_++;
@@ -5744,7 +5708,10 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         size_t at = ans.rfind(text);
         if (at != std::string::npos) ans.erase(at, text.size());
       }
-      msg.interim.push_back(text);
+      comp::WorkNote wn;
+      wn.text = text;
+      wn.seq = msg.next_work_seq();
+      msg.interim.push_back(wn);
       // Narration means the reasoning segment is over.
       for (auto& th : msg.thoughts) {
         if (!th.streaming) continue;
@@ -5752,10 +5719,6 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         th.open = false;
         th.rev = next_msg_rev_++;
       }
-      // The anchor: how many tools had already run when this note arrived.
-      int64_t done = jsonutil::get_int(payload, "tools", -1);
-      msg.interim_after.push_back(
-          done >= 0 ? static_cast<size_t>(done) : main_tool_count(msg.tools));
       msg.rev = next_msg_rev_++;
       if (is_active) render();
     }
@@ -5800,42 +5763,12 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // Identity for tool_block_cached: an unchanged row yields the same VNode
       // on later renders instead of copying its strings again.
       tb.rev = next_msg_rev_++;
-      // THE PARENT ROW GOES ABOVE ITS CHILDREN.
-      //
-      // The parallel pre-pass spawns every delegation FIRST, so a subagent's
-      // rows reach the UI before the `complete_step` row that started them.
-      // Appending here put the parent AFTER those children: the log showed an
-      // indented run with no visible call above it ("发起的调用的框怎么没了").
-      //
-      // NOW BY CALL ID: rows that were created before this call arrived carry
-      // parent_call_id == this call, and they are ADOPTED here - they move
-      // directly under this row, in arrival order. The old rule ("insert before
-      // the trailing run of nested rows") put every sibling under whichever
-      // delegation happened to be last.
-      size_t at = msg.tools.size();
-      std::vector<comp::ToolBlock> adopted;
-      if (!tb.call_id.empty()) {
-        for (size_t i = 0; i < msg.tools.size();) {
-          if (msg.tools[i].parent_call_id == tb.call_id) {
-            adopted.push_back(msg.tools[i]);
-            msg.tools.erase(msg.tools.begin() + static_cast<long>(i));
-          } else {
-            ++i;
-          }
-        }
-      }
-      at = msg.tools.size();
-      while (at > 0 && msg.tools[at - 1].indent > 0) --at;
-      msg.tools.insert(msg.tools.begin() + static_cast<long>(at), tb);
-      for (size_t k = 0; k < adopted.size(); ++k) {
-        // One level under the call that owns it. Written as parent + 1 (not a
-        // literal 1) so a delegation made from INSIDE a fork keeps its depth.
-        adopted[k].indent = tb.indent + 1;
-        adopted[k].rev = next_msg_rev_++;
-        msg.tools.insert(msg.tools.begin() + static_cast<long>(at) +
-                             static_cast<long>(k) + 1,
-                         adopted[k]);
-      }
+      // APPEND ONLY. The row's place in the log is its `seq`; where it NESTS is
+      // decided by the renderer from parent_key / parent_call_id. Inserting into
+      // the middle of the array (the old "adopt by call id" dance) shifted every
+      // later index and had to be redone by each writer.
+      tb.seq = msg.next_work_seq();
+      msg.tools.push_back(tb);
       msg.rev = next_msg_rev_++;
       if (is_active) render();
     }
@@ -5887,13 +5820,12 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         }
       }
       if (!slot) {
-        // A delegation's row goes ABOVE the children the parallel pre-pass has
-        // already created for it (see the same rule in tool.start).
-        size_t at = msg.tools.size();
-        while (at > 0 && msg.tools[at - 1].indent > 0) --at;
-        msg.tools.insert(msg.tools.begin() + static_cast<long>(at),
-                         comp::ToolBlock());
-        slot = &msg.tools[at];
+        // No row for this call (a backend that sent no tool.start): append one
+        // with its own arrival key rather than inserting it into the middle.
+        comp::ToolBlock fresh;
+        fresh.seq = msg.next_work_seq();
+        msg.tools.push_back(fresh);
+        slot = &msg.tools.back();
       }
       slot->name = name;
       if (!call_id.empty()) slot->call_id = call_id;
@@ -6061,36 +5993,13 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           if (msg.tools[k].key == "sub:" + id) { exists = true; break; }
         }
         if (!exists) {
-          long parent_at = -1;
-          // THE HARD LINK FIRST: the spawn's parentCallId is the model's call
-          // id of the tool call that asked for it, and tool.start stamped that
-          // id on its row. This is the only rule that is exact when one reply
-          // issues several delegations - "the last delegation row" put every
-          // sibling under the same (wrong) call.
+          // NESTING IS A PARENT KEY, resolved by the renderer. The spawn names
+          // the call that asked for it (parentCallId) and, for a nested agent,
+          // the agent row it belongs to (parentId). Whether the parent row has
+          // arrived yet no longer matters: the renderer looks it up by key on
+          // every render, so the order of events cannot change the tree.
           const std::string parent_call =
               jsonutil::get<std::string>(payload, "parentCallId", "");
-          if (!parent_call.empty()) {
-            for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
-              const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
-              if (cand.call_id == parent_call) { parent_at = i; break; }
-            }
-          }
-          // A nested spawn names its parent agent: attach under that agent's row.
-          if (parent_at < 0 && parent_call.empty() && !parent_id.empty()) {
-            for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
-              const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
-              if (cand.subagent_id == parent_id) { parent_at = i; break; }
-            }
-          }
-          // Fallback only when the backend sent no call id at all (an older
-          // build): under the last top-level delegation row.
-          if (parent_at < 0 && parent_call.empty()) {
-            for (long i = static_cast<long>(msg.tools.size()) - 1; i >= 0; --i) {
-              const comp::ToolBlock& cand = msg.tools[static_cast<size_t>(i)];
-              if (cand.indent != 0) continue;
-              if (is_delegation_tool(cand.name)) { parent_at = i; break; }
-            }
-          }
           comp::ToolBlock child;
           child.key = "sub:" + id;
           // The row is named after the TOOL the model called, not after an
@@ -6100,23 +6009,11 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           child.summary = jsonutil::get<std::string>(payload, "task", "");
           child.running = true;
           child.subagent_id = id;
-          // Remember WHICH call owns us so tool.start can adopt this row when
-          // the parent call row arrives after us (the parallel pre-pass spawns
-          // before tool.start).
           child.parent_call_id = parent_call;
+          if (!parent_id.empty()) child.parent_key = "sub:" + parent_id;
+          child.seq = msg.next_work_seq();
           child.rev = next_msg_rev_++;
-          long at = static_cast<long>(msg.tools.size());
-          if (parent_at >= 0) {
-            child.indent = msg.tools[static_cast<size_t>(parent_at)].indent + 1;
-            // After the parent's WHOLE block: its own tool rows now share its
-            // level, so "parent + 1" would split them.
-            at = agent_block_end(msg.tools, parent_at);
-          } else {
-            // The parent row has not arrived yet: park the row at the end with
-            // its parent_call_id; tool.start adopts it under the right call.
-            child.indent = 1;
-          }
-          msg.tools.insert(msg.tools.begin() + at, child);
+          msg.tools.push_back(child);
           msg.rev = next_msg_rev_++;
         }
       }
@@ -6613,7 +6510,10 @@ void UiApp::add_work_notice(const std::string& text) {
     // no turn yet becomes a small system line rather than disappearing.
     for (size_t i = s.messages.size(); i-- > 0;) {
       if (s.messages[i].role != "assistant") continue;
-      s.messages[i].notices.push_back(text);
+      comp::WorkNote wn;
+      wn.text = text;
+      wn.seq = s.messages[i].next_work_seq();
+      s.messages[i].notices.push_back(wn);
       s.messages[i].rev = next_msg_rev_++;
       return;
     }
@@ -6633,8 +6533,8 @@ std::string UiApp::debug_stats() const {
   for (size_t i = 0; i < st_.messages.size(); ++i) {
     const comp::ChatMsg& m = st_.messages[i];
     msg_bytes += m.text.size();
-    for (size_t k = 0; k < m.interim.size(); ++k) msg_bytes += m.interim[k].size();
-    for (size_t k = 0; k < m.guidance.size(); ++k) msg_bytes += m.guidance[k].size();
+    for (size_t k = 0; k < m.interim.size(); ++k) msg_bytes += m.interim[k].text.size();
+    for (size_t k = 0; k < m.guidance.size(); ++k) msg_bytes += m.guidance[k].text.size();
     for (size_t k = 0; k < m.thoughts.size(); ++k) msg_bytes += m.thoughts[k].text.size();
     tools += m.tools.size();
     for (size_t k = 0; k < m.tools.size(); ++k) {
@@ -16042,7 +15942,9 @@ uint64_t UiApp::message_sig(const comp::ChatMsg& m) {
     mix(m.tools[i].subagent_id.size());
     mix(m.tools[i].icon.size());
     mix(static_cast<uint64_t>(m.tools[i].plain));
-    mix(static_cast<uint64_t>(m.tools[i].indent));
+    mix(static_cast<uint64_t>(m.tools[i].seq + 1));
+    mix(static_cast<uint64_t>(m.tools[i].parent_key.size()));
+    mix(static_cast<uint64_t>(m.tools[i].parent_call_id.size()));
     mix(static_cast<uint64_t>(m.tools[i].running));
     mix(static_cast<uint64_t>(m.tools[i].expanded));
     mix(static_cast<uint64_t>(m.tools[i].ok));
@@ -16050,22 +15952,24 @@ uint64_t UiApp::message_sig(const comp::ChatMsg& m) {
   // The interim texts are part of the rendered work log: without mixing their
   // length in, a new narration line could land under an unchanged signature and
   // the cached node would be reused, silently hiding it.
-  for (size_t i = 0; i < m.interim.size(); ++i) mix(m.interim[i].size());
-  // Guidance blocks are part of the work log too - and so is WHERE each one
-  // sits relative to the calls (guidance_after), exactly like interim_after.
+  for (size_t i = 0; i < m.interim.size(); ++i) {
+    mix(m.interim[i].text.size());
+    mix(static_cast<uint64_t>(m.interim[i].seq + 1));
+  }
   for (size_t i = 0; i < m.guidance.size(); ++i) {
-    mix(m.guidance[i].size());
-    if (i < m.guidance_after.size()) mix(m.guidance_after[i] + 1);
+    mix(m.guidance[i].text.size());
+    mix(static_cast<uint64_t>(m.guidance[i].seq + 1));
   }
   for (size_t i = 0; i < m.thoughts.size(); ++i) {
     mix(m.thoughts[i].text.size());
-    mix(m.thoughts[i].after + 1);
+    mix(static_cast<uint64_t>(m.thoughts[i].seq + 1));
     mix(static_cast<uint64_t>(m.thoughts[i].open));
     mix(static_cast<uint64_t>(m.thoughts[i].streaming));
   }
-  for (size_t i = 0; i < m.notices.size(); ++i) mix(m.notices[i].size());
-  // ...and so is WHERE each note sits relative to the calls (see interim_after).
-  for (size_t i = 0; i < m.interim_after.size(); ++i) mix(m.interim_after[i] + 1);
+  for (size_t i = 0; i < m.notices.size(); ++i) {
+    mix(m.notices[i].text.size());
+    mix(static_cast<uint64_t>(m.notices[i].seq + 1));
+  }
   return h;
 }
 

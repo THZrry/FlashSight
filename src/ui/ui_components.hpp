@@ -140,15 +140,22 @@ struct ToolBlock {
   // after the record is fetched.
   std::string live_text;
   // Set on a subagent row whose parent tool row had not arrived yet (the
-  // parallel pre-pass spawns before tool.start). When the row carrying this
-  // call_id appears it adopts these rows, so the tree is exact rather than
-  // "wherever the last delegation row was".
+  // parallel pre-pass spawns before tool.start). The renderer resolves this to
+  // the row carrying that call id, so the tree is exact no matter which of the
+  // two arrived first - nothing is inserted into the middle of the array.
   std::string parent_call_id;
-  // Nesting depth inside the WORK LOG. A tool call running inside a subagent
-  // drew at the same level as the main agent's own calls, so the log read as one
-  // flat list of interleaved steps and you could not tell whose work was whose -
-  // the spawn row showed no children at all. 0 = the main agent's own row,
-  // 1 = inside a subagent it spawned.
+  // The key of the row this one nests UNDER ("" = top level). A subagent's own
+  // tool rows name the subagent row; that is the whole nesting model now.
+  std::string parent_key;
+  // Arrival order inside the turn's work log. Every work entry (a tool call, a
+  // reasoning segment, a narration note, a guidance line) takes the next value
+  // from ChatMsg::work_seq_next, and the renderer emits ONE stream sorted by it.
+  // That replaces the per-kind anchors: they were counts of tool calls, and a
+  // row inserted into the middle of `tools` shifted every later count, which is
+  // how a thought ended up below tools that ran after it.
+  int64_t seq = 0;
+  // Nesting depth, DERIVED by the renderer from parent_key / parent_call_id.
+  // Stored here only so the row component and the memo cache can see it.
   int indent = 0;
   // Bumped whenever any field above changes. `tool_block_cached` reuses the
   // rendered VNode while this (and the key) is unchanged: a turn with hundreds
@@ -181,14 +188,21 @@ bool text_is_blank(const std::string& s);
 // than render an empty row.
 std::string stop_reason_text(const std::string& raw);
 
+// One non-tool entry in the work log: a narration note, a guidance line, a
+// human-facing notice. All three are the same shape (text + when it happened),
+// so they share one type instead of three parallel arrays of anchors.
+struct WorkNote {
+  std::string text;
+  int64_t seq = 0;
+};
+
 struct ChatMsg {
-  // One reasoning segment. `after` is the number of tool calls already executed
-  // when it started, so the work log can interleave thinking and tools in
-  // ARRIVAL order (notes <96>). `open` is user/auto fold state; reasoning is
+  // One reasoning segment. `seq` is its arrival order in the work log (see
+  // ToolBlock::seq); `open` is the user/auto fold state and reasoning is
   // auto-folded when the segment ends.
   struct ThinkBlock {
     std::string text;
-    size_t after = 0;
+    int64_t seq = 0;
     bool open = true;
     bool streaming = false;
     uint64_t rev = 0;
@@ -211,24 +225,20 @@ struct ChatMsg {
   // Between-tools narration of the turn, in order. It is NOT the answer - it is
   // the model thinking out loud while it works - so it belongs in the work log and
   // used to be dropped entirely (only the final round's text was kept).
-  std::vector<std::string> interim;
+  std::vector<WorkNote> interim;
   // Guidance the user injected while this turn was running. It is the USER's
   // voice, not model narration: rendered in its own block in the work log, never
-  // appended to the answer or mixed with `interim`. `guidance_after` is parallel:
-  // the number of tool calls already executed when it was injected, so the block
-  // lands AFTER those tools instead of at the top of the turn.
-  std::vector<std::string> guidance;
-  std::vector<size_t> guidance_after;
+  // appended to the answer or mixed with `interim`.
+  std::vector<WorkNote> guidance;
   // Human-facing events about this turn (auto-continue reason, why it broke, a
-  // model switch). Rendered as plain notes in the work log, after the tools.
+  // model switch). Rendered as plain notes in the work log.
   // They are NOT the answer and NOT model narration.
-  std::vector<std::string> notices;
-  // How many tool calls had already run when each note arrived (parallel to
-  // `interim`). The work stream places note k immediately before tool
-  // interim_after[k]; a round with several tool calls made the old "note index
-  // == tool index" rule put a later thought above earlier tools. Empty (old
-  // stored turns) falls back to the index.
-  std::vector<size_t> interim_after;
+  std::vector<WorkNote> notices;
+  // Source of `seq` for every work entry of this message. One counter, so a
+  // thought, a note and a tool call interleave by WHEN they happened instead of
+  // by which array they live in.
+  int64_t work_seq_next = 0;
+  int64_t next_work_seq() { return work_seq_next++; }
   // A subagent's narration does NOT belong here. It used to be mirrored into
   // `work_live` and rendered as "子代理过程" inside the main work log; that label
   // is gone (a subagent's process lives in its own record).

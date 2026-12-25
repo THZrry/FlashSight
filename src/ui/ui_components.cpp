@@ -1,11 +1,13 @@
 // ui_components.cpp - Composers implementation.
 #include "ui_components.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -822,40 +824,101 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
     work.add(whead);
     if (work_open) {
       H inner = el("div", "work-body");
-      // ONE stream in ARRIVAL ORDER. Each note carries the number of tool calls
-      // that had already run when it arrived (`interim_after`), so note k is
-      // emitted immediately before tool interim_after[k]. Using the NOTE INDEX
-      // for that comparison (the old rule) broke the moment one round issued
-      // several tool calls: the next round's thought landed above tools that had
-      // already run ("新的思考跑到了上一个工具下面").
-      size_t interim_at = 0;
-      size_t thought_at = 0;
-      size_t guidance_at = 0;
-      // Guidance is the USER's voice. It belongs where it was injected - after
-      // the tool calls that had already run - not at the top of the turn. The
-      // body is truncated for the transcript (the full text stays in the stored
-      // turn and is available on hover); a long guidance message must not turn
-      // the work log into a wall of user text.
-      auto add_guidance = [&](size_t idx) {
-        if (idx >= m.guidance.size() || m.guidance[idx].empty()) return;
-        const std::string& full = m.guidance[idx];
-        inner.add(el("div", "work-label").text(tr("引导")));
-        H g = el("div", "work-guidance");
-        // Full text, not a 240-byte excerpt: guidance is the user's own words
-        // and mid-turn instructions are usually long. The work log wraps it
-        // (white-space: pre-wrap) and the page scrolls.
-        g.text(full);
-        inner.add(g);
+      // ONE STREAM, TWO RULES: GROUP BY NESTING, ORDER BY ARRIVAL.
+      //
+      // Every work entry - a tool call, a reasoning segment, a narration note, a
+      // guidance line, a notice - carries a `seq` from ONE counter, so the order
+      // is WHEN it happened. Types are not separated: a thought that arrived
+      // between two calls sits between them, not after all of them.
+      //
+      // Nesting is a PARENT KEY, never a stored depth. A subagent row names the
+      // call that started it (`parent_call_id`) or the agent row it belongs to
+      // (`parent_key`); the renderer resolves that to the parent row and emits
+      // the children right after it, depth first. Nothing is inserted into the
+      // middle of `tools` and no depth has to be kept in sync - that bookkeeping
+      // is what put rows "below" others and gave a fork two levels of indent.
+      struct Entry {
+        int64_t seq = 0;
+        int kind = 0;    // 0 tool, 1 thought, 2 interim, 3 guidance, 4 notice
+        size_t idx = 0;  // index into the source vector
       };
-      auto flush_guidance = [&](size_t after) {
-        while (guidance_at < m.guidance.size()) {
-          size_t anchor = guidance_at < m.guidance_after.size()
-                              ? m.guidance_after[guidance_at]
-                              : 0;
-          if (anchor > after) break;
-          add_guidance(guidance_at++);
+      std::map<std::string, size_t> by_key;
+      std::map<std::string, size_t> by_call;
+      for (size_t i = 0; i < m.tools.size(); ++i) {
+        if (!m.tools[i].key.empty()) by_key[m.tools[i].key] = i;
+        if (!m.tools[i].call_id.empty()) by_call[m.tools[i].call_id] = i;
+      }
+      std::map<size_t, std::vector<size_t> > children;
+      std::vector<bool> nested(m.tools.size(), false);
+      for (size_t i = 0; i < m.tools.size(); ++i) {
+        const comp::ToolBlock& tb = m.tools[i];
+        size_t parent = static_cast<size_t>(-1);
+        if (!tb.parent_key.empty()) {
+          std::map<std::string, size_t>::const_iterator it =
+              by_key.find(tb.parent_key);
+          if (it != by_key.end() && it->second != i) parent = it->second;
         }
+        if (parent == static_cast<size_t>(-1) && !tb.parent_call_id.empty()) {
+          std::map<std::string, size_t>::const_iterator it =
+              by_call.find(tb.parent_call_id);
+          if (it != by_call.end() && it->second != i) parent = it->second;
+        }
+        if (parent != static_cast<size_t>(-1)) {
+          children[parent].push_back(i);
+          nested[i] = true;
+        }
+      }
+      auto by_seq = [&m](size_t a, size_t b) {
+        return m.tools[a].seq < m.tools[b].seq;
       };
+      for (std::map<size_t, std::vector<size_t> >::iterator it = children.begin();
+           it != children.end(); ++it) {
+        std::sort(it->second.begin(), it->second.end(), by_seq);
+      }
+      std::vector<Entry> top;
+      for (size_t i = 0; i < m.tools.size(); ++i) {
+        if (nested[i]) continue;
+        Entry e;
+        e.seq = m.tools[i].seq;
+        e.kind = 0;
+        e.idx = i;
+        top.push_back(e);
+      }
+      for (size_t i = 0; i < m.thoughts.size(); ++i) {
+        if (text_is_blank(m.thoughts[i].text)) continue;
+        Entry e;
+        e.seq = m.thoughts[i].seq;
+        e.kind = 1;
+        e.idx = i;
+        top.push_back(e);
+      }
+      for (size_t i = 0; i < m.interim.size(); ++i) {
+        if (m.interim[i].text.empty()) continue;
+        Entry e;
+        e.seq = m.interim[i].seq;
+        e.kind = 2;
+        e.idx = i;
+        top.push_back(e);
+      }
+      for (size_t i = 0; i < m.guidance.size(); ++i) {
+        if (m.guidance[i].text.empty()) continue;
+        Entry e;
+        e.seq = m.guidance[i].seq;
+        e.kind = 3;
+        e.idx = i;
+        top.push_back(e);
+      }
+      for (size_t i = 0; i < m.notices.size(); ++i) {
+        if (m.notices[i].text.empty()) continue;
+        Entry e;
+        e.seq = m.notices[i].seq;
+        e.kind = 4;
+        e.idx = i;
+        top.push_back(e);
+      }
+      std::stable_sort(top.begin(), top.end(),
+                       [](const Entry& a, const Entry& b) { return a.seq < b.seq; });
+
       auto add_thought = [&](size_t idx) {
         if (idx >= m.thoughts.size()) return;
         const comp::ChatMsg::ThinkBlock& th = m.thoughts[idx];
@@ -894,51 +957,9 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
           inner.add(tool_block_cached(tb, toggle, nullptr, gen));
         }
       };
-      auto flush_thoughts = [&](size_t after) {
-        while (thought_at < m.thoughts.size() &&
-               m.thoughts[thought_at].after <= after) {
-          add_thought(thought_at++);
-        }
-      };
-      // Render the WHOLE work log. Hiding rows behind a "显示更早" fold was an
-      // ineffective memory optimisation (the data was still retained) and the
-      // user explicitly rejected it. Memory is bounded at the source instead:
-      // a turn may execute at most 200 tool calls (AgentLoop), and the caches
-      // that used to duplicate these rows are bounded by bytes.
-      // ANCHORS COUNT MAIN-AGENT TOOLS ONLY.
-      //
-      // `after` used to be an index into `m.tools`, but that array gets rows
-      // INSERTED into its middle (a subagent's inner rows go right under the
-      // delegation row that started them). Every insertion shifted all later
-      // indices, so a thought or narration anchored at 3 landed above whatever
-      // tool now sat at 3 - "切页面思考渲染顺序错误". Counting only indent-0
-      // rows makes the anchor stable: a nested row changes the array, not the
-      // count.
-      size_t main_i = 0;
-      for (size_t i = 0; i < m.tools.size(); ++i) {
-        if (m.tools[i].indent == 0) {
-          // Guidance was applied after the tools that had already run; it comes
-          // before the next round's reasoning. Then the reasoning, then this
-          // round's narration (both share the tool anchor; see below).
-          flush_guidance(main_i);
-          // A reasoning segment that arrived after the previous tool belongs here,
-          // before the tool it led to. It also comes BEFORE this round's narration:
-          // reasoning streams during the call, the note is emitted when the call
-          // returns. Both carry the same tool anchor, so the old interim-first
-          // order inverted what the user watched happen.
-          flush_thoughts(main_i);
-          while (interim_at < m.interim.size()) {
-            size_t after = interim_at < m.interim_after.size()
-                               ? m.interim_after[interim_at]
-                               : interim_at;
-            if (after > main_i) break;
-            if (!m.interim[interim_at].empty()) {
-              inner.add(el("div", "work-note").text(m.interim[interim_at]));
-            }
-            ++interim_at;
-          }
-          ++main_i;
-        }
+      std::function<void(size_t, int)> emit_tool;
+      emit_tool = [&](size_t i, int depth) {
+        const comp::ToolBlock& src = m.tools[i];
         EventFn toggle = nullptr;
         if (on_tool_toggle) {
           EventFn base = on_tool_toggle;
@@ -947,37 +968,45 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
         }
         // Give each block a key the shell can address (uid + index): the
         // expanded body is scrolled to its end, which needs a stable handle.
-        comp::ToolBlock tb = m.tools[i];
+        comp::ToolBlock tb = src;
         if (tb.key.empty()) tb.key = std::to_string(m.uid) + ":" + itos(static_cast<int>(i));
+        // The DEPTH IS COMPUTED HERE. A stored `indent` drifted from the tree
+        // the moment a row was inserted or adopted; deriving it from the parent
+        // chain makes the drawing and the grouping the same fact.
+        tb.indent = depth;
         // The fold generation: a cached row is only valid while this fold has
         // stayed in one piece (see ChatMsg::work_seq).
         std::string gen = std::to_string(m.uid) + ":" + std::to_string(m.work_seq) +
                           (work_open ? ":o" : ":c");
         inner.add(tool_block_cached(tb, toggle, on_open_subagent, gen));
-      }
-      // Trailing guidance/reasoning (no later tool to hang them on) still comes
-      // BEFORE the narration that closed the same round.
-      flush_guidance(main_i);
-      flush_thoughts(main_i);
-      // Anything left (a turn that narrated but called no tool).
-      for (; interim_at < m.interim.size(); ++interim_at) {
-        if (!m.interim[interim_at].empty()) {
-          inner.add(el("div", "work-note").text(m.interim[interim_at]));
+        // Its children, depth first, in arrival order. A cycle in a corrupt
+        // transcript is cut by the depth bound rather than hanging the render.
+        if (depth > 8) return;
+        std::map<size_t, std::vector<size_t> >::const_iterator it = children.find(i);
+        if (it == children.end()) return;
+        for (size_t k = 0; k < it->second.size(); ++k) {
+          emit_tool(it->second[k], depth + 1);
         }
-      }
-      // A complete-step subagent's stream text used to be mirrored into the
-      // main message as "子代理过程". It is GONE: a subagent's narration belongs
-      // to that subagent's record (the 子代理 panel), and showing it inside the
-      // main answer made the subagent's thinking read as the main model's work.
-      // Its tool ROWS stay inline (that is what "complete_step runs inline"
-      // means); the prose does not.
-      // Human-facing events about the turn (auto-continue reason, interrupt
-      // cause, model switch). A note, not the answer, not a toast.
-      for (size_t n = 0; n < m.notices.size(); ++n) {
-        H note = el("div", "work-note work-event");
-        note.add(el("i", "fa fa-circle-info"));
-        note.add(el("span").text(m.notices[n]));
-        inner.add(note);
+      };
+      for (size_t k = 0; k < top.size(); ++k) {
+        const Entry& e = top[k];
+        if (e.kind == 0) {
+          emit_tool(e.idx, 0);
+        } else if (e.kind == 1) {
+          add_thought(e.idx);
+        } else if (e.kind == 2) {
+          inner.add(el("div", "work-note").text(m.interim[e.idx].text));
+        } else if (e.kind == 3) {
+          inner.add(el("div", "work-label").text(tr("引导")));
+          H g = el("div", "work-guidance");
+          g.text(m.guidance[e.idx].text);
+          inner.add(g);
+        } else {
+          H note = el("div", "work-note work-event");
+          note.add(el("i", "fa fa-circle-info"));
+          note.add(el("span").text(m.notices[e.idx].text));
+          inner.add(note);
+        }
       }
       // Legacy single thinking block (old stored turns): the stored turn has one
       // coalesced blob, so it cannot be interleaved. It still uses the same fold

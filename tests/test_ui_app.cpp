@@ -1766,7 +1766,7 @@ FS_TEST(uiapp_interim_moves_narration_out_of_the_answer) {
   ASSERT_TRUE(app.state().messages.size() == 1);
   EXPECT_EQ(app.state().messages[0].text, std::string(""));
   ASSERT_TRUE(app.state().messages[0].interim.size() == 1u);
-  EXPECT_EQ(app.state().messages[0].interim[0], narration);
+  EXPECT_EQ(app.state().messages[0].interim[0].text, narration);
   // The answer continues in the LAST round: only that text is the answer.
   app.on_backend_event_for_test("stream.delta", Json{{"text", "done."}});
   EXPECT_EQ(app.state().messages[0].text, std::string("done."));
@@ -2022,7 +2022,7 @@ FS_TEST(uiapp_guidance_send_draws_no_bubble) {
   bool in_transcript = false;
   for (size_t i = 0; i < app.state().messages.size(); ++i) {
     for (size_t k = 0; k < app.state().messages[i].guidance.size(); ++k) {
-      if (app.state().messages[i].guidance[k] == "guide this") in_transcript = true;
+      if (app.state().messages[i].guidance[k].text == "guide this") in_transcript = true;
     }
   }
   EXPECT_TRUE(in_transcript);
@@ -4204,7 +4204,7 @@ FS_TEST(uiapp_stored_tool_rows_are_kept_and_windowed) {
   EXPECT_TRUE(sm.summary.find("implemented the parser") == std::string::npos);
   bool in_notices = false;
   for (size_t i = 0; i < sm.notices.size(); ++i) {
-    if (sm.notices[i].find("implemented the parser") != std::string::npos) in_notices = true;
+    if (sm.notices[i].text.find("implemented the parser") != std::string::npos) in_notices = true;
   }
   EXPECT_TRUE(!in_notices);
   // The tool row itself still carries the subagent id, so the record opens.
@@ -4868,7 +4868,9 @@ FS_TEST(uiapp_thinking_stream_auto_folds_and_interleaves) {
   app.on_backend_event_for_test(
       "thinking.delta", Json{{"sid", "sess_a"}, {"text", "THINK1"}});
   ASSERT_TRUE(app.state().messages[0].thoughts.size() == 2);
-  EXPECT_EQ(app.state().messages[0].thoughts[1].after, size_t(1));
+  // The second segment arrived AFTER the tool, so its arrival key is higher.
+  EXPECT_TRUE(app.state().messages[0].thoughts[1].seq >
+              app.state().messages[0].tools[0].seq);
 }
 
 // Reasoning and tool calls live in ONE folded "工作过程" group: the answer is
@@ -5657,8 +5659,12 @@ FS_TEST(uiapp_work_process_puts_thinking_last) {
     comp::ToolBlock tb;
     tb.name = "read_file";
     tb.summary = "a.cpp";
+    tb.seq = 1;
     m.tools.push_back(tb);
-    m.interim.push_back("NARRATION_MARKER");
+    comp::WorkNote wn;
+    wn.text = "NARRATION_MARKER";
+    wn.seq = 0;
+    m.interim.push_back(wn);
     s.messages.push_back(m);
   });
   std::string d = dom.dump();
@@ -5691,14 +5697,17 @@ FS_TEST(uiapp_thought_precedes_narration_at_same_anchor) {
     comp::ToolBlock tb;
     tb.name = "read_file";
     tb.summary = "a.cpp";
+    tb.seq = 0;
     m.tools.push_back(tb);
     comp::ChatMsg::ThinkBlock th;
     th.text = "THOUGHT_MARKER";
-    th.after = 1;  // after the only tool
+    th.seq = 1;  // after the only tool
     th.open = true;
     m.thoughts.push_back(th);
-    m.interim.push_back("NARRATION_MARKER");
-    m.interim_after.push_back(1);  // same anchor as the thought
+    comp::WorkNote wn;
+    wn.text = "NARRATION_MARKER";
+    wn.seq = 2;  // after the thought
+    m.interim.push_back(wn);
     s.messages.push_back(m);
   });
   std::string d = dom.dump();
@@ -5727,9 +5736,12 @@ FS_TEST(uiapp_guidance_uses_its_tool_anchor) {
     comp::ToolBlock tb;
     tb.name = "read_file";
     tb.summary = "a.cpp";
+    tb.seq = 0;
     m.tools.push_back(tb);
-    m.guidance.push_back("GUIDE_MARKER");
-    m.guidance_after.push_back(1);  // after the only tool
+    comp::WorkNote wn;
+    wn.text = "GUIDE_MARKER";
+    wn.seq = 1;  // after the only tool
+    m.guidance.push_back(wn);
     s.messages.push_back(m);
   });
   std::string d = dom.dump();
@@ -5809,7 +5821,6 @@ FS_TEST(uiapp_blank_thought_is_not_rendered) {
     m.text = "answer";
     comp::ChatMsg::ThinkBlock th;
     th.text = " \n\t\r\n";
-    th.after = 0;
     m.thoughts.push_back(th);
     s.messages.push_back(m);
   });
@@ -6119,12 +6130,18 @@ FS_TEST(uiapp_work_notes_follow_tool_anchors) {
       comp::ToolBlock tb;
       tb.name = names[i];
       tb.summary = "s";
+      // a, b, then (after NOTE_TWO) c
+      tb.seq = (i < 2) ? 1 + i : 4;
       m.tools.push_back(tb);
     }
-    m.interim.push_back("NOTE_ZERO");
-    m.interim_after.push_back(0);  // arrived before any tool ran
-    m.interim.push_back("NOTE_TWO");
-    m.interim_after.push_back(2);  // arrived after tool_a and tool_b
+    comp::WorkNote n0;
+    n0.text = "NOTE_ZERO";
+    n0.seq = 0;  // arrived before any tool ran
+    m.interim.push_back(n0);
+    comp::WorkNote n2;
+    n2.text = "NOTE_TWO";
+    n2.seq = 3;  // arrived after tool_a and tool_b
+    m.interim.push_back(n2);
     s.messages.push_back(m);
   });
   std::string d = dom.dump();
@@ -6726,12 +6743,13 @@ FS_TEST(uiapp_subagent_attaches_by_call_id) {
            {"task", "A"}, {"parentCallId", "call_a"}});
   const std::vector<comp::ToolBlock>& tools =
       app.state().messages.back().tools;
-  // Layout: call_a, sub_a (nested), call_b.
+  // The row is APPENDED; where it nests is the parent key, resolved by the
+  // renderer. call_a owns sub_a.
   ASSERT_TRUE(tools.size() == 3u);
   EXPECT_EQ(tools[0].call_id, std::string("call_a"));
-  EXPECT_EQ(tools[1].key, std::string("sub:sub_a"));
-  EXPECT_EQ(tools[1].indent, 1);
-  EXPECT_EQ(tools[2].call_id, std::string("call_b"));
+  EXPECT_EQ(tools[1].call_id, std::string("call_b"));
+  EXPECT_EQ(tools[2].key, std::string("sub:sub_a"));
+  EXPECT_EQ(tools[2].parent_call_id, std::string("call_a"));
 }
 
 // A subagent row created BEFORE its parent call row (the parallel pre-pass
@@ -6759,10 +6777,13 @@ FS_TEST(uiapp_subagent_row_is_adopted_by_late_call_row) {
            {"callId", "call_p"}, {"args", Json{{"task", "P"}}}});
   const std::vector<comp::ToolBlock>& tools =
       app.state().messages.back().tools;
+  // The subagent row arrived FIRST and the parent call row second: both are
+  // appended in arrival order, and the parent link is the call id. The renderer
+  // resolves it, so the order of the two events cannot change the tree.
   ASSERT_TRUE(tools.size() == 2u);
-  EXPECT_EQ(tools[0].call_id, std::string("call_p"));
-  EXPECT_EQ(tools[1].key, std::string("sub:sub_p"));
-  EXPECT_EQ(tools[1].indent, 1);
+  EXPECT_EQ(tools[0].key, std::string("sub:sub_p"));
+  EXPECT_EQ(tools[0].parent_call_id, std::string("call_p"));
+  EXPECT_EQ(tools[1].call_id, std::string("call_p"));
 }
 
 // A fork's INNER TOOL rows draw at the same level as the subagent row they
@@ -6807,14 +6828,15 @@ FS_TEST(uiapp_fork_inner_tools_share_the_subagent_row_level) {
       app.state().messages.back().tools;
   ASSERT_TRUE(tools.size() == 4u);
   EXPECT_EQ(tools[0].call_id, std::string("call_p"));
-  EXPECT_EQ(tools[0].indent, 0);
   EXPECT_EQ(tools[1].key, std::string("sub:sub_p"));
-  EXPECT_EQ(tools[1].indent, 1);
-  // BOTH inner rows: same level as the subagent row, and in arrival order.
+  EXPECT_EQ(tools[1].parent_call_id, std::string("call_p"));
+  // The fork's own tool rows name the AGENT row they belong to, and arrive in
+  // the order they ran.
   EXPECT_EQ(tools[2].call_id, std::string("call_t1"));
-  EXPECT_EQ(tools[2].indent, 1);
+  EXPECT_EQ(tools[2].parent_key, std::string("sub:sub_p"));
   EXPECT_EQ(tools[3].call_id, std::string("call_t2"));
-  EXPECT_EQ(tools[3].indent, 1);
+  EXPECT_EQ(tools[3].parent_key, std::string("sub:sub_p"));
+  EXPECT_TRUE(tools[2].seq < tools[3].seq);
   // The result completes THAT row (by call id) and does not fork a new one.
   app.on_backend_event_for_test(
       "tool.update",
