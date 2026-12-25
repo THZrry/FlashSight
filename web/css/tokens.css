@@ -74,6 +74,15 @@
   --warn-text: #6a5200;
   --ok: #12874a;
   --err: #d13b2f;
+  /* Semantic status colours. These used to be literals scattered through
+     base.css, which meant a theme could not touch them. */
+  --danger: #d9534f;
+  --danger-soft: rgba(217, 83, 79, .12);
+  --waiting: #d9a400;
+  --background: #a06cd5;
+  --caution: #d08700;
+  --caution-soft: rgba(208, 135, 0, .10);
+  --caution-text: #b07400;
   --shadow-1: 0 1px 2px rgba(16, 18, 24, .06);
   --shadow-2: 0 4px 14px rgba(16, 18, 24, .10);
   --focus-ring: 0 0 0 3px var(--accent-soft);
