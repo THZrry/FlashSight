@@ -94,10 +94,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void fs_ui_fire_event(const char* event,
   if (!g_backend) return;
   Json p = Json::object();
   if (payload && *payload) {
-    try {
-      p = Json::parse(payload);
-    } catch (...) {
-    }
+    p = jsonutil::parse_or(payload, Json::object());
   }
   // NullBackend exposes fire(); the HTTP backend has no local fire path, so
   // route through the DOM event bus for manual testing instead.

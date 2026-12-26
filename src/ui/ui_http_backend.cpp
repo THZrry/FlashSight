@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <map>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,10 +54,10 @@ IUiBackend* g_backend = nullptr;  // the platform backend (diagnostics)
 
 }  // namespace
 
-// called from JS when a fetch completes.
-// Two response shapes reach here:
-//   * /api/call   -> {"ok":bool,"data":{...},"code":"...","message":"..."}
-//   * /api/events -> {"events":[...],"next":N}   (no ok wrapper)
+// NOTHING HERE THROWS. This runs inside a JS promise callback, and the wasm
+// build is compiled with -fignore-exceptions (try/catch is deleted), so a
+// throw would cross into JS as an uncaught CppException and the page would
+// paint its fatal box over a working UI. jsonutil::parse returns a bool.
 extern "C" EMSCRIPTEN_KEEPALIVE void fs_api_done(int id, int ok, const char* body) {
   if (!g_pending) return;
   std::map<int, BackendDone>::iterator it = g_pending->find(id);
@@ -73,9 +74,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void fs_api_done(int id, int ok, const char* bod
     return;
   }
   Json j;
-  try {
-    j = Json::parse(body);
-  } catch (...) {
+  if (!jsonutil::parse(body, &j)) {
     r.ok = false;
     r.code = "parse";
     r.message = "bad response";
@@ -200,7 +199,7 @@ class HttpBackend : public IUiBackend {
     body["args"] = args;
     int id = ++g_seq;
     pending_[id] = done;
-    fs_api_fetch(id, "/api/call", "POST", body.dump().c_str());
+    fs_api_fetch(id, "/api/call", "POST", dump_safe(body).c_str());
   }
 
   std::function<void()> subscribe(BackendEvent fn) override {
@@ -261,14 +260,18 @@ extern "C" EMSCRIPTEN_KEEPALIVE void fs_api_sse_reopen() {
   b->reopen_stream();
 }
 
+// One SSE frame, parsed and dispatched. NOTHING HERE THROWS.
+//
+// This runs inside the EventSource onmessage handler, and the wasm build is
+// compiled with -fignore-exceptions: a try/catch here would be deleted by the
+// compiler, and a throw would cross into JS as an uncaught CppException - which
+// is exactly the "FlashSight startup error: C++ exception" box that covered a
+// working UI. jsonutil::parse reports failure with a bool instead, so a bad
+// frame is simply dropped.
 extern "C" EMSCRIPTEN_KEEPALIVE void fs_api_sse_event(const char* json) {
   if (!g_backend || !json) return;
   Json j;
-  try {
-    j = Json::parse(json);
-  } catch (...) {
-    return;
-  }
+  if (!jsonutil::parse(json, &j)) return;
   static_cast<HttpBackend*>(g_backend)->deliver_event(j);
 }
 

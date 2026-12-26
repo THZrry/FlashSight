@@ -36,11 +36,11 @@ std::string tool_display_summary(const std::string& name, const Json& args,
   }
   Json d = Json::object();
   if (!detail.empty()) {
-    try {
-      Json parsed = Json::parse(detail);
-      if (parsed.is_object()) d = parsed;
-    } catch (...) {
-    }
+    // parse_or, not try/catch: the wasm build is compiled with
+    // -fignore-exceptions, so the catch would be deleted and a malformed
+    // detail would throw out of tool_display_summary.
+    Json parsed = jsonutil::parse_or(detail, Json::object());
+    if (parsed.is_object()) d = parsed;
   }
   if (name == "read_file") {
     std::string path = str(args, "path", str(d, "path"));

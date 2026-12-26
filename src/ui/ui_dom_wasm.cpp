@@ -1899,18 +1899,16 @@ extern "C" EMSCRIPTEN_KEEPALIVE void fs_ui_key_input(int cb_id, const char* json
       key_input_cbs().find(cb_id);
   if (it == key_input_cbs().end() || !it->second) return;
   KeyInput k;
-  try {
-    Json j = Json::parse(json ? json : "{}");
-    k.key = jsonutil::get<std::string>(j, "key", "");
-    k.text = jsonutil::get<std::string>(j, "text", "");
-    k.ctrl = jsonutil::get<bool>(j, "ctrl", false);
-    k.alt = jsonutil::get<bool>(j, "alt", false);
-    k.shift = jsonutil::get<bool>(j, "shift", false);
-    k.meta = jsonutil::get<bool>(j, "meta", false);
-    k.paste = jsonutil::get<bool>(j, "paste", false);
-  } catch (...) {
-    return;
-  }
+  Json j;
+  if (!jsonutil::parse(json ? json : "{}", &j)) return;
+  k.key = jsonutil::get<std::string>(j, "key", "");
+  k.text = jsonutil::get<std::string>(j, "text", "");
+  k.ctrl = jsonutil::get<bool>(j, "ctrl", false);
+  k.alt = jsonutil::get<bool>(j, "alt", false);
+  k.shift = jsonutil::get<bool>(j, "shift", false);
+  k.meta = jsonutil::get<bool>(j, "meta", false);
+  k.paste = jsonutil::get<bool>(j, "paste", false);
+  it->second(k);
   it->second(k);
 }
 

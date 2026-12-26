@@ -712,29 +712,49 @@ bool fuzzy_match(const std::string& hay_lower, const std::string& pat_lower) {
 
 // Match `pat` against one haystack.
 //   * looks like a regex -> case-insensitive regex search
-//   * a regex that does not compile (the user is mid-typing "foo[") -> the
+//   * a pattern that does not compile (the user is mid-typing "foo[") -> the
 //     metacharacters are dropped and the rest is fuzzy-matched. Blanking the
 //     list on a half-typed pattern is the most annoying possible behavior, and
 //     "foo[" clearly means "foo".
 //   * anything else -> fuzzy subsequence, so "bld" finds "build-log"
+//
+// IN THE BROWSER THE REGEX IS THE BROWSER'S OWN. The wasm build is compiled with
+// -fignore-exceptions, so a `try { std::regex } catch` guard is deleted by the
+// compiler and a half-typed pattern would throw regex_error straight out of the
+// filter. JS exceptions work normally inside EM_ASM, the engine is already in
+// the page, and it adds no bytes to the bundle. The native build keeps
+// std::regex (exceptions are enabled there).
 bool term_match_one(const std::string& hay, const std::string& pat) {
   if (pat.empty()) return true;
   std::string hp = lower_ascii(hay);
   std::string pp = lower_ascii(pat);
   if (looks_like_regex(pat)) {
+#if defined(__EMSCRIPTEN__)
+    // -1 = the pattern does not compile; 0/1 = no match / match.
+    int r = EM_ASM_INT({
+      try {
+        var re = new RegExp(UTF8ToString($0), 'i');
+        return re.test(UTF8ToString($1)) ? 1 : 0;
+      } catch (e) {
+        return -1;
+      }
+    }, pat.c_str(), hay.c_str());
+    if (r >= 0) return r != 0;
+#else
     try {
       std::regex re(pat, std::regex::icase);
       return std::regex_search(hay, re);
     } catch (...) {
-      std::string stripped;
-      for (size_t i = 0; i < pp.size(); ++i) {
-        if (std::string(".^$*+?()[]{}|\\").find(pp[i]) == std::string::npos) {
-          stripped.push_back(pp[i]);
-        }
-      }
-      if (stripped.empty()) return true;  // only metacharacters so far
-      return fuzzy_match(hp, stripped);
     }
+#endif
+    std::string stripped;
+    for (size_t i = 0; i < pp.size(); ++i) {
+      if (std::string(".^$*+?()[]{}|\\").find(pp[i]) == std::string::npos) {
+        stripped.push_back(pp[i]);
+      }
+    }
+    if (stripped.empty()) return true;  // only metacharacters so far
+    return fuzzy_match(hp, stripped);
   }
   return fuzzy_match(hp, pp);
 }
@@ -1857,19 +1877,15 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
           tb.name == "complete_step" || tb.name == "research_step") {
         tb.subagent_id = jsonutil::get<std::string>(tc[k], "subagentId", "");
         if (tb.subagent_id.empty()) {
-          try {
-            Json d = Json::parse(detail);
-            tb.subagent_id = jsonutil::get<std::string>(d, "id", "");
-            // NOTE: the step's SUMMARY is deliberately NOT copied into the
-            // transcript. It is the tool RESULT (the subagent's answer to the
-            // main agent) and lives in the collapsed tool row, exactly like
-            // every other tool result. The user's "怎么 complete_step 还有子代理
-            // 过程啊" was this: the summary was appended to `notices` on BOTH
-            // the live path (subagent.done) and this reload path, so a step's
-            // report appeared twice in the work log and read as if the main
-            // agent had said it.
-          } catch (...) {
-          }
+          // parse_or: the detail may be empty, truncated or not JSON at all, and
+          // under -fignore-exceptions a try/catch around Json::parse is compiled
+          // away - the throw would escape into the caller.
+          Json d = jsonutil::parse_or(detail, Json::object());
+          tb.subagent_id = jsonutil::get<std::string>(d, "id", "");
+          // NOTE: the step's SUMMARY is deliberately NOT copied into the
+          // transcript. It is the tool RESULT (the subagent's answer to the
+          // main agent) and lives in the collapsed tool row, exactly like
+          // every other tool result.
         }
       }
       if (!tb.name.empty()) m.tools.push_back(tb);
@@ -1990,7 +2006,7 @@ void UiApp::load_session(const std::string& sid) {
       for (size_t i = 0; i < so.size(); ++i) {
         OpRow o;
         o.op = jsonutil::get<std::string>(so[i], "op", "");
-        o.detail = so[i].dump();
+        o.detail = dump_safe(so[i]);
         ops.push_back(o);
       }
     }
@@ -2669,7 +2685,7 @@ void UiApp::refresh_session_ops() {
       for (size_t i = 0; i < so.size(); ++i) {
         OpRow o;
         o.op = jsonutil::get<std::string>(so[i], "op", "");
-        o.detail = so[i].dump();
+        o.detail = dump_safe(so[i]);
         ops.push_back(o);
       }
     }
@@ -5805,11 +5821,8 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     std::string subagent_id;
     if (name == "subagent_spawn" || name == "subagent_follow_up" ||
         name == "complete_step" || name == "research_step") {
-      try {
-        Json d = Json::parse(detail);
-        subagent_id = jsonutil::get<std::string>(d, "id", "");
-      } catch (...) {
-      }
+      Json d = jsonutil::parse_or(detail, Json::object());
+      subagent_id = jsonutil::get<std::string>(d, "id", "");
     }
     std::vector<comp::ChatMsg>& m = is_active ? st_.messages : vp->messages;
     {
@@ -6571,7 +6584,7 @@ std::string UiApp::debug_stats() const {
   size_t grid_bytes = 0;
   for (std::map<std::string, Json>::const_iterator it = st_.term_grids.begin();
        it != st_.term_grids.end(); ++it) {
-    grid_bytes += it->second.dump().size();
+    grid_bytes += dump_safe(it->second).size();
   }
   uint64_t vnode_nodes = 0, vnode_bytes = 0;
   vnode_stats(tree_, &vnode_nodes, &vnode_bytes);
@@ -10708,15 +10721,12 @@ VNodePtr UiApp::build_side_panel() {
                       tool_results.find(id);
                   if (rit != tool_results.end()) detail = rit->second;
                   bool ok = true;
-                  try {
-                    Json d = Json::parse(detail);
-                    if (d.is_object() && d.contains("ok") && d["ok"].is_boolean()) {
-                      ok = d["ok"].get<bool>();
-                    }
-                    if (d.is_object() && jsonutil::get<bool>(d, "failed", false)) {
-                      ok = false;
-                    }
-                  } catch (...) {
+                  Json d = jsonutil::parse_or(detail, Json::object());
+                  if (d.is_object() && d.contains("ok") && d["ok"].is_boolean()) {
+                    ok = d["ok"].get<bool>();
+                  }
+                  if (d.is_object() && jsonutil::get<bool>(d, "failed", false)) {
+                    ok = false;
                   }
                   comp::ToolBlock tb;
                   tb.name = nm;
@@ -16330,7 +16340,7 @@ void UiApp::select_provider(const std::string& id) {
       s.pv_body_text.clear();
       if (r.data.contains("bodyOverride") && r.data["bodyOverride"].is_object() &&
           !r.data["bodyOverride"].empty()) {
-        s.pv_body_text = r.data["bodyOverride"].dump(2);
+        s.pv_body_text = dump_safe(r.data["bodyOverride"], 2);
       }
     });
     // 选中即加载该供应商的模型列表（列表 + 高级设置都用它）
@@ -16403,12 +16413,7 @@ void UiApp::save_provider() {
   // 请求体覆盖：必须是合法 JSON 对象，否则后端会静默丢掉它（比报错更糟）。
   if (!st_.pv_body_text.empty()) {
     Json body;
-    bool parsed = true;
-    try {
-      body = Json::parse(st_.pv_body_text);
-    } catch (...) {
-      parsed = false;
-    }
+    bool parsed = jsonutil::parse(st_.pv_body_text, &body);
     if (!parsed || !body.is_object()) {
       toast(tr("请求体覆盖必须是 JSON 对象"));
       return;
@@ -17707,9 +17712,7 @@ void UiApp::handle_drop(const std::string& kind, const std::string& value) {
 // silently attaching something the user cannot see.
 void UiApp::handle_upload_reply(const std::string& reply_json) {
   Json j;
-  try {
-    j = Json::parse(reply_json);
-  } catch (...) {
+  if (!jsonutil::parse(reply_json, &j)) {
     toast(tr("上传失败"));
     return;
   }

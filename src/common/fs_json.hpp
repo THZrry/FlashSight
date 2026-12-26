@@ -2,7 +2,7 @@
 #pragma once
 
 #include <string>
-
+#include <type_traits>
 // The vendored dependency is nlohmann's single header at
 // 3rdparty/json/json.hpp (scripts/fetch_3rdparty.py). Do not include
 // "nlohmann/json.hpp": that path only existed on machines where someone had
@@ -29,40 +29,82 @@ using Json = nlohmann::ordered_json;
 
 namespace jsonutil {
 
+// ---- parsing without exceptions -------------------------------------------
+//
+// nlohmann's Json::parse() throws parse_error on malformed input. Under emcc the
+// compiler is invoked with -fignore-exceptions, which DELETES every try/catch
+// body: a `try { Json::parse(x) } catch (...)` guard is compiled away entirely,
+// so the throw goes straight through the wasm boundary into the JS caller. That
+// is how one provider chunk with a trailing newline produced
+// "FlashSight startup error: C++ exception" over a working UI.
+//
+// parse() therefore never throws: it asks nlohmann for the no-exception path
+// (allow_exceptions = false), which returns a discarded value instead, and
+// reports that as `false`. Callers get a bool, exactly like the try/catch they
+// used to write, and nothing crosses the wasm boundary.
+inline bool parse(const std::string& text, Json* out) {
+  if (!out) return false;
+  Json j = Json::parse(text, nullptr, /*allow_exceptions=*/false);
+  if (j.is_discarded()) return false;
+  *out = std::move(j);
+  return true;
+}
+
+// The common "parse or fall back" shape: a detail/args blob that may be empty,
+// truncated or not JSON at all. Returns `fallback` when it cannot be parsed.
+inline Json parse_or(const std::string& text, const Json& fallback = Json()) {
+  Json j;
+  if (!parse(text, &j)) return fallback;
+  return j;
+}
+
+// ---- value access without exceptions --------------------------------------
+//
+// `it->get<T>()` throws type_error when the stored type does not match. With
+// -fignore-exceptions the catch is gone, so the throw escapes. The accessor
+// type-checks FIRST and converts only when the check passed: there is no throw
+// to catch, so nothing depends on the exception mechanism.
+template <typename T>
+T value_or(const Json& v, const T& def) {
+  if (std::is_same<T, std::string>::value && !v.is_string()) return def;
+  if (std::is_same<T, bool>::value && !v.is_boolean()) return def;
+  // `bool` IS arithmetic in the type traits, and a JSON bool is NOT a number -
+  // without the !is_same<bool> guard the bool case fell through to the number
+  // check and every get<bool> returned its default.
+  if (std::is_arithmetic<T>::value && !std::is_same<T, bool>::value &&
+      !v.is_number()) {
+    return def;
+  }
+  // T == Json is the identity conversion and cannot throw; every other T is
+  // guarded above.
+  return v.get<T>();
+}
+
 // 安全取值：key 缺失或类型不符返回缺省
 template <typename T>
 T get(const Json& j, const std::string& key, const T& def) {
-  try {
-    auto it = j.find(key);
-    if (it == j.end() || it->is_null()) return def;
-    return it->get<T>();
-  } catch (...) {
-    return def;
-  }
+  if (!j.is_object()) return def;
+  auto it = j.find(key);
+  if (it == j.end() || it->is_null()) return def;
+  return value_or<T>(*it, def);
 }
 
 // 安全取值：int64 自动转换
 inline int64_t get_int(const Json& j, const std::string& key, int64_t def) {
-  try {
-    auto it = j.find(key);
-    if (it == j.end() || it->is_null()) return def;
-    if (it->is_number()) return it->get<int64_t>();
-    return def;
-  } catch (...) {
-    return def;
-  }
+  if (!j.is_object()) return def;
+  auto it = j.find(key);
+  if (it == j.end() || it->is_null()) return def;
+  if (it->is_number()) return it->get<int64_t>();
+  return def;
 }
 
 // 安全取值：double
 inline double get_number(const Json& j, const std::string& key, double def) {
-  try {
-    auto it = j.find(key);
-    if (it == j.end() || it->is_null()) return def;
-    if (it->is_number()) return it->get<double>();
-    return def;
-  } catch (...) {
-    return def;
-  }
+  if (!j.is_object()) return def;
+  auto it = j.find(key);
+  if (it == j.end() || it->is_null()) return def;
+  if (it->is_number()) return it->get<double>();
+  return def;
 }
 
 }  // namespace jsonutil

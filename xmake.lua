@@ -304,7 +304,9 @@ rule("buildinfo")
             return (out:gsub("%s+$", ""))
         end
         local root = os.projectdir()
-        local ver = (os.getenv("FLASHSIGHT_VERSION") or "0.1.1")
+        -- The project version (set_version above), NOT a literal: a hardcoded
+        -- fallback here said "0.1.1" in the About page of a 0.1.2 build.
+        local ver = os.getenv("FLASHSIGHT_VERSION") or "0.1.2"
         local hash = sh("git", {"-C", root, "rev-parse", "--short", "HEAD"})
         if hash == "" then hash = "unknown" end
         local dirty = sh("git", {"-C", root, "status", "--porcelain"})
@@ -567,6 +569,23 @@ target("fs_ui_wasm")
     add_headerfiles(web_assets)
     -- xmake injects -fvisibility=hidden by default, which hides the extern "C" entries
     add_cxflags("-fvisibility=default")
+    -- NO EXCEPTIONS IN THE WASM BUILD (deliberate).
+    -- NO EXCEPTIONS IN THE WASM BUILD (deliberate).
+    --
+    -- emcc compiles C++ with -fignore-exceptions, which DELETES every try/catch
+    -- body (no landing pads at all). That is why the first nlohmann
+    -- parse_error thrown out of fs_api_sse_event crossed into the EventSource
+    -- handler and the page painted "FlashSight startup error: C++ exception"
+    -- over a working UI: the catch that was supposed to stop it had been
+    -- compiled away.
+    --
+    -- The fix is not to enable the mechanism. The JSON layer must not throw:
+    -- fs_json.hpp's jsonutil::parse asks nlohmann for its no-exception path
+    -- (allow_exceptions = false) and reports failure with a bool, every accessor
+    -- type-checks before converting, and the one std::regex call is the browser's
+    -- own RegExp via EM_ASM. Nothing in the wasm UI throws, so there is nothing
+    -- for a catch to do and no landing pad to emit.
+    add_cxxflags("-Wall", "-Os")
     add_cxxflags("-Wall", "-Os")
     set_targetdir("web")
     set_basename("fs_ui")
