@@ -10791,6 +10791,13 @@ VNodePtr UiApp::build_side_panel() {
                 m.work_open = !shown;
                 m.work_touched = true;
                 m.work_seq = next_msg_rev_++;
+              } else if (v == "bubble") {
+                // A long USER bubble folds too, and that fold lives on the
+                // message like every other one. Without this branch the click
+                // fell into the tool-index path (atoi("bubble") == 0), so the
+                // expand button toggled the FIRST tool row and the bubble never
+                // opened.
+                m.bubble_open = !m.bubble_open;
               } else {
                 size_t tab = v.find('\t');
                 std::string ti = tab == std::string::npos ? v : v.substr(0, tab);

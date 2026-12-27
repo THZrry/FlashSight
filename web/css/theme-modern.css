@@ -22,6 +22,11 @@
   --gap-section: 34px;
   --font-size-base: 14.5px;
   --line-height: 1.72;
+  /* Wider reading column - and because the transcript, the composer and the
+     guidance queue all read this token, the input follows. Overriding
+     `.history-inner { max-width }` instead (what this used to do) left the
+     composer at 50% AND defeated the narrow-window container query. */
+  --col-max: 62%;
 }
 
 :where(:root[data-style="modern"]) {
@@ -73,8 +78,9 @@
 /* ---- structure: no boxes, more air ------------------------------------- */
 
 /* A wide reading column with a real line height - the whole point of this
-   look. The composition stays centred because .history-inner already is. */
-:root[data-style="modern"] .history-inner { max-width: 62%; gap: 34px; }
+   look. The width comes from --col-max (see the token block above), so the
+   composer and the guidance queue stay on the same edges. */
+:root[data-style="modern"] .history-inner { gap: 34px; }
 :root[data-style="modern"] .msg.assistant .article,
 :root[data-style="modern"] .msg.user .bubble,
 :root[data-style="modern"] .md-p,
@@ -102,6 +108,12 @@
   background: var(--panel-3);
   border-radius: 20px;
   padding: 10px 14px;
+  /* A faint accent frame only while typing: with nothing drawn at rest, the
+     focus ring is the ONE state signal, which is what this style wants. */
+  border: 0;
+}
+:root[data-style="modern"] .composer:focus-within {
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 /* ---- PROCESS IS TEXT, NOT A CARD ----------------------------------------

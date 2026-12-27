@@ -38,6 +38,10 @@
 
   --radius: 6px;
   --radius-sm: 4px;
+  /* Conversation column width. The transcript, the composer and the guidance
+     queue all read this ONE value, so a theme (or a user stylesheet) can make
+     the reading column wider without the input staying at the old width. */
+  --col-max: 50%;
   --pop: var(--shadow-2);
   /* Custom title bar height when the native window is frameless. Must match
      kTitleBarHeight in src/ui/ui_dom.hpp (the host hit test uses it). */

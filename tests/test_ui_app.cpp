@@ -6703,6 +6703,21 @@ FS_TEST(uiapp_long_user_bubble_folds_and_expands) {
   app.update([&](AppState& s) { s.session_input = many; });
   EXPECT_TRUE(dom.dump().find("long-input") == std::string::npos);
   EXPECT_TRUE(dom.dump().find("input-fold-btn") == std::string::npos);
+  // The fold button lives INSIDE the bubble (bottom right), not as a sibling: it
+  // used to be appended to the message wrap, where it read as its own message.
+  app.update([&](AppState& s) { s.messages[0].bubble_open = false; });
+  // A fold click used to fall into the tool-index branch (atoi("bubble") == 0)
+  // and toggled the FIRST tool row, so this control did nothing at all.
+  int hid = click_hid_in(app.tree_for_test(), "bubble-fold-btn", "展开全部");
+  ASSERT_TRUE(hid != 0);
+  bus().fire(hid, "bubble");
+  EXPECT_TRUE(app.state().messages[0].bubble_open);
+  EXPECT_TRUE(dom.dump().find("bubble folded") == std::string::npos);
+  hid = click_hid_in(app.tree_for_test(), "bubble-fold-btn", "收起");
+  ASSERT_TRUE(hid != 0);
+  bus().fire(hid, "bubble");
+  EXPECT_TRUE(!app.state().messages[0].bubble_open);
+  EXPECT_TRUE(dom.dump().find("bubble folded") != std::string::npos);
 }
 
 // 右键菜单：在选中内容上右键 -> 菜单多出「复制选中内容」，点它走带样式的

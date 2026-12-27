@@ -738,16 +738,20 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
     const bool long_bubble = bubble_lines > 8;
     const bool bubble_open = m.bubble_open;
     H buf = el("div", long_bubble && !bubble_open ? "bubble folded" : "bubble");
-    buf.text(m.text);
-    wrap.add(buf);
+    // 文本是子节点（不是 .text()）：气泡里还要放展开按钮，而 .text() 会把节点
+    // 内容整体覆盖。
+    buf.add(el("span", "bubble-text").text(m.text));
+    // 展开/收起按钮在气泡内部底部（用户要求）：放在气泡外面时它看起来像
+    // 一条独立的消息，而且与气泡的折叠状态无关。
     if (long_bubble && on_tool_toggle) {
       H fold = el("button", "bubble-fold-btn");
       fold.attr("type", "button");
       fold.text(bubble_open ? tr("收起") : tr("展开全部"));
       EventFn cb = on_tool_toggle;
       fold.on(EventKind::kClick, [cb](const std::string&) { cb("bubble"); });
-      wrap.add(fold);
+      buf.add(fold);
     }
+    wrap.add(buf);
     H meta = el("div", "meta");
     if (!m.time.empty()) meta.add(el("span", "time").text(m.time));
     // 编辑并重发. A user turn is where a do-over starts, so the action belongs on

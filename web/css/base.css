@@ -1123,7 +1123,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
    on .session-center (the box that actually shrinks, unlike the viewport). */
 .history-inner {
   width: 100%;
-  max-width: 50%;
+  max-width: var(--col-max, 50%);
   margin: 0 auto;
   display: flex; flex-direction: column; gap: 26px;
 }
@@ -2410,7 +2410,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   /* Same width as the composer directly below it. It used to span the whole
      session pane above a 50%-wide input, which read as an unrelated banner. */
   width: 100%;
-  max-width: calc(50% - 22px);
+  max-width: calc(var(--col-max, 50%) - 22px);
   margin: 0 auto 6px;
   /* The queue is between the transcript and the composer. Without a cap a long
      queue grows until it pushes the composer out of the window ("顶出去"). */
@@ -2451,7 +2451,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
      basis is 44px wider. Subtracting it keeps the input and the conversation
      on exactly the same edges at every width. */
   width: 100%;
-  max-width: calc(50% - 22px);
+  max-width: calc(var(--col-max, 50%) - 22px);
   margin: 0 auto 12px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -2532,14 +2532,20 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 }
 /* A long USER BUBBLE folds to 8 lines (the app decides when: only it knows the
    line count). The composer keeps growing naturally - clamping the box you are
-   typing in hides your own draft. */
-.bubble.folded {
-  max-height: calc(13.5px * 1.5 * 8 + 16px);
-  overflow-y: auto;
+   typing in hides your own draft.
+   Only the TEXT is clamped, not the bubble: the 展开全部 button lives inside the
+   bubble at its bottom edge, so clamping the bubble itself would clip the very
+   control that unfolds it. The folded text does NOT scroll - a scrollbar inside
+   a message reads as "more below" without saying how much. */
+.bubble { display: flex; flex-direction: column; }
+.bubble-text { white-space: pre-wrap; word-break: break-word; }
+.bubble.folded .bubble-text {
+  max-height: calc(13.5px * 1.5 * 8);
+  overflow: hidden;
 }
 .bubble-fold-btn {
   align-self: flex-end;
-  margin-top: 2px;
+  margin-top: 6px;
   padding: 0 6px;
   height: 20px;
   font-size: 12px;
@@ -4211,13 +4217,26 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
   position: absolute;
   right: 14px; top: 14px;
   width: 250px; max-height: 55%;
-  overflow: auto;
+  /* Vertical only: a long item used to push the float wider than 250px and
+     produce a horizontal scrollbar. Items wrap instead (.plan-text). */
+  overflow-x: hidden;
+  overflow-y: auto;
   z-index: 5;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--panel-2);
   box-shadow: var(--pop);
   padding: 10px 12px;
+}
+/* The header stays put while the items scroll: it is the panel's title (and the
+   close button), and scrolling it away left a list with no way to collapse it. */
+.todo-float .plan-head {
+  position: sticky;
+  top: -10px;
+  margin: -10px -12px 6px;
+  padding: 10px 12px 6px;
+  background: var(--panel-2);
+  z-index: 1;
 }
 .todo-progress { font-family: var(--mono); font-size: 12px; }
 .plan-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
