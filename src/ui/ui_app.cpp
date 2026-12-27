@@ -960,6 +960,147 @@ void assign_work_seq(comp::ChatMsg* m, const std::vector<size_t>& g_after,
   m->work_seq_next = seq;
 }
 
+// A SUBAGENT TRANSCRIPT -> THE CONVERSATION'S MESSAGE SHAPE.
+//
+// The detail page used to have a renderer of its own: one ChatMsg per
+// transcript entry, one ToolBlock per `toolCalls` item, no `seq`, no work-log
+// ordering. A RUNNING agent therefore looked exactly like the main conversation
+// (its live rows carry seq + parent_key) and the moment it finished the page
+// fell back to that per-request dump - "跑完了结束了就会退回原来那种一次调用一
+// 渲染的情况".
+//
+// One shape, one renderer: a turn is delimited by USER messages, the whole
+// process of a turn is ONE work log ordered by `seq`, and the turn's last
+// assistant text is the answer (every earlier text is narration, the same split
+// the live loop makes with `assistant.interim`).
+std::vector<comp::ChatMsg> subagent_transcript_messages(const Json& transcript,
+                                                        bool running,
+                                                        uint64_t* next_rev) {
+  std::vector<comp::ChatMsg> out;
+  if (!transcript.is_array() || transcript.empty()) return out;
+  // Tool results arrive as separate `role:"tool"` entries; pair them with their
+  // call so the row shows ONE expandable block instead of raw result JSON.
+  std::map<std::string, std::string> tool_results;
+  for (size_t k = 0; k < transcript.size(); ++k) {
+    const Json& e = transcript[k];
+    if (jsonutil::get<std::string>(e, "role", "") != "tool") continue;
+    std::string id = jsonutil::get<std::string>(e, "toolCallId", "");
+    if (!id.empty()) {
+      tool_results[id] = jsonutil::get<std::string>(e, "content", "");
+    }
+  }
+  struct Turn {
+    std::string user_text;
+    std::vector<size_t> entries;  // indices into `transcript`
+  };
+  std::vector<Turn> turns;
+  Turn cur;
+  bool open = false;
+  for (size_t k = 0; k < transcript.size(); ++k) {
+    const Json& e = transcript[k];
+    std::string role = jsonutil::get<std::string>(e, "role", "");
+    if (role.empty() || role == "system" || role == "tool") continue;
+    if (role == "user") {
+      if (open) turns.push_back(cur);
+      cur = Turn();
+      cur.user_text = jsonutil::get<std::string>(e, "content",
+                       jsonutil::get<std::string>(e, "text", ""));
+      open = true;
+      continue;
+    }
+    cur.entries.push_back(k);
+    open = true;
+  }
+  if (open) turns.push_back(cur);
+  for (size_t ti = 0; ti < turns.size(); ++ti) {
+    const Turn& t = turns[ti];
+    if (!t.user_text.empty()) {
+      comp::ChatMsg um;
+      um.role = "user";
+      um.text = t.user_text;
+      // 1 / 2 for the first turn: the live path uses exactly these uids, so the
+      // fold state survives the live -> stored handover.
+      um.uid = 1 + static_cast<int64_t>(ti) * 2;
+      um.rev = (*next_rev)++;
+      out.push_back(um);
+    }
+    comp::ChatMsg am;
+    am.role = "assistant";
+    am.uid = 2 + static_cast<int64_t>(ti) * 2;
+    am.streaming = running && ti + 1 == turns.size();
+    am.rev = (*next_rev)++;
+    // A turn with nothing in it (a user message whose reply never landed) must
+    // not draw an empty assistant bubble.
+    if (t.entries.empty()) continue;
+    // The answer is the turn's LAST non-empty assistant text; everything before
+    // it is narration and belongs in the work log.
+    size_t answer_at = static_cast<size_t>(-1);
+    for (size_t j = t.entries.size(); j-- > 0;) {
+      const Json& e = transcript[t.entries[j]];
+      std::string text = jsonutil::get<std::string>(e, "content",
+                            jsonutil::get<std::string>(e, "text", ""));
+      if (!text.empty()) {
+        answer_at = j;
+        break;
+      }
+    }
+    for (size_t j = 0; j < t.entries.size(); ++j) {
+      const Json& e = transcript[t.entries[j]];
+      std::string text = jsonutil::get<std::string>(e, "content",
+                            jsonutil::get<std::string>(e, "text", ""));
+      if (!text.empty()) {
+        if (j == answer_at) {
+          am.text = text;
+        } else {
+          comp::WorkNote n;
+          n.text = text;
+          n.seq = am.next_work_seq();
+          am.interim.push_back(n);
+        }
+      }
+      if (!e.contains("toolCalls") || !e["toolCalls"].is_array()) continue;
+      for (size_t c = 0; c < e["toolCalls"].size(); ++c) {
+        const Json& call = e["toolCalls"][c];
+        std::string nm = jsonutil::get<std::string>(call, "name", "");
+        if (nm.empty()) continue;
+        std::string id = jsonutil::get<std::string>(call, "id", "");
+        Json args = call.contains("args") ? call["args"] : Json::object();
+        std::string detail;
+        std::map<std::string, std::string>::iterator rit = tool_results.find(id);
+        if (rit != tool_results.end()) detail = rit->second;
+        bool ok = true;
+        Json d = jsonutil::parse_or(detail, Json::object());
+        if (d.is_object() && d.contains("ok") && d["ok"].is_boolean()) {
+          ok = d["ok"].get<bool>();
+        }
+        if (d.is_object() && jsonutil::get<bool>(d, "failed", false)) ok = false;
+        comp::ToolBlock tb;
+        tb.name = nm;
+        tb.summary = tool_display_summary(nm, args, detail, ok);
+        tb.detail = cut_display(detail, 65536,
+                                "\n… (输出已截断；完整内容仍保存在会话记录中)");
+        tb.ok = ok;
+        tb.call_id = id;
+        tb.seq = am.next_work_seq();
+        // The key is the CALL ID when there is one: the live path keys its rows
+        // the same way, so a row's fold survives the live -> stored handover
+        // instead of collapsing the moment the agent finished.
+        tb.key = id.empty()
+                     ? ("t:" + std::to_string(ti) + ":" + std::to_string(j) + ":" +
+                        std::to_string(c))
+                     : ("c:" + id);
+        tb.rev = (*next_rev)++;
+        if (args.is_object() && !args.empty()) {
+          tb.input = cut_display(dump_safe(args, 2), 6000, "\n… (输入已截断)");
+        }
+        am.tools.push_back(tb);
+      }
+    }
+    out.push_back(am);
+  }
+  return out;
+}
+
 }  // namespace
 std::vector<TodoItem> parse_todo_items(const Json& items);
 
@@ -10632,11 +10773,45 @@ VNodePtr UiApp::build_side_panel() {
           }
           return h;
         };
+        // A tool row is updated IN PLACE (tool.update completes the row
+        // tool.start created), so the list length never changes while the
+        // agent works. Hashing each row's rev is what tells the page that a
+        // row finished - without it the detail panel showed every row as
+        // "running" until the agent ended.
+        uint64_t tools_hash = 1469598103934665603ULL;
+        for (size_t k = 0; k < row.live_tools.size(); ++k) {
+          const comp::ToolBlock& tb = row.live_tools[k];
+          tools_hash ^= static_cast<uint64_t>(tb.rev);
+          tools_hash *= 1099511628211ULL;
+          tools_hash ^= static_cast<uint64_t>(tb.summary.size());
+          tools_hash *= 1099511628211ULL;
+          tools_hash ^= static_cast<uint64_t>(tb.detail.size());
+          tools_hash *= 1099511628211ULL;
+          tools_hash ^= tb.running ? 1u : 0u;
+          tools_hash *= 1099511628211ULL;
+        }
+        // The transcript's own content can change while its LENGTH stays the
+        // same (a reload that replaced an entry). Hash role + text size per
+        // entry; the entries themselves are never large here.
+        uint64_t tr_hash = 1469598103934665603ULL;
+        for (size_t k = 0; k < row.transcript.size(); ++k) {
+          const Json& e = row.transcript[k];
+          std::string role = jsonutil::get<std::string>(e, "role", "");
+          for (size_t i = 0; i < role.size(); ++i) {
+            tr_hash ^= static_cast<unsigned char>(role[i]);
+            tr_hash *= 1099511628211ULL;
+          }
+          tr_hash ^= static_cast<uint64_t>(
+              jsonutil::get<std::string>(e, "content", "").size());
+          tr_hash *= 1099511628211ULL;
+        }
         const std::string sig =
             row.status + "|" + itos(static_cast<int>(row.live_text.size())) + "|" +
             itos(static_cast<int64_t>(tail_hash(row.live_text))) + "|" +
             itos(static_cast<int>(row.live_tools.size())) + "|" +
+            itos(static_cast<int64_t>(tools_hash)) + "|" +
             itos(static_cast<int>(row.transcript.size())) + "|" +
+            itos(static_cast<int64_t>(tr_hash)) + "|" +
             (row_running ? "1" : "0");
         if (det_m.built_sig != sig) {
           // The fold facts to carry across the rebuild, keyed by uid (and by
@@ -10652,8 +10827,16 @@ VNodePtr UiApp::build_side_panel() {
               old_tool[m.tools[k].key] = m.tools[k].expanded;
             }
           }
-          std::vector<comp::ChatMsg> msgs;
-          if (!row.task.empty()) {
+          // ONE BUILD, ONE SHAPE. The stored transcript and the live rows are
+          // the SAME message list: a turn is delimited by user messages, its
+          // process is one work log ordered by `seq`, and the last assistant
+          // text is the answer. While the agent runs its newest tool rows are
+          // merged into that list by call id, so finishing the agent changes
+          // WHAT is in the log, never HOW it is drawn.
+          std::vector<comp::ChatMsg> msgs =
+              subagent_transcript_messages(row.transcript, row_running,
+                                           &next_msg_rev_);
+          if (msgs.empty() && !row.task.empty()) {
             comp::ChatMsg tm;
             tm.role = "user";
             tm.text = row.task;
@@ -10662,95 +10845,75 @@ VNodePtr UiApp::build_side_panel() {
             msgs.push_back(tm);
           }
           if (!row.live_tools.empty() || !row.live_text.empty()) {
-            comp::ChatMsg lm;
-            lm.role = "assistant";
-            lm.text = row.live_text;
-            lm.streaming = row_running;
-            lm.uid = 2;
-            lm.rev = next_msg_rev_++;
-            lm.tools = row.live_tools;
-            const bool chose = old_work.count(2) > 0;
-            lm.work_open = chose ? old_work[2] : true;
-            lm.work_touched = chose ? old_touched[2] : false;
-            for (size_t k = 0; k < lm.tools.size(); ++k) {
-              lm.tools[k].key = "live:" + std::to_string(k);
-              lm.tools[k].expanded = old_tool.count(lm.tools[k].key) > 0
-                                         ? old_tool[lm.tools[k].key]
-                                         : false;
-              lm.tools[k].rev = next_msg_rev_++;
-            }
-            msgs.push_back(lm);
-          }
-          const bool have_transcript =
-              row.transcript.is_array() && row.transcript.size() > 0;
-          if (have_transcript) {
-            // Tool results arrive as separate `role:"tool"` messages; pair them
-            // with their call so the panel shows ONE expandable row per call
-            // instead of raw result JSON.
-            std::map<std::string, std::string> tool_results;
-            for (size_t k = 0; k < row.transcript.size(); ++k) {
-              const Json& e = row.transcript[k];
-              if (jsonutil::get<std::string>(e, "role", "") != "tool") continue;
-              std::string id = jsonutil::get<std::string>(e, "toolCallId", "");
-              std::string content = jsonutil::get<std::string>(e, "content", "");
-              if (!id.empty()) tool_results[id] = content;
-            }
-            for (size_t k = 0; k < row.transcript.size(); ++k) {
-              const Json& e = row.transcript[k];
-              std::string role = jsonutil::get<std::string>(e, "role", "");
-              if (role == "tool") continue;  // under its assistant call
-              std::string text = jsonutil::get<std::string>(e, "content",
-                                  jsonutil::get<std::string>(e, "text", ""));
-              const bool has_tools =
-                  e.contains("toolCalls") && e["toolCalls"].is_array() &&
-                  !e["toolCalls"].empty();
-              if (text.empty() && !has_tools) continue;
-              comp::ChatMsg cm;
-              cm.role = role.empty() ? std::string("system") : role;
-              cm.text = text;
-              cm.uid = 100 + static_cast<int64_t>(k);
-              cm.rev = next_msg_rev_++;
-              if (role == "assistant") {
-                cm.work_open = old_work.count(cm.uid) > 0 ? old_work[cm.uid] : false;
-                cm.work_touched = old_touched.count(cm.uid) > 0
-                                      ? old_touched[cm.uid]
-                                      : false;
+            // The live rows belong to the LAST assistant message (the one the
+            // agent is writing); a transcript that already has it is updated in
+            // place by call id instead of being duplicated.
+            comp::ChatMsg* lm = nullptr;
+            for (size_t i = msgs.size(); i-- > 0;) {
+              if (msgs[i].role == "assistant") {
+                lm = &msgs[i];
+                break;
               }
-              if (has_tools) {
-                for (size_t c = 0; c < e["toolCalls"].size(); ++c) {
-                  const Json& call = e["toolCalls"][c];
-                  std::string nm = jsonutil::get<std::string>(call, "name", "");
-                  if (nm.empty()) continue;
-                  std::string id = jsonutil::get<std::string>(call, "id", "");
-                  Json args = call.contains("args") ? call["args"] : Json::object();
-                  std::string detail;
-                  std::map<std::string, std::string>::iterator rit =
-                      tool_results.find(id);
-                  if (rit != tool_results.end()) detail = rit->second;
-                  bool ok = true;
-                  Json d = jsonutil::parse_or(detail, Json::object());
-                  if (d.is_object() && d.contains("ok") && d["ok"].is_boolean()) {
-                    ok = d["ok"].get<bool>();
+            }
+            if (!lm) {
+              comp::ChatMsg fresh;
+              fresh.role = "assistant";
+              fresh.uid = 2;
+              fresh.streaming = row_running;
+              fresh.rev = next_msg_rev_++;
+              msgs.push_back(fresh);
+              lm = &msgs.back();
+            }
+            if (!row.live_text.empty()) lm->text = row.live_text;
+            lm->streaming = row_running;
+            for (size_t k = 0; k < row.live_tools.size(); ++k) {
+              const comp::ToolBlock& src = row.live_tools[k];
+              comp::ToolBlock* slot = nullptr;
+              if (!src.call_id.empty()) {
+                for (size_t j = 0; j < lm->tools.size(); ++j) {
+                  if (lm->tools[j].call_id == src.call_id) {
+                    slot = &lm->tools[j];
+                    break;
                   }
-                  if (d.is_object() && jsonutil::get<bool>(d, "failed", false)) {
-                    ok = false;
-                  }
-                  comp::ToolBlock tb;
-                  tb.name = nm;
-                  tb.summary = tool_display_summary(nm, args, detail, ok);
-                  tb.detail = cut_display(detail, 65536, "\n… (输出已截断；完整内容仍保存在会话记录中)");
-                  tb.ok = ok;
-                  tb.key = "t:" + std::to_string(k) + ":" + std::to_string(c);
-                  tb.expanded = old_tool.count(tb.key) > 0 ? old_tool[tb.key] : false;
-                  tb.rev = next_msg_rev_++;
-                  if (args.is_object() && !args.empty()) {
-                    tb.input = cut_display(dump_safe(args, 2), 6000,
-                                           "\n… (输入已截断)");
-                  }
-                  cm.tools.push_back(tb);
                 }
               }
-              msgs.push_back(cm);
+              if (slot) {
+                slot->ok = src.ok;
+                slot->running = src.running;
+                slot->summary = src.summary;
+                if (!src.detail.empty()) slot->detail = src.detail;
+                if (!src.input.empty()) slot->input = src.input;
+                slot->rev = next_msg_rev_++;
+              } else {
+                comp::ToolBlock tb = src;
+                tb.key = src.call_id.empty()
+                             ? ("live:" + std::to_string(k))
+                             : ("c:" + src.call_id);
+                // The live row's parent key names the agent row in the MAIN
+                // transcript ("sub:<id>"); this page shows the agent's OWN
+                // calls, so a key it cannot resolve must not travel with it.
+                tb.parent_key.clear();
+                tb.parent_call_id.clear();
+                tb.seq = lm->next_work_seq();
+                tb.rev = next_msg_rev_++;
+                lm->tools.push_back(tb);
+              }
+            }
+            lm->rev = next_msg_rev_++;
+          }
+          // The fold facts carried across the rebuild. Keyed by uid (the same
+          // uid the live path uses for the first turn) and by tool key, which
+          // is the call id on both sides now.
+          for (size_t i = 0; i < msgs.size(); ++i) {
+            comp::ChatMsg& m = msgs[i];
+            if (m.role != "assistant") continue;
+            const bool chose = old_work.count(m.uid) > 0;
+            m.work_open = chose ? old_work[m.uid] : row_running;
+            m.work_touched = chose ? old_touched[m.uid] : false;
+            for (size_t k = 0; k < m.tools.size(); ++k) {
+              if (old_tool.count(m.tools[k].key) > 0) {
+                m.tools[k].expanded = old_tool[m.tools[k].key];
+              }
             }
           }
           det_m.messages = msgs;

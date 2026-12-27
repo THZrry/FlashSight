@@ -5951,9 +5951,12 @@ FS_TEST(uiapp_subagent_transcript_shows_tools_with_text) {
   EXPECT_TRUE(d.find("tool-block") != std::string::npos);
 }
 
-// Each transcript message owns its own fold. One shared boolean opened EVERY
-// tool row at once and collapsing one collapsed all of them - "默认全部展开，
-// 收起一个就全部收起来了".
+// Each turn owns its own fold. One shared boolean opened EVERY work log at
+// once and collapsing one collapsed all of them - "默认全部展开，收起一个就全部
+// 收起来了".
+//
+// A turn is delimited by the USER message that started it, so this transcript
+// has two (a follow-up run): two work logs, two folds.
 FS_TEST(uiapp_subagent_work_fold_is_per_message) {
   NullDom dom;
   AppState st = AppState::make();
@@ -5967,13 +5970,15 @@ FS_TEST(uiapp_subagent_work_fold_is_per_message) {
     det.row.kind = "explore";
     det.row.status = "done";
     det.row.transcript = Json::array(
-        {Json{{"role", "assistant"},
+        {Json{{"role", "user"}, {"content", "first task"}},
+         Json{{"role", "assistant"},
               {"content", "first answer"},
               {"toolCalls", Json::array({Json{{"name", "list_dir"}}})}},
+         Json{{"role", "user"}, {"content", "second task"}},
          Json{{"role", "assistant"},
               {"content", "second answer"},
               {"toolCalls", Json::array({Json{{"name", "read_file"}}})}}});
-    // Both messages are collapsed by default.
+    // Both work logs are collapsed by default.
     s.subagent_details["sub_1"] = det;
     SideTab t;
     t.id = "sb1";
@@ -5986,11 +5991,11 @@ FS_TEST(uiapp_subagent_work_fold_is_per_message) {
   std::string d = dom.dump();
   EXPECT_TRUE(d.find("list_dir") == std::string::npos);
   EXPECT_TRUE(d.find("read_file") == std::string::npos);
-  // Open ONLY the first one's fold.
+  // Open ONLY the first turn's work log (uid 2 = user 1 + assistant 2).
   app.update([](AppState& s) {
     std::vector<comp::ChatMsg>& ms = s.subagent_details["sub_1"].messages;
     for (size_t i = 0; i < ms.size(); ++i) {
-      if (ms[i].role == "assistant" && ms[i].uid == 100) {
+      if (ms[i].role == "assistant" && ms[i].uid == 2) {
         ms[i].work_open = true;
         ms[i].work_touched = true;
         ms[i].rev = 9001;
@@ -6004,7 +6009,7 @@ FS_TEST(uiapp_subagent_work_fold_is_per_message) {
   app.update([](AppState& s) {
     std::vector<comp::ChatMsg>& ms = s.subagent_details["sub_1"].messages;
     for (size_t i = 0; i < ms.size(); ++i) {
-      if (ms[i].role == "assistant" && ms[i].uid == 101) {
+      if (ms[i].role == "assistant" && ms[i].uid == 4) {
         ms[i].work_open = true;
         ms[i].work_touched = true;
         ms[i].rev = 9002;
@@ -6014,6 +6019,131 @@ FS_TEST(uiapp_subagent_work_fold_is_per_message) {
   d = dom.dump();
   EXPECT_TRUE(d.find("list_dir") != std::string::npos);
   EXPECT_TRUE(d.find("read_file") != std::string::npos);
+}
+
+// THE STORED TRANSCRIPT USES THE CONVERSATION'S OWN SHAPE.
+//
+// It used to be rendered one ChatMsg per transcript entry with no `seq` and no
+// work-log ordering - so a running agent (whose live rows ARE ordered) looked
+// right and the moment it finished the page fell back to that per-request dump
+// ("跑完了结束了就会退回原来那种一次调用一渲染的情况").
+//
+// Now: one message per turn, the process is ONE work log ordered by arrival, and
+// the turn's last assistant text is the answer.
+FS_TEST(uiapp_subagent_transcript_uses_work_log_shape) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    AppState::SubagentDetail det;
+    det.loaded = true;
+    det.row.id = "sub_1";
+    det.row.kind = "complete-step";
+    det.row.status = "done";
+    // Round 1: narrate + call a tool. Round 2: the answer.
+    det.row.transcript = Json::array(
+        {Json{{"role", "user"}, {"content", "do the thing"}},
+         Json{{"role", "assistant"},
+              {"content", "let me look first"},
+              {"toolCalls", Json::array({Json{{"id", "call_1"},
+                                             {"name", "read_file"}}})}},
+         Json{{"role", "tool"}, {"toolCallId", "call_1"},
+              {"content", "{\"ok\":true}"}},
+         Json{{"role", "assistant"}, {"content", "the final answer"}}});
+    s.subagent_details["sub_1"] = det;
+    SideTab t;
+    t.id = "sb1";
+    t.kind = "subagent";
+    t.subagent_id = "sub_1";
+    t.title = "complete_step";
+    s.side_tabs.push_back(t);
+    s.active_side = "sb1";
+  });
+  // ONE assistant message for the turn, not one per transcript entry.
+  std::vector<comp::ChatMsg>& ms = app.state().subagent_details["sub_1"].messages;
+  int assistants = 0;
+  for (size_t i = 0; i < ms.size(); ++i) {
+    if (ms[i].role == "assistant") ++assistants;
+  }
+  EXPECT_EQ(assistants, 1);
+  comp::ChatMsg* am = nullptr;
+  for (size_t i = 0; i < ms.size(); ++i) {
+    if (ms[i].role == "assistant") am = &ms[i];
+  }
+  ASSERT_TRUE(am != nullptr);
+  // The answer is the LAST text; the earlier narration is a work-log note.
+  EXPECT_EQ(am->text, std::string("the final answer"));
+  ASSERT_TRUE(am->interim.size() == 1u);
+  EXPECT_EQ(am->interim[0].text, std::string("let me look first"));
+  // Every work entry carries an arrival key, so the renderer can interleave a
+  // note with the tool call that followed it.
+  ASSERT_TRUE(am->tools.size() == 1u);
+  EXPECT_EQ(am->tools[0].name, std::string("read_file"));
+  EXPECT_TRUE(am->tools[0].seq > am->interim[0].seq);
+  // The row is keyed by the CALL ID, the same key the live path uses - so its
+  // fold survives the live -> stored handover.
+  EXPECT_EQ(am->tools[0].key, std::string("c:call_1"));
+  std::string d = dom.dump();
+  EXPECT_TRUE(d.find("the final answer") != std::string::npos);
+}
+
+// A live row that the stored transcript already carries is UPDATED, not
+// duplicated: the agent's newest calls arrive as events before the record does.
+FS_TEST(uiapp_subagent_live_rows_merge_into_transcript) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    AppState::SubagentDetail det;
+    det.loaded = true;
+    det.row.id = "sub_1";
+    det.row.kind = "complete-step";
+    det.row.status = "running";
+    det.row.transcript = Json::array(
+        {Json{{"role", "user"}, {"content", "do the thing"}},
+         Json{{"role", "assistant"},
+              {"toolCalls", Json::array({Json{{"id", "call_1"},
+                                             {"name", "read_file"}}})}}});
+    comp::ToolBlock live;
+    live.call_id = "call_1";
+    live.name = "read_file";
+    live.summary = "live summary";
+    live.ok = true;
+    live.rev = 77;
+    comp::ToolBlock live2;
+    live2.call_id = "call_2";
+    live2.name = "edit_file";
+    live2.running = true;
+    live2.rev = 78;
+    det.row.live_tools.push_back(live);
+    det.row.live_tools.push_back(live2);
+    s.subagent_details["sub_1"] = det;
+    SideTab t;
+    t.id = "sb1";
+    t.kind = "subagent";
+    t.subagent_id = "sub_1";
+    t.title = "complete_step";
+    s.side_tabs.push_back(t);
+    s.active_side = "sb1";
+  });
+  std::vector<comp::ChatMsg>& ms = app.state().subagent_details["sub_1"].messages;
+  comp::ChatMsg* am = nullptr;
+  for (size_t i = 0; i < ms.size(); ++i) {
+    if (ms[i].role == "assistant") am = &ms[i];
+  }
+  ASSERT_TRUE(am != nullptr);
+  // call_1 was in the transcript already: one row, updated in place.
+  // call_2 is new: appended with its own arrival key.
+  ASSERT_TRUE(am->tools.size() == 2u);
+  EXPECT_EQ(am->tools[0].key, std::string("c:call_1"));
+  EXPECT_EQ(am->tools[0].summary, std::string("live summary"));
+  EXPECT_EQ(am->tools[1].key, std::string("c:call_2"));
+  EXPECT_TRUE(am->tools[1].running);
+  EXPECT_TRUE(am->tools[1].seq > am->tools[0].seq);
 }
 
 // The subagent OVERVIEW is a list: one long task/summary must not push every
