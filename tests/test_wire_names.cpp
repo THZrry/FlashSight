@@ -254,6 +254,10 @@ FS_TEST(read_only_agent_has_no_write_tools) {
   EXPECT_TRUE(has("read_file"));
   EXPECT_TRUE(has("find_files"));
   EXPECT_TRUE(has("list_dir"));
+  // Looking is not touching: without these a research agent has to GUESS about
+  // the UI it was asked to inspect (it used to report "no screenshot tool").
+  EXPECT_TRUE(has("screenshot"));
+  EXPECT_TRUE(has("read_image"));
   // Every mutating tool is absent.
   EXPECT_FALSE(has("write_file"));
   EXPECT_FALSE(has("edit_file"));

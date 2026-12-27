@@ -144,6 +144,9 @@ bool read_only_tool(const std::string& n) {
       "read_file", "list_dir", "find_files", "check_dir",
       "todo_add", "todo_list", "todo_check", "todo_clear",
       "fetch_url", "search_web", "load_skill", "list_skills",
+      // Looking is not touching: a research agent that cannot see a screenshot
+      // or an image has to guess about the UI it was asked to inspect.
+      "screenshot", "read_image",
       "lsp", "summarize_session", "ask"};
   for (const char* a : kAllowed) {
     if (n == a) return true;
