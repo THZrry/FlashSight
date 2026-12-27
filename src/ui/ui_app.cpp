@@ -1578,8 +1578,20 @@ void UiApp::load_session_view(const std::string& sid) {
   // disabled after switching tabs. Start optimistic and let the refresh clear
   // it if the model is really gone.
   v.model_available = true;
-  // Transient popovers never survive a switch.
+  // Transient popovers and the inline completion menu never survive a switch.
+  // The stash is supposed to be clean already (switch_tab clears before saving);
+  // this is the backstop for a view written by any other path.
   v.side_menu_open = false;
+  v.skill_menu_open = false;
+  v.thinking_menu_open = false;
+  v.complete_kind = CompleteKind::kNone;
+  v.complete_query.clear();
+  v.complete_prefix.clear();
+  v.complete_dir.clear();
+  v.complete_items.clear();
+  v.complete_token_start = 0;
+  v.complete_token_end = 0;
+  v.complete_index = 0;
   live_session() = std::move(v);
 }
 
@@ -1609,23 +1621,11 @@ void UiApp::switch_tab(const std::string& id, int dir) {
     VNodePtr h = find_by_key(tree_, "chat-history");
     if (h && h->dom.valid()) st_.hist_scroll = dom_.scroll_top(h->dom);
   }
-  if (!leaving.empty()) save_session_view(leaving);
-  // Entering AND leaving are explicit status reads. The pushed session.status
-  // covers transitions while you watch; this closes the gap for a state that
-  // changed while the tab was in the background (or before this process knew
-  // about the session). `session.loopState` updates the stashed view; the row
-  // refresh updates the sidebar immediately instead of waiting for a coalesced
-  // pump pass.
-  if (backend_) {
-    // Entering: rows (all projects) are re-read NOW.
-    // Leaving: the old session's loopState is explicitly queried as well, so a
-    // turn that broke while it was in the background cannot come back as
-    // "running" when it is opened again.
-    if (!leaving.empty()) refresh_loop_state(leaving);
-    refresh_session_rows();
-  }
   // Any open transient popup belongs to the tab being left. Leaving it up is how
-  // the model picker "stayed glued" across a tab switch.
+  // the model picker "stayed glued" across a tab switch. This MUST run before
+  // save_session_view: that call moves the live slice into the stash and leaves
+  // a fresh SessionView behind, so clearing afterwards emptied a shell while the
+  // popup flags were already stored in the stash and came back on the next visit.
   st_.model_picker_open = false;
   st_.model_picker_owner.clear();
   st_.model_picker_target.clear();
@@ -1654,6 +1654,39 @@ void UiApp::switch_tab(const std::string& id, int dir) {
   // Switching tabs also dismisses a modal page: it was opened ON TOP of a tab,
   // so navigating away means it is done with.
   st_.modal_page.clear();
+  // AppState-level popups and prompts belong to the tab being left as well: the
+  // work-preference menu, a pending confirm dialog (its id names a session or
+  // turn of the old tab), and an ask/permission prompt (answering it would be
+  // sent to the NEW tab's session).
+  st_.pref_menu_open = false;
+  st_.confirm_kind.clear();
+  st_.confirm_id.clear();
+  st_.confirm_arg.clear();
+  st_.confirm_text.clear();
+  st_.ask_modal = false;
+  st_.ask_text.clear();
+  st_.ask_id = 0;
+  st_.asks.clear();
+  st_.ask_index = 0;
+  st_.ask_options.clear();
+  st_.ask_recommended = 0;
+  st_.ask_allow_custom = true;
+  st_.ask_custom_draft.clear();
+  if (!leaving.empty()) save_session_view(leaving);
+  // Entering AND leaving are explicit status reads. The pushed session.status
+  // covers transitions while you watch; this closes the gap for a state that
+  // changed while the tab was in the background (or before this process knew
+  // about the session). `session.loopState` updates the stashed view; the row
+  // refresh updates the sidebar immediately instead of waiting for a coalesced
+  // pump pass.
+  if (backend_) {
+    // Entering: rows (all projects) are re-read NOW.
+    // Leaving: the old session's loopState is explicitly queried as well, so a
+    // turn that broke while it was in the background cannot come back as
+    // "running" when it is opened again.
+    if (!leaving.empty()) refresh_loop_state(leaving);
+    refresh_session_rows();
+  }
   // Record where we came from so closing this tab can return here. The SAME
   // stack tells us the direction of this navigation: if the target is exactly
   // the page we just came FROM (the stack's top), this is an undo of the last
@@ -3043,6 +3076,28 @@ void UiApp::attach_live_turn(const std::string& sid) {
             arr[i].is_number() ? arr[i].get<int64_t>() : 0));
       }
     }
+    // Guidance already injected into the running turn. Once applied it leaves
+    // the host queue, so without this a tab switch lost the block the user had
+    // just watched appear in the work log.
+    std::vector<comp::WorkNote> guidance;
+    std::vector<size_t> guidance_after;
+    if (r.data.contains("guidance") && r.data["guidance"].is_array()) {
+      const Json& arr = r.data["guidance"];
+      for (size_t i = 0; i < arr.size(); ++i) {
+        if (arr[i].is_string()) {
+          comp::WorkNote n;
+          n.text = arr[i].get<std::string>();
+          guidance.push_back(n);
+        }
+      }
+    }
+    if (r.data.contains("guidanceAfter") && r.data["guidanceAfter"].is_array()) {
+      const Json& arr = r.data["guidanceAfter"];
+      for (size_t i = 0; i < arr.size(); ++i) {
+        guidance_after.push_back(static_cast<size_t>(
+            arr[i].is_number() ? arr[i].get<int64_t>() : 0));
+      }
+    }
     // A crashed turn is shown as a FINISHED message (nobody is writing it any
     // more) plus the user's question when the transcript does not have it. The
     // process died mid-turn, so the answer exists only in this snapshot.
@@ -3054,6 +3109,7 @@ void UiApp::attach_live_turn(const std::string& sid) {
       if (!thinking.empty()) a->thinking_open = true;
       a->thoughts = live_thoughts;
       a->interim = interim;
+      a->guidance = guidance;
       // Rebuild the running turn's tool rows. They live only in the loop's
       // memory until the turn persists, so a tab switch used to lose them.
       a->tools.clear();
@@ -3078,7 +3134,7 @@ void UiApp::attach_live_turn(const std::string& sid) {
       a->streaming = running;  // a crashed turn is not still being written
       // The snapshot carries the same per-entry anchors a stored turn does, so
       // the reopened tab gets the SAME arrival keys as the live one.
-      assign_work_seq(a, std::vector<size_t>(), thought_after, interim_after);
+      assign_work_seq(a, guidance_after, thought_after, interim_after);
       // Do not force a fold the user closed during the turn.
       if (!a->work_touched) a->work_open = running;
       a->started_at = started > 0 ? started : now_ms();
@@ -6870,12 +6926,7 @@ void UiApp::render() {
         dom_.place_popup(pop->dom, anchor->dom);
       }
       if (pop && pop->dom.valid()) {
-        dom_.bind_outside_click(pop->dom, [this]() {
-          update([&](AppState& s) {
-            s.model_picker_open = false;
-            s.model_picker_owner.clear();
-          });
-        });
+        dom_.bind_outside_click(pop->dom, [this]() { close_model_picker(); });
       }
     }
     if (st_.mode_menu_open) {
@@ -7006,10 +7057,7 @@ void UiApp::render() {
         return;
       }
       if (st_.model_picker_open) {
-        update([&](AppState& s) {
-          s.model_picker_open = false;
-          s.model_picker_owner.clear();
-        });
+        close_model_picker();
         return;
       }
       if (st_.ctx_open) {
@@ -8801,7 +8849,12 @@ H UiApp::build_chat_history(const std::string& cache_sid,
     comp::ChatMsg& m = msgs[i];
     // The plan link is session-scoped, not stored per turn; stamp it before the
     // signature so a plan appearing/disappearing invalidates the cached row.
-    if (m.role == "assistant") m.plan_path = st_.plan_path;
+    // A subagent transcript (`sub:` cache scope) has NO plan document of its
+    // own: stamping the main session's path there put a 规划 button on the
+    // subagent page that opened the main session's plan.
+    if (m.role == "assistant" && cache_sid.rfind("sub:", 0) != 0) {
+      m.plan_path = st_.plan_path;
+    }
     // Identity: the message's own uid when it has one (loaded turns), else a
     // position-derived fallback for live messages appended this session. Live
     // messages are always at the END, so their position is stable.
@@ -10804,6 +10857,11 @@ VNodePtr UiApp::build_side_panel() {
         };
         hooks.on_think_toggle = [this, toggle_for](const comp::ChatMsg&, int64_t uid) -> EventFn {
           return toggle_for(uid);
+        };
+        // Markdown links in a subagent's answer open the same way they do in
+        // the main conversation; without this hook they were dead text.
+        hooks.on_link = [this](const comp::ChatMsg&, int64_t) -> EventFn {
+          return [this](const std::string& href) { open_href(href); };
         };
         // CACHED, like the conversation. The rebuild above only runs when the
         // content signature changes, and within one build the rows carry stable
@@ -16889,11 +16947,8 @@ void UiApp::pick_model(const std::string& provider_id, const std::string& model_
   if (model_id.empty()) return;
   std::string target = st_.model_picker_target;
   std::string sid = active_sid();
-  update([&](AppState& s) {
-    s.model_picker_open = false;
-    s.model_picker_owner.clear();
-    s.model_picker_target.clear();
-  });
+  // 选完不关弹窗（用户明确要求）：用户可能还要接着切角色/调思考强度。关闭靠
+  // 关闭按钮、点 backdrop 或点弹窗外。
   if (target.empty()) {
     // the session's model. The PROVIDER is part of the choice: with the same
     // model id on two providers, storing only the id always sent the request to
@@ -16981,24 +17036,152 @@ H UiApp::build_model_field(const std::string& owner, const std::string& setting_
   return box;
 }
 
+namespace {
+
+// 余额一行文字（模型选择器左列）。没有该供应商的余额行 = 余额未知；其余状态
+// 原样反映 provider.balances 的诚实结果，绝不补 0。
+std::string mp_money(const std::string& cur, const std::string& v) {
+  if (v.empty()) return std::string("—");
+  if (cur == "CNY") return "¥" + v;
+  if (cur == "USD") return "$" + v;
+  return cur.empty() ? v : (cur + " " + v);
+}
+
+std::string mp_balance_line(const std::vector<AppState::BalanceRow>& rows,
+                            const std::string& pid) {
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const AppState::BalanceRow& b = rows[i];
+    if (b.pid != pid) continue;
+    if (b.status == "ok") {
+      std::string s = mp_money(b.currency, b.balance);
+      if (!b.used.empty() || !b.limit.empty()) {
+        s += " · ";
+        if (!b.used.empty()) s += tr("已用 ") + mp_money(b.currency, b.used);
+        if (!b.limit.empty()) {
+          if (!b.used.empty()) s += " / ";
+          s += tr("额度 ") + mp_money(b.currency, b.limit);
+        }
+      }
+      return s;
+    }
+    if (b.status == "unsupported") return tr("不支持");
+    return b.note.empty() ? tr("获取失败") : b.note;
+  }
+  return tr("余额未知");
+}
+
+// 上下文长度按“读一眼”的精度：1.0M / 200K。
+std::string mp_ctx_len(long long n) {
+  char buf[32];
+  if (n >= 1000000) {
+    std::snprintf(buf, sizeof(buf), "%.1fM", static_cast<double>(n) / 1000000.0);
+  } else if (n >= 1000) {
+    std::snprintf(buf, sizeof(buf), "%dK", static_cast<int>(n / 1000));
+  } else {
+    std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(n));
+  }
+  return std::string(buf);
+}
+
+}  // namespace
+
 H UiApp::build_model_picker(const std::string& owner, const std::string& current,
                             const std::string& current_provider) {
-  H pop = el("div", "model-picker");
+  // 只有会话里的选择器（owner == "composer"）是新的：角色标签 + 思考强度 +
+  // 供应商余额。设置页的模型字段（会话默认 / 模型偏好 / 子代理）仍用旧布局，
+  // 只跟着尺寸变小。
+  const bool session_picker = (owner == "composer");
+  H pop = el("div", session_picker ? "model-picker" : "model-picker plain");
   pop.key("model-picker:" + owner);
   pop.anim(anim::kPop);
+
+  // ---- 头部 ----
   H head = el("div", "mp-head");
   head.add(el("span", "mp-title").text(tr("选择模型")));
-  head.add(el("span", "grow"));
+  if (session_picker) {
+    // 角色标签：主会话 / 分步子代理 / 并行子代理。设计稿里标签下的
+    // `complete_step` / `emit_steps` 是标注（说明哪个工具），不是界面文字。
+    struct RoleTab {
+      const char* key;
+      const char* title;
+      const char* tip;
+    };
+    static const RoleTab kRoles[] = {
+        {"main", "主会话", "主会话使用的模型"},
+        {"complete-step", "分步子代理", "complete_step 使用的模型"},
+        {"emit-steps", "并行子代理", "emit_steps 使用的模型"},
+    };
+    H roles = el("div", "mp-roles");
+    for (size_t i = 0; i < sizeof(kRoles) / sizeof(kRoles[0]); ++i) {
+      std::string rk = kRoles[i].key;
+      bool on = st_.model_picker_role == rk;
+      H tab = el("div", on ? "mp-role active" : "mp-role");
+      tab.key("mp-role:" + rk);
+      tab.attr("title", kRoles[i].tip);
+      tab.on(EventKind::kClick, [this, rk](const std::string&) {
+        // 本轮只切 UI 状态；按角色保存模型由后续步骤接上。
+        update([&](AppState& s) { s.model_picker_role = rk; });
+      });
+      tab.add(el("span", "mp-role-title").text(tr(kRoles[i].title)));
+      roles.add(tab);
+    }
+    head.add(roles);
+    head.add(el("span", "grow"));
+    // 思考强度：分段条，每段一个档位，点哪段就是哪档。用分段条而不是原生
+    // <input type=range>：range 的 max 是「档位数-1」，拉到最右时轨道只填到
+    // 倒数第二格，看着像没满；分段条每格都是独立的一段，满就是满。
+    std::vector<std::string> levels = st_.model_thinking_levels;
+    std::string want_default = st_.model_thinking_default;
+    if (levels.empty() && !st_.model.empty()) {
+      levels = thinking_levels_for(st_.model);
+      if (want_default.empty()) want_default = default_thinking_for(st_.model);
+      if (levels.empty()) {
+        levels.push_back("disable");
+        levels.push_back("enable");
+      }
+    }
+    H think = el("div", "mp-think");
+    think.add(el("span", "mp-think-label").text(tr("思考强度：")));
+    if (!levels.empty()) {
+      int sel = 0;
+      std::string want = st_.thinking.empty() ? want_default : st_.thinking;
+      for (size_t i = 0; i < levels.size(); ++i) {
+        if (levels[i] == want) { sel = static_cast<int>(i); break; }
+      }
+      const std::string cur = levels[static_cast<size_t>(sel)];
+      H bar = el("div", "mp-think-bar");
+      bar.attr("title", tr("思考强度：") + thinking_label(cur));
+      for (size_t i = 0; i < levels.size(); ++i) {
+        const bool on = static_cast<int>(i) <= sel;
+        H seg = el("div", on ? "mp-think-seg on" : "mp-think-seg");
+        seg.key("mp-think-seg:" + itos(static_cast<int>(i)));
+        std::string lv = levels[i];
+        seg.attr("title", thinking_label(lv));
+        seg.on(EventKind::kClick, [this, lv](const std::string&) {
+          if (lv == st_.thinking) return;
+          std::string sid = active_sid();
+          update([&](AppState& s) { s.thinking = lv; });
+          if (!sid.empty()) {
+            call_async("session.setThinking", Json{{"sid", sid}, {"thinking", lv}});
+          }
+        });
+        bar.add(seg);
+      }
+      think.add(bar);
+      think.add(el("i", std::string("fa fa-") + thinking_icon(cur)));
+      think.add(el("span", "mp-think-cur").text(thinking_label(cur)));
+    }
+    head.add(think);
+  } else {
+    head.add(el("span", "grow"));
+  }
   head.add(comp::icon_button("\u2715", tr("关闭"), [this](const std::string&) {
-    update([&](AppState& s) {
-      s.model_picker_open = false;
-      s.model_picker_owner.clear();
-    });
+    close_model_picker();
   }));
   pop.add(head);
 
   H cols = el("div", "mp-cols");
-  // left: providers
+  // left: providers（图标 + 名字 + 一行余额/额度）
   H plist = el("div", "mp-providers");
   for (size_t i = 0; i < st_.providers.size(); ++i) {
     const AppState::ProviderRow& p = st_.providers[i];
@@ -17018,8 +17201,25 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
       });
       load_picker_models(pid);
     });
-    item.add(el("div", "mp-prov-name").text(p.name.empty() ? p.id : p.name));
-    item.add(el("div", "mp-prov-kind dim").text(p.kind));
+    if (session_picker) {
+      const std::string nm = p.name.empty() ? p.id : p.name;
+      H mark = el("span", "mp-prov-mark");
+      std::string brand = provider_brand_for_endpoint(p.endpoint, p.name);
+      if (!brand.empty()) {
+        mark.add(comp::model_icon(brand, p.name, "mi-lg"));
+      } else {
+        size_t clen = first_utf8_len(nm);
+        mark.text(clen > 0 ? nm.substr(0, clen) : "?");
+      }
+      item.add(mark);
+      H txt = el("div", "mp-prov-text");
+      txt.add(el("div", "mp-prov-name").text(nm));
+      txt.add(el("div", "mp-prov-bal").text(mp_balance_line(st_.balances, p.id)));
+      item.add(txt);
+    } else {
+      item.add(el("div", "mp-prov-name").text(p.name.empty() ? p.id : p.name));
+      item.add(el("div", "mp-prov-kind dim").text(p.kind));
+    }
     plist.add(item);
   }
   if (st_.providers.empty()) {
@@ -17124,6 +17324,8 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
       row.add(comp::model_icon(m.icon, m.id));
       H nm = el("div", "mp-model-name");
       nm.add(el("span", "mp-model-id").text(label));
+      row.add(nm);
+      // 能力图标在行的右侧（原来在模型名下面），和上下文长度并排。
       H caps = el("span", "md-caps");
       bool any_cap = false;
       if (m.vision) { caps.add(el("i", "fa fa-eye").attr("title", tr("视觉"))); any_cap = true; }
@@ -17131,11 +17333,9 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
       if (m.video) { caps.add(el("i", "fa fa-video").attr("title", tr("视频"))); any_cap = true; }
       if (m.pdf) { caps.add(el("i", "fa fa-file-pdf").attr("title", tr("PDF"))); any_cap = true; }
       if (m.structured) { caps.add(el("i", "fa fa-brackets-curly").attr("title", tr("结构化输出"))); any_cap = true; }
-      if (any_cap) nm.add(caps);
-      row.add(nm);
+      if (any_cap) row.add(caps);
       if (m.context_len > 0) {
-        row.add(el("span", "mp-ctx dim").text(
-            itos(static_cast<int>(m.context_len / 1000)) + "K"));
+        row.add(el("span", "mp-ctx dim").text(mp_ctx_len(m.context_len)));
       }
       if (cur) row.add(el("i", "fa fa-check"));
       list.add(row);
@@ -17148,6 +17348,14 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
   cols.add(mside);
   pop.add(cols);
   return pop;
+}
+
+void UiApp::close_model_picker() {
+  update([&](AppState& s) {
+    s.model_picker_open = false;
+    s.model_picker_owner.clear();
+    s.model_picker_target.clear();
+  });
 }
 
 // ===========================================================================

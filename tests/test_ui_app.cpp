@@ -196,6 +196,26 @@ static int ctx_hid_in(const VNodePtr& n, const std::string& cls) {
   }
   return 0;
 }
+
+// First handler of `kind` on the first node carrying `cls` (e.g. the model
+// picker's thinking slider, which listens to kInput/kChange rather than click).
+static int event_hid_in(const VNodePtr& n, const std::string& cls, EventKind kind) {
+  if (!n) return 0;
+  std::string classes;
+  for (size_t i = 0; i < n->attrs.size(); ++i) {
+    if (n->attrs[i].key == "class") classes = n->attrs[i].value;
+  }
+  if (classes.find(cls) != std::string::npos) {
+    for (size_t i = 0; i < n->events.size(); ++i) {
+      if (n->events[i].kind == kind) return n->events[i].hid;
+    }
+  }
+  for (size_t i = 0; i < n->children.size(); ++i) {
+    int hid = event_hid_in(n->children[i], cls, kind);
+    if (hid) return hid;
+  }
+  return 0;
+}
 FS_TEST(uiapp_mounts_home) {
   NullDom dom;
   AppState st = AppState::make();
@@ -3733,6 +3753,8 @@ FS_TEST(uiapp_model_picker_dismisses_on_outside_click) {
     s.model_picker_provider = "p1";
     s.model_picker_loaded = true;
   });
+  // 锚在输入框上方的小 popup（不是居中模态）：place_popup 负责定位，
+  // 外部点击关闭仍由 bind_outside_click 驱动。
   EXPECT_TRUE(dom.count_of("bind_outside_click") >= 1);
   EXPECT_TRUE(dom.count_of("place_popup") >= 1);
   dom.fire_outside_click_for_test();

@@ -816,6 +816,10 @@ struct AppState : SessionView {
   std::vector<ModelRow> model_picker_models;   // 选中 provider 的启用模型
   bool model_picker_loaded = false;
   std::string model_picker_status;
+  // 选择器当前编辑的角色："main" | "complete-step" | "emit-steps"。目前只是
+  // UI 状态（切角色只改这里）；按角色保存模型（model.role.completeStep /
+  // model.role.emitSteps，空 = 继承主会话）由后续步骤接上。
+  std::string model_picker_role = "main";
   // Detected shells (name + resolved path). The path is what makes the list
   // useful: two entries named "pwsh" from different installs are otherwise
   // indistinguishable, and the user may want to see which one will run.
@@ -1367,6 +1371,8 @@ class UiApp {
   // settings field that stores only the id). Selection compares the PAIR.
   H build_model_picker(const std::string& owner, const std::string& current,
                        const std::string& current_provider);
+  // 关闭选择器（选模型不再自动关；关闭按钮 / Esc / 点外部走这里）。
+  void close_model_picker();
   // A settings field's model button (opens the picker for `setting_key`).
   H build_model_field(const std::string& owner, const std::string& setting_key,
                       const std::string& current, const std::string& placeholder);

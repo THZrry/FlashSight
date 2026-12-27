@@ -1,68 +1,207 @@
-/* theme-material.css - Material-ish: flat surfaces, no hairline borders (elevation
- * instead), larger radii, a filled primary accent, 8px spacing rhythm.
+/* theme-material.css - Material Design 3 (Material You).
  *
- * Only tokens. Elevation is what separates surfaces here, so the border width
- * goes to 0 and every panel gets a shadow level.
+ * This is NOT "classic with bigger radii". MD3 is a different visual language:
+ *
+ *   * TONAL SURFACES. A raised thing is a surface with a tonal elevation
+ *     (surface-container-low / -high), not a box with a 1px border. Borders go
+ *     to 0 and every container gets a tonal step + a soft shadow.
+ *   * PILLS. Buttons, chips, tabs and the composer are fully rounded. The
+ *     active tab is a pill with a filled container, not an underline.
+ *   * A FILLED PRIMARY. The accent is a solid fill behind white text (MD's
+ *     "filled button"), used sparingly - one primary action per view.
+ *   * 4px / 8px GRID. Row padding, gaps and section spacing are multiples of 4,
+ *     which is what makes MD3 feel "roomy but aligned".
+ *   * NO HAIRLINES. MD3 separates with tone and elevation, never with a rule.
+ *
+ * Everything here is tokens + a handful of structural overrides; the component
+ * CSS in base.css stays the single source of layout truth.
  */
 :root[data-style="material"] {
-  --radius: 12px;
-  --radius-sm: 8px;
+  --radius: 16px;
+  --radius-sm: 12px;
   --border-w: 0px;
-  --shadow-1: 0 1px 3px rgba(0, 0, 0, .14), 0 1px 2px rgba(0, 0, 0, .08);
-  --shadow-2: 0 3px 8px rgba(0, 0, 0, .16), 0 1px 3px rgba(0, 0, 0, .10);
-  --bubble-radius: 16px;
-  --pad-row: 10px 14px;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .16), 0 1px 3px 1px rgba(0, 0, 0, .08);
+  --shadow-2: 0 2px 6px rgba(0, 0, 0, .18), 0 1px 2px rgba(0, 0, 0, .10);
+  --bubble-radius: 20px;
+  --pad-row: 12px 16px;
   --gap-section: 28px;
+  --font-size-base: 14px;
+  --line-height: 1.6;
+  --focus-ring: 0 0 0 3px var(--accent-soft);
 }
 
-/* Material light: a slightly warmer neutral surface with a filled primary. */
+/* ---- Material light: a lavender canvas with tonal containers ----
+   The canvas (--bg) is a step darker than --panel so the shell and the
+   surfaces inside it read as two layers; --border is a real (low-contrast)
+   colour, NOT transparent - base.css draws ~120 hairlines with it and a
+   transparent border collapsed every container that has no shadow. */
 :root[data-style="material"],
 :root[data-style="material"][data-mode="light"] {
-  --bg: #f7f7f9;
-  --panel: #ffffff;
+  --bg: #efe7f4;
+  --panel: #faf5fd;
   --panel-2: #ffffff;
-  --panel-3: #f1f1f5;
-  --border: transparent;
-  --border-strong: #dedee4;
-  --text: #1b1b1f;
-  --text-dim: #5a5a66;
-  --text-faint: #8e8e9a;
-  --hover: rgba(26, 26, 34, .06);
-  --active: rgba(26, 26, 34, .10);
-  --titlebar: #ffffff;
-  --code-bg: #f3f3f7;
+  --panel-3: #ece4f1;
+  --border: #ddd4e6;
+  --border-strong: #cac4d0;
+  --text: #1d1b20;
+  --text-dim: #49454f;
+  --text-faint: #6b6572;
+  --accent: #6750a4;
+  --accent-hover: #4f378b;
+  --accent-soft: #e8def8;
+  --accent-text: #ffffff;
+  --sel: #e8def8;
+  --hover: rgba(103, 80, 164, .08);
+  --active: rgba(103, 80, 164, .14);
+  --titlebar: #ece4f1;
+  --code-bg: #ece4f1;
+  --code-text: #1d1b20;
 }
 
+/* ---- Material dark: deep purple-grey, tonal containers ---- */
 :root[data-style="material"][data-mode="dark"] {
-  --bg: #121216;
-  --panel: #1b1b21;
-  --panel-2: #212129;
-  --panel-3: #17171c;
-  --border: transparent;
-  --border-strong: #383842;
-  --text: #ecebf1;
-  --text-dim: #a6a5b3;
-  --text-faint: #787784;
-  --hover: rgba(255, 255, 255, .07);
-  --active: rgba(255, 255, 255, .12);
-  --titlebar: #1b1b21;
-  --code-bg: #16161b;
+  --bg: #141218;
+  --panel: #1d1b20;
+  --panel-2: #211f26;
+  --panel-3: #2b2930;
+  --border: #3a3742;
+  --border-strong: #49454f;
+  --text: #e6e0e9;
+  --text-dim: #cac4d0;
+  --text-faint: #a09aa6;
+  --accent: #d0bcff;
+  --accent-hover: #eaddff;
+  --accent-soft: #4a4458;
+  --accent-text: #381e72;
+  --sel: #4a4458;
+  --hover: rgba(208, 188, 255, .08);
+  --active: rgba(208, 188, 255, .14);
+  --titlebar: #1d1b20;
+  --code-bg: #2b2930;
   --shadow-1: 0 1px 3px rgba(0, 0, 0, .5), 0 1px 2px rgba(0, 0, 0, .35);
   --shadow-2: 0 4px 10px rgba(0, 0, 0, .55), 0 1px 4px rgba(0, 0, 0, .4);
 }
 
-/* Material draws its emphasis with a filled primary; a card is a raised box. */
+/* ---- surfaces: tonal containers, never a hairline ---- */
+
+/* A card is a raised tonal container. */
 :root[data-style="material"] .proj-card,
 :root[data-style="material"] .side-panel,
-:root[data-style="material"] .composer,
-:root[data-style="material"] .todo-float {
+:root[data-style="material"] .todo-float,
+:root[data-style="material"] .think-block,
+:root[data-style="material"] .settings-body {
+  border-width: 0;
+  background: var(--panel-2);
   box-shadow: var(--shadow-1);
+}
+:root[data-style="material"] .proj-card::before { display: none; }
+:root[data-style="material"] .proj-card:hover { box-shadow: var(--shadow-2); }
+
+/* The composer is a filled tonal field with a pill shape, like an MD text
+   field: no border, a soft container, and the focus ring is a tonal halo. */
+:root[data-style="material"] .composer {
+  border-width: 0;
+  border-radius: 28px;
+  background: var(--panel-3);
+  padding: 12px 16px;
+  box-shadow: none;
+}
+:root[data-style="material"] .composer:focus-within {
+  background: var(--panel-2);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* ---- pills everywhere ---- */
+:root[data-style="material"] .mini-btn,
+:root[data-style="material"] .btn,
+:root[data-style="material"] .icon-text-btn,
+:root[data-style="material"] .choice,
+:root[data-style="material"] .ptab,
+:root[data-style="material"] .snav-item,
+:root[data-style="material"] .think-btn,
+:root[data-style="material"] .model-pick-btn,
+:root[data-style="material"] .att-chip,
+:root[data-style="material"] .md-tag {
+  border-radius: 999px;
   border-width: 0;
 }
-:root[data-style="material"] .msg.user .bubble {
-  border-radius: var(--bubble-radius);
+
+/* The active tab is a FILLED PILL (MD's navigation bar), not an underline and
+   not a tinted rectangle. */
+:root[data-style="material"] .ptab.active {
+  background: var(--accent);
+  color: var(--accent-text);
 }
-:root[data-style="material"] .ptab.active,
-:root[data-style="material"] .snav-item.active {
+:root[data-style="material"] .ptab.active .tab-close { color: var(--accent-text); }
+:root[data-style="material"] .ptab.active .tab-close:hover {
+  background: rgba(255, 255, 255, .22);
+  color: var(--accent-text);
+}
+
+/* A primary button is a FILLED primary: solid accent, white text, no border. */
+:root[data-style="material"] .btn.primary,
+:root[data-style="material"] .btn.primary:hover {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-text);
+  box-shadow: var(--shadow-1);
+}
+:root[data-style="material"] .btn.primary:hover { background: var(--accent-hover); }
+
+/* Sidebar rows are pills too; the selected one is a tonal container. */
+:root[data-style="material"] .nav-session,
+:root[data-style="material"] .nav-row,
+:root[data-style="material"] .nav-proj-head {
+  border-radius: 999px;
+  padding-left: 12px; padding-right: 12px;
+}
+:root[data-style="material"] .nav-session.active,
+:root[data-style="material"] .nav-row.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* The message bubble: MD's "own message" is a filled primary container with a
+   large asymmetric radius (tail on the right). */
+:root[data-style="material"] .msg.user .bubble {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-radius: 20px 20px 6px 20px;
+  padding: 12px 16px;
+  border-width: 0;
+}
+
+/* Lists separate by tone, not by rules. */
+:root[data-style="material"] .settings-row,
+:root[data-style="material"] .file-row,
+:root[data-style="material"] .op-row,
+:root[data-style="material"] .call-row,
+:root[data-style="material"] .term-row,
+:root[data-style="material"] .subagent-card {
+  border-width: 0;
   border-radius: var(--radius-sm);
+}
+:root[data-style="material"] .settings-row:nth-child(odd),
+:root[data-style="material"] .file-row:nth-child(odd) {
+  background: var(--panel-3);
+}
+
+/* The popup menu (model picker, context menu) is a raised tonal surface with a
+   big radius and a real shadow - MD's menu. */
+:root[data-style="material"] .model-picker,
+:root[data-style="material"] .ctx-menu,
+:root[data-style="material"] .mode-menu,
+:root[data-style="material"] .complete-menu,
+:root[data-style="material"] .think-menu {
+  border-width: 0;
+  border-radius: 20px;
+  background: var(--panel-2);
+  box-shadow: var(--shadow-2);
+}
+
+/* Section titles in MD are small caps labels with a tonal tint. */
+:root[data-style="material"] .section-title {
+  font-size: 12px; font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--accent);
 }

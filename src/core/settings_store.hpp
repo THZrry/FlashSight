@@ -34,9 +34,16 @@ constexpr char kKeyEnvVars[] = "environment.vars";               // {name: {valu
 constexpr char kKeyCliTools[] = "environment.cliTools";          // {key: {path, source}}
 constexpr char kKeyUiLang[] = "ui.language";                     // "auto|zh|en"
 // --- P3 补齐（goal.md 设置面；UI 在 P4 落地，键先行）---
-// 模型偏好（子代理/摘要模型的通用偏好）
-constexpr char kKeyModelPrefSubagent[] = "model.pref.subagent";   // {model, thinking}
+// 摘要模型（空=继承会话模型）
 constexpr char kKeyModelPrefSummary[] = "model.pref.summary";     // {model} 空=继承会话模型
+// 子代理角色模型：值是模型 id，空串=继承会话模型。
+//   main          subagent_spawn 原始入口（逃生口）
+//   completeStep  complete_step / step / research_step
+//   emitSteps     emit_steps 发射的步骤
+// 工具 schema 不再有 model 参数，子代理用哪个模型只由这里决定。
+constexpr char kKeyModelRoleMain[] = "model.role.main";
+constexpr char kKeyModelRoleCompleteStep[] = "model.role.completeStep";
+constexpr char kKeyModelRoleEmitSteps[] = "model.role.emitSteps";
 // 逐模型设置（provider.md §4：用户自定义 > API > 预置 > 保守缺省）。
 // 形状：{providerId: [ModelEntry...]}；存的是**用户改过**的模型，
 // 所以"是否启用/能力标签/思考档位/重试"这些覆盖项都在这里，与 provider 连接分开。

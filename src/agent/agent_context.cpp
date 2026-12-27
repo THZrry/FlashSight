@@ -687,6 +687,24 @@ std::string AgentContext::build_system(const ContextInput& in) {
       s.push_back(zh(in) ? ("清单项：" + in.subagent_step + "\n只做这一项。")
                          : ("Checklist item: " + in.subagent_step + "\nDo only this item."));
     }
+    if (!in.research_summary.empty()) {
+      // The fork already has the transcript, but the research result sits inside
+      // a long replay and was being ignored: the fork re-read the same files and
+      // re-ran the same checks. State it as a fact it must adopt, not a hint.
+      s.push_back("");
+      s.push_back(zh(in)
+          ? "## 已完成的前期调研（直接采用，不要重复调研/读同一批文件）\n"
+            "下面是本任务最近一次 research_step 的结论。把它当作已经核实的事实："
+            "直接基于它动手实现，不要重新调研、不要重读它已经读过的同一批文件；"
+            "只做必要的补充验证（例如确认行号/文件是否仍与结论一致）。"
+          : "## Prior research (already done - adopt it, do not repeat it)\n"
+            "Below is the latest research_step result for this task. Treat it as "
+            "established fact: implement from it directly. Do not re-investigate "
+            "and do not re-read the same files it already read; only do the "
+            "necessary spot-checks (for example, confirm a line number or file "
+            "still matches the conclusion).");
+      s.push_back(in.research_summary);
+    }
   }
 
   // Trim trailing blank lines so the prefix is byte-stable.

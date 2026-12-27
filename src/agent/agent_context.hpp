@@ -46,6 +46,10 @@ struct ContextInput {
   // The checklist item this subagent implements ("" = not step-scoped). A step
   // subagent must not re-plan the whole task: it owns exactly one item.
   std::string subagent_step;
+  // Latest finished research_step summary handed to a complete-step fork so it
+  // reuses what was already investigated instead of re-reading the same files.
+  // Empty = none (the fork only has the replayed transcript).
+  std::string research_summary;
   bool auto_mode = false;
   std::string permission = "permissive";  // approve | permissive | full
   std::string model;

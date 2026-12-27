@@ -178,7 +178,6 @@ void register_orchestration_tools(ToolRegistry* registry) {
                       {"description", "\u6e05\u5355\u9879\u6807\u9898\uff08\u7528\u4e8e\u8fdb\u5ea6\u663e\u793a\u4e0e\u7ed3\u679c\u5f52\u6863\uff09checklist item"}})},
         {"todoId", obj({{"type", "integer"},
                         {"description", "\u5bf9\u5e94 todo \u9879 id\uff1b\u5b8c\u6210\u540e\u81ea\u52a8\u52fe\u9009"}})},
-        {"model", obj({{"type", "string"}, {"description", "\u7a7a=\u7ee7\u627f\u4f1a\u8bdd inherit"}})},
         {"timeoutMs", obj({{"type", "integer"}, {"description", "0=\u4e0d\u9650"}})},
         {"wait", obj({{"type", "boolean"},
                       {"description", "true=\u963b\u585e\u7b49\u7ed3\u679c blocking (default false)"}})},
@@ -189,6 +188,8 @@ void register_orchestration_tools(ToolRegistry* registry) {
       [](const ToolContext& ctx, const Json& args) -> FsResult {
         Json req = args;
         req["op"] = "spawn";
+        // The model is a SETTING (model.role.main), never a tool argument.
+        req.erase("model");
         return need(ctx, ctx.subagent_op, req);
       });
   }
@@ -221,7 +222,6 @@ void register_orchestration_tools(ToolRegistry* registry) {
                       {"description", "清单项标题（用于进度显示与结果归档）"}})},
         {"todoId", obj({{"type", "integer"},
                         {"description", "对应 todo 项 id；完成后自动勾选"}})},
-        {"model", obj({{"type", "string"}, {"description", "空=继承父"}})},
         {"timeoutMs", obj({{"type", "integer"}, {"description", "0=不限"}})},
     });
     params["required"] = Json::array({"task"});
@@ -238,6 +238,8 @@ void register_orchestration_tools(ToolRegistry* registry) {
         // the host derives it from `op`; leaving a model-supplied one here would
         // make the request describe a preset this call does not run.
         req.erase("kind");
+        // The model is a SETTING (model.role.completeStep), not a tool argument.
+        req.erase("model");
         return need(ctx, ctx.subagent_op, req);
       });
   }
@@ -272,7 +274,6 @@ void register_orchestration_tools(ToolRegistry* registry) {
         {"task", obj({{"type", "string"},
                       {"description",
                        "\u8981\u8c03\u7814\u7684\u95ee\u9898 + \u5df2\u77e5\u4fe1\u606f + \u4ea4\u4ed8\u6807\u51c6\uff08\u81ea\u5305\u542b\uff09"}})},
-        {"model", obj({{"type", "string"}, {"description", "\u7a7a=\u7ee7\u627f\u7236"}})},
         {"timeoutMs", obj({{"type", "integer"}, {"description", "0=\u4e0d\u9650"}})},
     });
     params["required"] = Json::array({"task"});
@@ -289,6 +290,8 @@ void register_orchestration_tools(ToolRegistry* registry) {
         req.erase("todoId");
         // Same for kind: the host derives the (read-only) preset from `op`.
         req.erase("kind");
+        // Same for model: research_step follows model.role.completeStep.
+        req.erase("model");
         return need(ctx, ctx.subagent_op, req);
       });
   }
@@ -329,7 +332,6 @@ void register_orchestration_tools(ToolRegistry* registry) {
          "{\"todoId\": [\u4f9d\u8d56\u7684 todo id...]}\uff1b\u7a7a\u6570\u7ec4=\u53ef\u7acb\u5373\u5f00\u59cb"},
         {"additionalProperties",
          obj({{"type", "array"}, {"items", obj({{"type", "integer"}})}})}});
-    props["model"] = obj({{"type", "string"}, {"description", "\u7a7a=\u7ee7\u627f\u7236"}});
     props["timeoutMs"] = obj({{"type", "integer"}, {"description", "0=\u4e0d\u9650"}});
     params["properties"] = props;
     params["required"] = Json::array({"deps"});
@@ -338,6 +340,8 @@ void register_orchestration_tools(ToolRegistry* registry) {
       [](const ToolContext& ctx, const Json& args) -> FsResult {
         Json req = args;
         req["op"] = "emitSteps";
+        // The model is a SETTING (model.role.emitSteps), not a tool argument.
+        req.erase("model");
         return need(ctx, ctx.subagent_op, req);
       });
   }

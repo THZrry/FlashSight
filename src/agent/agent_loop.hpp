@@ -473,6 +473,12 @@ class AgentLoop {
   // into the answer ("切页面思考跑到任务输出").
   Json live_interim_ = Json::array();
   std::vector<int64_t> live_interim_after_;
+  // Guidance already applied to the turn in flight, mirrored from
+  // applied_steering_ under live_mu_ (the turn thread mutates that one and the
+  // UI thread reads live_state()). Once applied it leaves the host queue, so
+  // this is the only copy a reopened tab can draw the block from.
+  Json live_guidance_ = Json::array();
+  std::vector<int64_t> live_guidance_after_;
   Json live_tools_ = Json::array();
   int64_t live_started_ms_ = 0;
   bool live_running_ = false;

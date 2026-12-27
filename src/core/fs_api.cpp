@@ -2125,8 +2125,9 @@ FsResult FsApi::subagent_spawn(const std::string& sid, const std::string& kind,
                                const std::string& task, const std::string& model,
                                int depth, int64_t timeout_ms) {
   std::string id;
+  // The RPC/UI spawn is the raw entry point: it follows model.role.main.
   FsResult r = agent_host_->subagent_spawn(sid, kind, task, model, depth,
-                                           timeout_ms, &id);
+                                           timeout_ms, &id, Json::object(), "main");
   if (!r.ok()) return r;
   return FsResult::success(Json{{"id", id}});
 }
@@ -3788,8 +3789,10 @@ FsResult FsApi::start_step(WorkflowRun* run, const std::string& stepId) {
   for (auto& a : step->agents) {
     std::string sub_id;
     // cwd 用会话项目根（v1：空=宿主默认）
+    // A workflow step is a raw preset spawn: model.role.main decides its model
+    // (a.model stays for old definitions, empty = the role setting).
     FsResult r = agent_host_->subagent_spawn(run->sid, a.kind, a.task, a.model,
-                                             1, 0, &sub_id);
+                                             1, 0, &sub_id, Json::object(), "main");
     if (r.ok()) {
       a.subagentId = sub_id;
       spawned_any = true;

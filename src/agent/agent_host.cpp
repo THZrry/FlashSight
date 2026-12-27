@@ -19,6 +19,7 @@
 #include "todo_graph.hpp"
 #include "vision_tools.hpp"
 #include "common/fs_i18n.hpp"
+#include "core/settings_store.hpp"
 
 namespace fs {
 
@@ -35,6 +36,18 @@ bool is_delegation_tool_name(const std::string& n) {
          n == "emit_steps" || n == "subagent_waitall" || n == "subagent_list" ||
          n == "subagent_follow_up" || n == "subagent_cancel" ||
          n == "subagent_steer";
+}
+
+// Which role model a spawn uses. The tool schema no longer carries a `model`
+// argument; a subagent's model comes from settings (model.role.*), empty = the
+// session model. Role names are the setting suffixes:
+//   main          subagent_spawn (raw escape hatch)
+//   completeStep  complete_step / step / research_step
+//   emitSteps     emit_steps steps
+std::string role_model_key(const std::string& role) {
+  if (role == "completeStep") return kKeyModelRoleCompleteStep;
+  if (role == "emitSteps") return kKeyModelRoleEmitSteps;
+  return kKeyModelRoleMain;
 }
 
 // The runtime block is a prefix on the newest user message; a fork replays the
@@ -1031,11 +1044,13 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
   // kind:"local-research" produced a read-only agent for work that had to
   // compile, and the checklist item was never ticked. Now each op resolves its
   // own kind and its own guarantees here; the shared body only launches.
-  auto do_spawn = [this, sid, cancel_flag](const std::string& kind, const Json& args,
-                                          bool force_wait, Json* out) -> FsResult {
+  // The model is no longer a tool argument: a role model from settings
+  // (model.role.<role>) decides it, falling back to the session model.
+  auto do_spawn = [this, sid, cancel_flag](const std::string& kind, const std::string& role,
+                                          const Json& args, bool force_wait,
+                                          Json* out) -> FsResult {
     std::string task = jsonutil::get<std::string>(args, "task", "");
     if (task.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty task");
-    std::string model = jsonutil::get<std::string>(args, "model", "");
     int64_t timeout = jsonutil::get_int(args, "timeoutMs", 0);
     std::string step = jsonutil::get<std::string>(args, "step", "");
     int64_t todo_id = jsonutil::get_int(args, "todoId", 0);
@@ -1068,7 +1083,32 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       Json extra = Json{{"step", step}, {"todoId", todo_id}};
       std::string call_id = jsonutil::get<std::string>(args, "callId", "");
       if (!call_id.empty()) extra["callId"] = call_id;
-      FsResult r = subagent_spawn(sid, kind, task, model, 1, timeout, &id, extra);
+      // A COMPLETE-STEP REUSES THE RESEARCH ALREADY DONE.
+      //
+      // The fork replays the main transcript, so the research_step result is in
+      // its seed - but it sits inside a long transcript and the fork kept
+      // re-reading the same files and re-running the same checks instead of
+      // trusting it. Hand the latest finished research summary over explicitly
+      // so the fork's system prompt can say "already investigated, adopt it".
+      // Copied under the lock: the record must not be referenced from the
+      // worker thread, and the summary is a plain string from here on.
+      if (kind == "complete-step") {
+        std::string research;
+        int64_t newest = -1;
+        {
+          std::lock_guard<std::recursive_mutex> host_lock(lock());
+          for (auto& rec : subagents_.list_for_sid(sid)) {
+            if (rec.kind != "research") continue;
+            if (rec.status != SubagentStatus::kDone || rec.failed) continue;
+            if (rec.summary.empty()) continue;
+            if (rec.ended_at < newest) continue;
+            newest = rec.ended_at;
+            research = rec.summary;
+          }
+        }
+        if (!research.empty()) extra["research"] = research;
+      }
+      FsResult r = subagent_spawn(sid, kind, task, std::string(), 1, timeout, &id, extra, role);
       if (!r.ok()) return r;
     }
     // A step-scoped subagent: remember which checklist item it implements, so
@@ -1195,11 +1235,11 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       //
       // Its own preset (`research`), NOT `local-research`: that name now means
       // a normal writable agent, and research_step must stay read-only.
-      return do_spawn("research", args, /*force_wait=*/true, out);
+      return do_spawn("research", "completeStep", args, /*force_wait=*/true, out);
     }
     if (op == "complete") {
       // Implementation work: writable, and it owns its checklist item.
-      return do_spawn("complete-step", args, /*force_wait=*/false, out);
+      return do_spawn("complete-step", "completeStep", args, /*force_wait=*/false, out);
     }
     if (op == "spawn") {
       // The generic preset spawn. A kind IS meaningful here - that is the whole
@@ -1219,7 +1259,7 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
                 "\" is internal to complete_step / emit_steps; use that tool, "
                 "or pick local-research / readonly-research / research / explore");
       }
-      return do_spawn(kind, args, /*force_wait=*/false, out);
+      return do_spawn(kind, "main", args, /*force_wait=*/false, out);
     }
     if (op == "waitMany") {
       // Wait for a BATCH of subagents that were spawned together.
@@ -1359,7 +1399,9 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
         err["hint"] = "fix the deps map (a cycle or a non-existent id) and retry";
         return FsResult::error(ErrCode::kInvalidArg, err.dump());
       }
-      const std::string model = jsonutil::get<std::string>(args, "model", "");
+      // The role model is resolved INSIDE subagent_spawn from settings
+      // (model.role.emitSteps, empty = session model) before the driver thread
+      // starts, so the driver only carries the role name, never a host member.
       const int64_t timeout = jsonutil::get_int(args, "timeoutMs", 0);
       std::map<int, std::string> task_of;
       for (size_t i = 0; i < items.size(); ++i) task_of[items[i].id] = items[i].task;
@@ -1408,8 +1450,8 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
           // calling it `research` here was wrong in the other direction - the
           // panel showed "research" for work that edits files.
           FsResult sr = subagent_spawn(
-              sid, "step", task, model, 1, timeout, &sub_id,
-              Json{{"step", task}, {"todoId", todo_id}});
+              sid, "step", task, std::string(), 1, timeout, &sub_id,
+              Json{{"step", task}, {"todoId", todo_id}}, "emitSteps");
           if (!sr.ok()) {
             results.push_back(Json{{"todoId", todo_id},
                                    {"status", "failed"},
@@ -1440,7 +1482,7 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       }
       {
         std::lock_guard<std::mutex> lk(step_driver_mu_);
-        step_drivers_.push_back(std::thread([this, items, task_of, model, timeout,
+        step_drivers_.push_back(std::thread([this, items, task_of, timeout,
                                             sid, launched, sub_of]() mutable {
           for (;;) {
             if (shutting_down_.load()) return;
@@ -1482,8 +1524,8 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
                     : task_of[todo_id];
                 std::string sub_id;
                 FsResult sr = subagent_spawn(
-                    sid, "step", task, model, 1, timeout, &sub_id,
-                    Json{{"step", task}, {"todoId", todo_id}});
+                    sid, "step", task, std::string(), 1, timeout, &sub_id,
+                    Json{{"step", task}, {"todoId", todo_id}}, "emitSteps");
                 if (!sr.ok()) { launched.insert(todo_id); continue; }
                 {
                   std::lock_guard<std::recursive_mutex> host_lock(lock());
@@ -2322,7 +2364,7 @@ FsResult AgentHost::ask_answer(const std::string& sid, int ask_id,
 FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& kind,
                                    const std::string& task, const std::string& model,
                                    int depth, int64_t timeout_ms, std::string* out_id,
-                                   const Json& extra) {
+                                   const Json& extra, const std::string& role) {
   // Reap first: finished threads hold their stacks until joined, and the vector
   // below is appended to on every spawn.
   reap_subagent_threads();
@@ -2340,14 +2382,23 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   // The deadline uses WALL time, not the injectable Clock: a test can hand us a
   // clock that never advances, which would make the deadline unreachable.
   const int64_t wait_ms = subagents_.options().spawn_wait_ms;
-  // INHERIT THE SESSION'S MODEL. An empty `model` used to travel all the way to
-  // provider routing, which then substituted a hard-coded gpt-4o-mini on the
-  // first enabled connection - so a subagent could silently run at a different
-  // vendor and model than the session that asked for it. Resolve it here, where
-  // the parent's environment is known, and record the EFFECTIVE model so the
-  // panel shows what actually ran.
+  // ROLE MODEL FIRST, THEN THE SESSION MODEL.
+  //
+  // The tool schema no longer has a `model` argument: a subagent's model is a
+  // SETTING (model.role.main / completeStep / emitSteps), empty = inherit the
+  // session model. An empty `model` used to travel all the way to provider
+  // routing, which then substituted a hard-coded gpt-4o-mini on the first enabled
+  // connection - so a subagent could silently run at a different vendor and model
+  // than the session that asked for it. Resolve it here, where the parent's
+  // environment is known, and record the EFFECTIVE model so the panel shows what
+  // actually ran.
   const ContextInput env = seed_for(sid);
-  std::string eff_model = model.empty() ? env.model : model;
+  std::string eff_model = model;
+  if (eff_model.empty() && deps_.setting) {
+    Json rv = deps_.setting(env.pid, role_model_key(role), Json(""));
+    if (rv.is_string()) eff_model = rv.get<std::string>();
+  }
+  if (eff_model.empty()) eff_model = env.model;
   const auto started = std::chrono::steady_clock::now();
   std::string id;
   for (;;) {
@@ -2623,6 +2674,10 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   ctx.subagent_kind = kind;
   ctx.subagent_task = task;
   ctx.subagent_step = jsonutil::get<std::string>(req, "step", "");
+  // The latest research summary the host attached to a complete-step spawn
+  // (see do_spawn). Assigned, not inherited: a fork must only see the summary
+  // that was explicitly handed to THIS run.
+  ctx.research_summary = jsonutil::get<std::string>(req, "research", "");
   // A subagent's events belong to the parent session (it has no session of its
   // own); seed.sid is the parent id.
   ctx.sid = seed.sid;
@@ -2747,7 +2802,6 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
         seeded.push_back(m);
       }
     }
-    if (!seeded.empty()) opts.history.seed_messages = seeded;
     if (!seeded.empty()) opts.history.seed_messages = seeded;
   }
   // Subagent events go out tagged with the PARENT session + the subagent id.

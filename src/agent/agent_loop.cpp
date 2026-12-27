@@ -357,6 +357,13 @@ bool AgentLoop::apply_steering(Json* messages) {
       executed_calls_.is_array() ? static_cast<size_t>(executed_calls_.size()) : 0;
   applied_steering_.push_back(combined);
   applied_steering_after_.push_back(after);
+  {
+    // Mirror into the live snapshot: once applied the guidance leaves the host
+    // queue, so a tab reopened mid-turn had nothing left to draw the block from.
+    std::lock_guard<std::mutex> lk(live_mu_);
+    live_guidance_.push_back(combined);
+    live_guidance_after_.push_back(static_cast<int64_t>(after));
+  }
   // THE IDS, not just the merged text: the UI removes exactly the rows that
   // were consumed. It used to match by substring, which kept a row whose text
   // was the prefix of another and dropped one when the text had a separator
@@ -1318,6 +1325,11 @@ FsResult AgentLoop::run_turn_impl(const std::string& user_text) {
   HistoryBuilder::Options hopts = opts_.history;
   applied_steering_.clear();
   applied_steering_after_.clear();
+  {
+    std::lock_guard<std::mutex> lk(live_mu_);
+    live_guidance_ = Json::array();
+    live_guidance_after_.clear();
+  }
   if (current_auto_round_.load() == 0) empty_auto_streak_ = 0;
   // Reuse the durable summary from a previous run/turn. Without this a reopened
   // session starts from the full transcript, which no longer fits the window
@@ -1464,6 +1476,26 @@ FsResult AgentLoop::run_turn_impl(const std::string& user_text) {
                                                          ? full["turns"].size()
                                                          : 0}});
     }
+  }
+  // A FORK'S FIRST TURN.
+  //
+  // A fork (complete_step / research_step / step) has no session file and no
+  // `last_messages_` yet, so neither branch above ran - and `seed_messages`,
+  // the main session's transcript the host handed over, was silently dropped.
+  // The fork started from a bare system prompt and re-read everything the main
+  // session (including its research_step) had already read. Replay the seed
+  // through the same builder the other branches use so the fork sees the main
+  // transcript as its own prior turns.
+  if (!have_history && messages.empty() && hopts.seed_messages.is_array() &&
+      !hopts.seed_messages.empty()) {
+    HistoryBuilder hb(hopts);
+    HistoryResult hist = hb.build_neutral(Json::object());
+    messages = hist.messages;
+    if (!messages.is_array()) messages = Json::array();
+    // The seed is the INITIAL context, consumed once. Leaving it on Options
+    // would replay it again on the next turn (the report turn), on top of the
+    // transcript that already contains it.
+    opts_.history.seed_messages = Json::array();
   }
   if (messages.empty()) {
     Json system_msg = Json::object();
@@ -2095,6 +2127,8 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
     live_thoughts_ = Json::array();
     live_interim_ = Json::array();
     live_interim_after_.clear();
+    live_guidance_ = Json::array();
+    live_guidance_after_.clear();
     live_tools_ = Json::array();
   }
   // Clear the crash-safe copy too: the turn landed, so it must not be replayed as
@@ -2296,6 +2330,11 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
       applied_steering_.push_back(pending);
       applied_steering_after_.push_back(
           executed_calls_.is_array() ? static_cast<size_t>(executed_calls_.size()) : 0);
+      {
+        std::lock_guard<std::mutex> lk(live_mu_);
+        live_guidance_.push_back(pending);
+        live_guidance_after_.push_back(static_cast<int64_t>(applied_steering_after_.back()));
+      }
       emit("steering.applied", Json{{"sid", opts_.sid}, {"text", pending},
                                     {"tools", static_cast<int64_t>(
                                                   applied_steering_after_.back())}});
@@ -2361,6 +2400,11 @@ FsResult AgentLoop::run_loop_impl(Json messages, const std::string& model, const
     gate_tool_msgs_ = Json::array();
     applied_steering_.clear();
     applied_steering_after_.clear();
+    {
+      std::lock_guard<std::mutex> lk(live_mu_);
+      live_guidance_ = Json::array();
+      live_guidance_after_.clear();
+    }
   }
   return FsResult::success();
 }
@@ -2438,6 +2482,13 @@ Json AgentLoop::live_state() const {
     afters.push_back(live_interim_after_[i]);
   }
   j["interimAfter"] = afters;
+  // Guidance already injected into this turn (see live_guidance_).
+  j["guidance"] = live_guidance_;
+  Json ga = Json::array();
+  for (size_t i = 0; i < live_guidance_after_.size(); ++i) {
+    ga.push_back(live_guidance_after_[i]);
+  }
+  j["guidanceAfter"] = ga;
   return j;
 }
 

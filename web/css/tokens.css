@@ -34,6 +34,7 @@
   --mono: var(--mono-user, var(--mono-base));
   --font-size-base: 13.5px;
   --font-size: var(--font-size-user, var(--font-size-base));
+  --line-height: 1.55;
 
   --radius: 6px;
   --radius-sm: 4px;
@@ -59,7 +60,7 @@
   --border-strong: #c9cdd6;
   --text: #16181d;
   --text-dim: #5c6270;
-  --text-faint: #8b909c;
+  --text-faint: #656b77;
   --accent: #2f6fed;
   --accent-hover: #2559c8;
   --accent-soft: #e8effd;
@@ -72,17 +73,18 @@
   --titlebar: #eceef2;
   --warn-bg: #fff5d9;
   --warn-text: #6a5200;
-  --ok: #12874a;
-  --err: #d13b2f;
+  --ok: #0d753e;
+  --err: #b93227;
   /* Semantic status colours. These used to be literals scattered through
      base.css, which meant a theme could not touch them. */
-  --danger: #d9534f;
+  --danger: #b8322c;
   --danger-soft: rgba(217, 83, 79, .12);
   --waiting: #d9a400;
+  --waiting-text: #8a6500;
   --background: #a06cd5;
   --caution: #d08700;
   --caution-soft: rgba(208, 135, 0, .10);
-  --caution-text: #b07400;
+  --caution-text: #8a5a00;
   --shadow-1: 0 1px 2px rgba(16, 18, 24, .06);
   --shadow-2: 0 4px 14px rgba(16, 18, 24, .10);
   --focus-ring: 0 0 0 3px var(--accent-soft);
@@ -97,7 +99,7 @@
   --border-strong: #3c424c;
   --text: #e8eaef;
   --text-dim: #a2a8b4;
-  --text-faint: #767d8a;
+  --text-faint: #8b93a3;
   --accent: #5b9dff;
   --accent-hover: #7db1ff;
   --accent-soft: #1b2c47;
@@ -112,6 +114,9 @@
   --warn-text: #e8d18a;
   --ok: #4ec97e;
   --err: #ff7368;
+  --danger: #ff7368;
+  --caution-text: #e0a94f;
+  --waiting-text: #e0b23a;
   --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
   --shadow-2: 0 4px 16px rgba(0, 0, 0, .5);
   --focus-ring: 0 0 0 3px rgba(91, 157, 255, .18);
@@ -123,12 +128,13 @@
   :root:not([data-mode]) {
     --bg: #16181c; --panel: #1c1f24; --panel-2: #22262c; --panel-3: #191c21;
     --border: #2c3038; --border-strong: #3c424c;
-    --text: #e8eaef; --text-dim: #a2a8b4; --text-faint: #767d8a;
+    --text: #e8eaef; --text-dim: #a2a8b4; --text-faint: #8b93a3;
     --accent: #5b9dff; --accent-hover: #7db1ff; --accent-soft: #1b2c47;
     --accent-text: #0b1523; --sel: #2a4570;
     --hover: rgba(255, 255, 255, .06); --active: rgba(255, 255, 255, .11);
     --code-bg: #121418; --titlebar: #1f2227;
     --warn-bg: #3d3316; --warn-text: #e8d18a; --ok: #4ec97e; --err: #ff7368;
+    --danger: #ff7368; --caution-text: #e0a94f; --waiting-text: #e0b23a;
     --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
     --shadow-2: 0 4px 16px rgba(0, 0, 0, .5);
     --focus-ring: 0 0 0 3px rgba(91, 157, 255, .18);

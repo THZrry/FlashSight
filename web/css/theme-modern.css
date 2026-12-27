@@ -19,23 +19,25 @@
   --line-height: 1.72;
 }
 
-/* Modern light: near-white surfaces, no borders, colour only on the accent. */
+/* Modern light: light grey canvas, white surfaces, a saturated blue accent.
+   The accent used to be near-black (same as --text), which made every link,
+   active row and primary button read as plain text. */
 :root[data-style="modern"],
 :root[data-style="modern"][data-mode="light"] {
-  --bg: #fdfdfe;
+  --bg: #f4f5f7;
   --panel: #ffffff;
-  --panel-2: #ffffff;
-  --panel-3: #f6f7f9;
-  --border: transparent;
-  --border-strong: #e6e8ee;
+  --panel-2: #f8f9fb;
+  --panel-3: #f0f1f5;
+  --border: #e2e4e9;
+  --border-strong: #cfd3db;
   --text: #141519;
   --text-dim: #5f6370;
-  --text-faint: #9aa0ac;
-  --accent: #111318;
-  --accent-hover: #2a2d36;
-  --accent-soft: #f0f1f5;
+  --text-faint: #5f6673;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eaf1fe;
   --accent-text: #ffffff;
-  --sel: #e9ebf2;
+  --sel: #e8f0fe;
   --hover: rgba(20, 21, 25, .04);
   --active: rgba(20, 21, 25, .08);
   --titlebar: #ffffff;
@@ -43,22 +45,23 @@
   --code-text: #24292f;
 }
 
-/* Modern dark: true black-ish canvas, text-led, one high-contrast accent. */
+/* Modern dark: true black-ish canvas, text-led, a light-blue accent (NOT the
+   text colour - the old #f2f3f6 accent was literally --text). */
 :root[data-style="modern"][data-mode="dark"] {
   --bg: #0e0f11;
   --panel: #141519;
   --panel-2: #191b20;
   --panel-3: #101114;
-  --border: transparent;
-  --border-strong: #262a31;
+  --border: #262a31;
+  --border-strong: #343a44;
   --text: #f2f3f6;
   --text-dim: #a3a8b4;
-  --text-faint: #727884;
-  --accent: #f2f3f6;
-  --accent-hover: #ffffff;
-  --accent-soft: #1d2027;
+  --text-faint: #8b93a3;
+  --accent: #7aa2ff;
+  --accent-hover: #9bb8ff;
+  --accent-soft: #1b2a44;
   --accent-text: #0e0f11;
-  --sel: #262b34;
+  --sel: #24344f;
   --hover: rgba(255, 255, 255, .05);
   --active: rgba(255, 255, 255, .09);
   --titlebar: #0e0f11;

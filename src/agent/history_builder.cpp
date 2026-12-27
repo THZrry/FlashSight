@@ -305,6 +305,30 @@ std::string tail_of(const std::string& s, size_t max_bytes) {
 // Material for the MODEL summary: user requirements verbatim, assistant answers,
 // tool names and bounded outcomes, plus the previous summary. There is no
 // per-turn byte budget - the model decides how to compress the session.
+//
+// A DELEGATION'S SUMMARY is the only result research_step / complete_step
+// produce, and it is what a later step must build on. The generic TOOL line
+// below carries just the name (and path/command), so a compaction dropped the
+// research conclusion and the next step re-investigated from scratch. Pull the
+// summary out of the stored result (or the detail JSON when only that is kept)
+// and keep it in the material the summariser reads.
+std::string delegation_summary_of(const Json& call) {
+  if (call.contains("result") && call["result"].is_object()) {
+    std::string s = jsonutil::get<std::string>(call["result"], "summary", "");
+    if (!s.empty()) return s;
+  }
+  std::string s = jsonutil::get<std::string>(call, "summary", "");
+  if (!s.empty()) return s;
+  std::string detail = jsonutil::get<std::string>(call, "detail", "");
+  if (detail.empty()) return std::string();
+  try {
+    Json parsed = Json::parse(detail);
+    if (parsed.is_object()) return jsonutil::get<std::string>(parsed, "summary", "");
+  } catch (...) {
+  }
+  return std::string();
+}
+
 std::string summary_material(const Json& turns, size_t from, size_t to,
                              const std::string& prior) {
   std::string out;
@@ -339,6 +363,14 @@ std::string summary_material(const Json& turns, size_t from, size_t to,
           if (hint.empty()) hint = jsonutil::get<std::string>(c, "summary", "");
           if (!hint.empty()) out += ": " + utf8::truncate(hint, 120, "…");
           out += "\n";
+          // research_step / complete_step: the summary IS the result. Keep it in
+          // the compaction material so the conclusion survives a long session.
+          if (name == "research_step" || name == "complete_step") {
+            std::string ds = delegation_summary_of(c);
+            if (!ds.empty()) {
+              out += "  RESULT: " + utf8::truncate(ds, 2000, "…") + "\n";
+            }
+          }
         }
       }
       out += "\n";
