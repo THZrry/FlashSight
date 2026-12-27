@@ -24,6 +24,7 @@
 #include "core/session_manager.hpp"
 #include "core/settings_store.hpp"
 #include "core/shell_detect.hpp"
+#include "core/lsp_client.hpp"
 #include "core/terminal_manager.hpp"
 #include "core/terminal_registry.hpp"
 #include "core/usage_store.hpp"
@@ -405,6 +406,7 @@ class FsApi {
   LockArbiter& locks() { return *locks_; }
   TerminalRegistry& terminals() { return *terminals_; }
   TerminalManager& terminal_mgr() { return *terminal_mgr_; }
+  LspClient& lsp() { return *lsp_; }
   DenyList& deny_list() { return *deny_list_; }
   PlanStore& plans() { return *plans_; }
   WorkflowStore& workflows() { return *workflows_; }
@@ -476,6 +478,8 @@ class FsApi {
   std::unique_ptr<LockArbiter> locks_;
   std::unique_ptr<TerminalRegistry> terminals_;
   std::unique_ptr<TerminalManager> terminal_mgr_;
+  // 语言服务器（lsp 工具）：进程 + JSON-RPC。按 (lang, cwd) 缓存复用。
+  std::unique_ptr<LspClient> lsp_;
   std::unique_ptr<DenyList> deny_list_;
   std::unique_ptr<PlanStore> plans_;
   std::unique_ptr<WorkflowStore> workflows_;

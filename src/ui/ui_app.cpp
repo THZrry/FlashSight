@@ -12595,6 +12595,18 @@ void UiApp::apply_settings(const Json& values) {
       st_.cli_tools.push_back(std::make_pair(it.key(), v));
     }
   }
+  st_.lsp_servers.clear();
+  {
+    Json m = sv_obj(st_.settings_values, "lsp.servers");
+    for (Json::const_iterator it = m.begin(); it != m.end(); ++it) {
+      std::string v = it.value().is_string()
+                          ? it.value().get<std::string>()
+                          : (it.value().is_object()
+                                 ? jsonutil::get<std::string>(it.value(), "command", "")
+                                 : "");
+      st_.lsp_servers.push_back(std::make_pair(it.key(), v));
+    }
+  }
   // ---- appearance ----
   // ui.theme is "<palette>" or "<palette>:<mode>" is NOT used: palette and mode
   // are separate concerns (which hues vs light/dark), so they are separate keys.
@@ -15386,6 +15398,35 @@ VNodePtr UiApp::build_settings() {
       add_kv("environment.cliTools", st_.cli_new_key, st_.cli_new_value);
     }, "ghost"));
     body.add(cadd);
+
+    // --- LSP 服务器 ---
+    // 语言标识 -> 启动命令（如 cpp -> clangd）。lsp 工具按 lang 查这张表；
+    // 没配的常见语言有内置默认值，但显式配置优先。
+    body.add(comp::section_title(tr("LSP 服务器")));
+    body.add(comp::hint(tr("语言 → 启动命令（如 cpp → clangd，python → pyright-langserver --stdio）")));
+    if (st_.lsp_servers.empty()) {
+      body.add(comp::empty_state(tr("还没有配置。lsp 工具会按语言使用内置默认服务器。"),
+                                 "", nullptr));
+    }
+    for (size_t i = 0; i < st_.lsp_servers.size(); ++i) {
+      H row = el("div", "settings-row");
+      row.add(el("span", "sr-name").text(st_.lsp_servers[i].first));
+      row.add(el("span", "dim grow").text(st_.lsp_servers[i].second));
+      std::string k = st_.lsp_servers[i].first;
+      row.add(comp::button(tr("删除"), [this, k](const std::string&) {
+        remove_kv("lsp.servers", k);
+      }, "ghost"));
+      body.add(row);
+    }
+    H ladd = el("div", "pv-header-add");
+    ladd.add(comp::text_input(st_.lsp_new_lang, tr("语言"),
+                              [this](const std::string& v) { st_.lsp_new_lang = v; }));
+    ladd.add(comp::text_input(st_.lsp_new_command, tr("命令"),
+                              [this](const std::string& v) { st_.lsp_new_command = v; }));
+    ladd.add(comp::button(tr("添加"), [this](const std::string&) {
+      add_kv("lsp.servers", st_.lsp_new_lang, st_.lsp_new_command);
+    }, "ghost"));
+    body.add(ladd);
   } else if (sec == "shortcuts") {
     body.add(comp::section_title(tr("快捷键")));
     // These bindings are live now (see the global-key handler in render()):
@@ -17836,6 +17877,8 @@ void UiApp::add_kv(const std::string& key_setting, const std::string& k,
     s.env_new_value.clear();
     s.cli_new_key.clear();
     s.cli_new_value.clear();
+    s.lsp_new_lang.clear();
+    s.lsp_new_command.clear();
   });
   set_setting(key_setting, cur);
 }

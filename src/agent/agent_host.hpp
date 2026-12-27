@@ -58,6 +58,8 @@ struct AgentHostDeps {
   std::function<FsResult(const Json&, Json*)> net_fetch;
   // Web 搜索：{query, count} -> {hits, provider}（未配置时返回可读错误）
   std::function<FsResult(const Json&, Json*)> web_search;
+  // LSP 客户端（FsApi 的 LspClient；空 = 未接线，工具返回可读错误）
+  std::function<FsResult(const Json&, Json*)> lsp_call;
   // 黑白名单判定（FsApi 的 DenyList；空 = 全部放行）
   std::function<bool(const std::string& abs_path, std::string* reason)> deny_check;
   // 设置读取（pid 空 = 只用全局；非空 = 项目覆盖全局）。上下文层用它填环境/

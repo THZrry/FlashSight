@@ -891,6 +891,7 @@ struct AppState : SessionView {
   std::vector<std::pair<std::string, std::string> > long_memory;  // 长期记忆
   std::vector<std::pair<std::string, std::string> > env_vars;     // 环境变量
   std::vector<std::pair<std::string, std::string> > cli_tools;    // CLI 工具
+  std::vector<std::pair<std::string, std::string> > lsp_servers;  // LSP 服务器（lang -> 命令）
   // add-row drafts for the editable key/value tables
   std::string mem_new_key;
   std::string mem_new_value;
@@ -898,6 +899,8 @@ struct AppState : SessionView {
   std::string env_new_value;
   std::string cli_new_key;
   std::string cli_new_value;
+  std::string lsp_new_lang;
+  std::string lsp_new_command;
   std::string file_blacklist_text;  // 文件黑名单（多行编辑草稿）
   std::string file_whitelist_text;  // 文件白名单（多行编辑草稿）
   // Web 服务当前状态（设置-Web 服务页回显；server.status）

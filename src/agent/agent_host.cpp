@@ -635,6 +635,17 @@ AgentLoop& AgentHost::loop_for(const std::string& sid, bool auto_mode,
           return deps_.terminal_spawn(args, out, cancel);
         };
       }
+      // The language server is spawned with the session's cwd as its root; the
+      // tool layer does not know it, so it rides along here.
+      if (deps_.lsp_call) {
+        std::function<FsResult(const Json&, Json*)> inner = deps_.lsp_call;
+        std::string call_cwd = ctx.cwd;
+        ctx.lsp_call = [inner, call_cwd](const Json& a, Json* out) -> FsResult {
+          Json args = a.is_object() ? a : Json::object();
+          if (!args.contains("cwd") && !call_cwd.empty()) args["cwd"] = call_cwd;
+          return inner(args, out);
+        };
+      }
     }
     return tools_.invoke(ctx, name, args);
   };
@@ -947,6 +958,15 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
     Json req = a.is_object() ? a : Json::object();
     if (!req.contains("pid") && !ctx_pid.empty()) req["pid"] = ctx_pid;
     return deps_.web_search(req, out);
+  };
+  // LSP: the client (process + JSON-RPC) lives in FsApi; this only forwards.
+  // cwd is injected by the caller (make_ctx runs before the loop knows it).
+  ctx.lsp_call = [this](const Json& a, Json* out) -> FsResult {
+    if (!deps_.lsp_call) {
+      return FsResult::error(ErrCode::kNotSupported,
+                             "lsp not wired (configure language servers in Settings > Environment)");
+    }
+    return deps_.lsp_call(a, out);
   };
   // Screen capture is a user-facing feature switch (Settings > Computer
   // control). Absent settings mean "allowed", so tests and the embedded build
@@ -2910,6 +2930,16 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
     }
     // A subagent's own todo tree is keyed by its id (make_ctx uses the id as
     // sid, so todo_op already lands on a separate owner).
+    // The language server needs the subagent's cwd as its root too.
+    if (deps_.lsp_call) {
+      std::function<FsResult(const Json&, Json*)> inner = deps_.lsp_call;
+      std::string sub_cwd = tctx.cwd;
+      tctx.lsp_call = [inner, sub_cwd](const Json& a, Json* out) -> FsResult {
+        Json args = a.is_object() ? a : Json::object();
+        if (!args.contains("cwd") && !sub_cwd.empty()) args["cwd"] = sub_cwd;
+        return inner(args, out);
+      };
+    }
     return tools_.invoke(tctx, name, args);
   };
   // The task is the whole conversation; no history, no persistence.

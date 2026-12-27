@@ -38,6 +38,7 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
   locks_.reset(new LockArbiter(clock_));
   terminals_.reset(new TerminalRegistry(clock_));
   terminal_mgr_.reset(new TerminalManager(terminals_.get(), clock_));
+  lsp_.reset(new LspClient());
   // Every drained byte goes straight to the transcript (see the sink's docs).
   terminal_mgr_->set_output_sink([this](const std::string& tid,
                                         const std::string& text) {
@@ -497,6 +498,18 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
     if (out) *out = o;
     return FsResult::success(o);
   };
+  // ----- LSP（lsp 工具）-----
+  // The client owns the process and the JSON-RPC handshake; lsp.servers is
+  // re-read on every call so editing it in Settings takes effect without a
+  // restart.
+  FsApi* self_lsp = this;
+  deps.lsp_call = [self_lsp](const Json& a, Json* out) -> FsResult {
+    if (self_lsp->settings_) {
+      self_lsp->lsp_->set_servers(
+          self_lsp->settings_->get_value(kKeyLspServers, Json::object()));
+    }
+    return self_lsp->lsp_->call(a, out);
+  };
   // ----- context sources (AgentContext) -----
   // Settings: project override > global > built-in default. The context layer
   // must not know about SettingsStore, so the lookup is injected here.
@@ -868,6 +881,9 @@ FsApi::~FsApi() {
   // reads, so the blocked calls return promptly and the joins complete.
   abort_all_agents();
   stop_terminal_poller();
+  // Language servers are child processes; terminate them before the members
+  // they hold (reproc handles) go away.
+  if (lsp_) lsp_->shutdown();
 }
 
 void FsApi::abort_all_agents() {
