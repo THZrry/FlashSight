@@ -163,6 +163,26 @@ std::string take_content_type(const HttpRequest& req, httplib::Headers* out) {
   return ct;
 }
 
+// httplib 的响应头是 multimap 且 key 保留原大小写；HttpResponse 约定小写。
+// 以前一个都不填，于是任何 3xx/4xx 都看不到 Location / Retry-After，
+// 想手动跟跳转也读不到头。同名头用逗号拼接（Set-Cookie 除外，保留第一条）。
+void fill_headers(const httplib::Result& res, HttpResponse* out) {
+  if (!out || !res) return;
+  for (auto it = res->headers.begin(); it != res->headers.end(); ++it) {
+    std::string k;
+    k.reserve(it->first.size());
+    for (char c : it->first) {
+      k.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
+    }
+    auto found = out->headers.find(k);
+    if (found == out->headers.end()) {
+      out->headers[k] = it->second;
+    } else if (k != "set-cookie") {
+      found->second += ", " + it->second;
+    }
+  }
+}
+
 // httplib SSLClient/Client 无公共基类：模板按方法名执行请求
 template <typename Cli>
 FsResult execute(Cli& cli, const HttpRequest& req, const std::string& path,
@@ -185,6 +205,7 @@ FsResult execute(Cli& cli, const HttpRequest& req, const std::string& path,
   if (err != httplib::Error::Success) return map_httplib_error(err);
   out->status = res->status;
   out->body = res->body;
+  fill_headers(res, out);
   return FsResult::success();
 }
 
@@ -216,6 +237,7 @@ FsResult execute_stream(Cli& cli, const HttpRequest& req, const std::string& pat
   httplib::Error err = res.error();
   if (err != httplib::Error::Success) return map_httplib_error(err);
   out->status = res->status;
+  fill_headers(res, out);
   return FsResult::success();
 }
 
@@ -325,6 +347,10 @@ void configure(Cli& cli, const HttpRequest& req, const std::string& proxy_host,
   cli.set_read_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
   cli.set_write_timeout(req.timeout_ms / 1000, req.timeout_ms % 1000);
   if (!proxy_host.empty() && proxy_port > 0) cli.set_proxy(proxy_host, proxy_port);
+  // cn.bing.com answers www.bing.com with a 302 and httplib's default was to
+  // hand that 302 back with an empty body - "search backend returned http 302".
+  // Bounded by httplib's own CPPHTTPLIB_REDIRECT_MAX_COUNT (20).
+  cli.set_follow_location(req.follow_redirects);
 }
 
 // Run `fn(cli)` on a pooled connection when one is free, else on a fresh one.

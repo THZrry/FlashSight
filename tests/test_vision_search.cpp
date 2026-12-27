@@ -336,3 +336,74 @@ FS_TEST(search_tool_unwired_message) {
   EXPECT_FALSE(r.ok());
   EXPECT_TRUE(r.message.find("Settings") != std::string::npos);
 }
+
+// ---------- Bing 的 bing.com/ck 跳转壳要解开，不能当垃圾丢掉 ----------
+//
+// Bing 把每条结果的真实 URL 塞在 `u=a1<base64url>` 里。以前 junk 表里
+// 有 "bing.com/ck"，于是所有结果先被 continue 掉，然后报 "no parsable
+// results"。这里锁住：壳解包后能拿到真 URL。
+FS_TEST(search_bing_ck_links_are_unwrapped) {
+  search::Config cfg;
+  cfg.provider = "bing";
+  // base64url("https://example.com/page?x=1")
+  const std::string blob = "aHR0cHM6Ly9leGFtcGxlLmNvbS9wYWdlP3g9MQ";
+  const std::string html =
+      "<html><body>"
+      "<a href=\"https://www.bing.com/ck/a?!&&p=abc&u=a1" + blob +
+      "&ntb=1\">Example Title</a>"
+      "<p>snippet text</p>"
+      "</body></html>";
+  search::Parsed p = search::parse_response(cfg, 200, html);
+  ASSERT_TRUE(p.ok);
+  ASSERT_TRUE(p.hits.size() == 1);
+  EXPECT_EQ(p.hits[0].url, std::string("https://example.com/page?x=1"));
+  EXPECT_EQ(p.hits[0].title, std::string("Example Title"));
+}
+
+// ---------- 真实站点 microsoft.com 不能被 junk 表误杀 ----------
+FS_TEST(search_microsoft_result_survives) {
+  search::Config cfg;
+  cfg.provider = "bing";
+  const std::string html =
+      "<html><body>"
+      "<a href=\"https://learn.microsoft.com/en-us/cpp/\">MS Docs</a>"
+      "<p>snippet</p>"
+      "</body></html>";
+  search::Parsed p = search::parse_response(cfg, 200, html);
+  ASSERT_TRUE(p.ok);
+  ASSERT_TRUE(p.hits.size() == 1);
+  EXPECT_EQ(p.hits[0].url, std::string("https://learn.microsoft.com/en-us/cpp/"));
+}
+
+// ---------- Google 的 /url?q= 壳仍能解（回归） ----------
+FS_TEST(search_google_url_wrapper_still_unwraps) {
+  search::Config cfg;
+  cfg.provider = "google";
+  const std::string html =
+      "<html><body>"
+      "<a href=\"/url?q=https://example.org/doc&sa=U\">Doc</a>"
+      "<p>snippet</p>"
+      "</body></html>";
+  search::Parsed p = search::parse_response(cfg, 200, html);
+  ASSERT_TRUE(p.ok);
+  ASSERT_TRUE(p.hits.size() == 1);
+  EXPECT_EQ(p.hits[0].url, std::string("https://example.org/doc"));
+}
+
+// ---------- href 里的 &amp; 要还原成 & ----------
+//
+// 不还原的话，带多个查询参数的真实链接（learn.microsoft.com、备案站）
+// 会变成带字面 `&amp;` 的死链。
+FS_TEST(search_href_entities_are_unescaped) {
+  search::Config cfg;
+  cfg.provider = "bing";
+  const std::string html =
+      "<html><body>"
+      "<a href=\"https://example.org/doc?a=1&amp;b=2\">Doc</a>"
+      "<p>snippet</p>"
+      "</body></html>";
+  search::Parsed p = search::parse_response(cfg, 200, html);
+  ASSERT_TRUE(p.ok);
+  ASSERT_TRUE(p.hits.size() == 1);
+  EXPECT_EQ(p.hits[0].url, std::string("https://example.org/doc?a=1&b=2"));
+}

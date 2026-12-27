@@ -334,6 +334,91 @@ struct HtmlHooks {
   std::string block_open; // start of one result
 };
 
+// base64url 解码（`-`→`+`, `_`→`/`, 自动补 `=`）。解码失败返回空串。
+// Bing 的结果链接把真实 URL 放在 `u=a1<base64url>` 里，不先解开就只能看到
+// 一个 bing.com/ck 跳转壳，而壳又会被 junk 表当垃圾丢掉 - 结果全丢。
+std::string b64url_decode(const std::string& s) {
+  auto val = [](char c) -> int {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+' || c == '-') return 62;
+    if (c == '/' || c == '_') return 63;
+    return -1;
+  };
+  std::string out;
+  out.reserve(s.size() * 3 / 4 + 3);
+  int acc = 0, bits = 0;
+  for (char c : s) {
+    if (c == '=') break;
+    const int v = val(c);
+    if (v < 0) return std::string();
+    acc = (acc << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push_back(static_cast<char>((acc >> bits) & 0xFF));
+    }
+  }
+  return out;
+}
+
+// 从 `?a=1&u=a1<blob>` 里取 `u` 参数并解包成真实 URL。
+// 返回空串 = 不是这种壳。
+std::string unwrap_bing_ck(const std::string& url) {
+  const size_t ck = url.find("bing.com/ck");
+  if (ck == std::string::npos) return std::string();
+  const size_t u = url.find("u=a1", ck);
+  if (u == std::string::npos) return std::string();
+  size_t start = u + 4;  // 跳过 "u=a1"
+  size_t end = url.find('&', start);
+  std::string blob = url.substr(start, end == std::string::npos
+                                          ? std::string::npos
+                                          : end - start);
+  if (blob.empty()) return std::string();
+  // 百分号编码的 blob 先还原（`%3D` → `=`）。
+  std::string dec;
+  dec.reserve(blob.size());
+  for (size_t i = 0; i < blob.size(); ++i) {
+    if (blob[i] == '%' && i + 2 < blob.size()) {
+      auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+      };
+      const int hi = hex(blob[i + 1]), lo = hex(blob[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        dec.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    }
+    dec.push_back(blob[i]);
+  }
+  std::string real = b64url_decode(dec);
+  if (real.compare(0, 4, "http") == 0) return real;
+  return std::string();
+}
+
+// 把引擎的跳转壳还原成目标 URL。两个引擎都把自己的结果包一层：
+//   Google: /url?q=<real>
+//   Bing:   bing.com/ck/a?...&u=a1<base64url>
+// 解不开就返回原值，让后面的 junk/协议检查去处理。
+std::string unwrap_result_url(const std::string& raw) {
+  // Google's /url?q=<real> wrapper.
+  const size_t q = raw.find("/url?q=");
+  if (q != std::string::npos) {
+    std::string rest = raw.substr(q + 7);
+    const size_t amp = rest.find('&');
+    if (amp != std::string::npos) rest = rest.substr(0, amp);
+    if (rest.compare(0, 4, "http") == 0) return rest;
+  }
+  const std::string bing = unwrap_bing_ck(raw);
+  if (!bing.empty()) return bing;
+  return raw;
+}
+
 // Pull every `<a href="...">TITLE</a>` plus the following snippet text out of a
 // result page. Intentionally simple: no DOM, no nesting rules - a result page is
 // a flat sequence of anchors, and the noise between them is what we drop.
@@ -358,22 +443,22 @@ Parsed parse_html(const Config& cfg, const std::string& html) {
     if (h_end == std::string::npos) continue;
     std::string url = tag.substr(h, h_end - h);
     if (url.empty() || url[0] == '#') continue;
+    // HTML 属性里的 `&` 是 `&amp;`。不还原的话带多个查询参数的真实
+    // 链接（微软文档站、备案站都是）会变成带字面 `&amp;` 的死链。
+    url = html_unescape(url);
+    // 先解包再过滤：Bing 的每条结果都是一个 bing.com/ck 壳，把壳当垃圾
+    // 丢掉等于把全部结果丢掉。
+    url = unwrap_result_url(url);
     // Drop the engine's own chrome: navigation, login, "more results".
+    // microsoft.com 不在这里：它是真实站点，之前误杀了它的结果。
     static const char* kJunk[] = {"/preferences", "/accounts", "/policies",
-                                  "javascript:", "bing.com/ck", "microsoft.com",
+                                  "javascript:", "bing.com/ck",
                                   "support.google.com", "google.com/advanced"};
     bool junk = false;
     for (size_t k = 0; k < sizeof(kJunk) / sizeof(kJunk[0]); ++k) {
       if (url.find(kJunk[k]) != std::string::npos) { junk = true; break; }
     }
     if (junk) continue;
-    // Google's /url?q=<real> wrapper.
-    size_t q = url.find("/url?q=");
-    if (q != std::string::npos) {
-      url = url.substr(q + 7);
-      size_t amp = url.find('&');
-      if (amp != std::string::npos) url = url.substr(0, amp);
-    }
     if (url.compare(0, 4, "http") != 0) continue;
     // Title = the anchor's inner text, tags stripped.
     size_t close = html.find("</a>", a_end);

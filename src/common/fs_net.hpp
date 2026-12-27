@@ -26,6 +26,10 @@ struct HttpRequest {
   int timeout_ms = 30000;
   int64_t size_cap = 0;         // 0 = 不限；超限报错
   bool verify_cert = true;      // 证书开关（permissions.md §5）
+  // 跟随 3xx。默认关闭是刻意的：provider 的 API 调用若被 302 到登录页，
+  // 静默返回那页 HTML 比直接报错更难查。抓网页（fetch_url / search_web）
+  // 才是预期会跳转的场景，由调用方打开。
+  bool follow_redirects = false;
   // 预留代理（httplib 不读系统代理 env，见 notes <4>）
   std::string proxy_host;
   int proxy_port = 0;

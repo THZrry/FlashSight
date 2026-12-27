@@ -394,6 +394,8 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
     HttpRequest req;
     req.method = jsonutil::get<std::string>(a, "method", "GET");
     req.url = jsonutil::get<std::string>(a, "url", "");
+    // fetch_url 抓的是网页，3xx 是预期行为（短链接、地区跳转）。
+    req.follow_redirects = true;
     req.timeout_ms = static_cast<int>(jsonutil::get_int(a, "timeoutMs", 30000));
     req.size_cap = jsonutil::get_int(a, "sizeCap", 0);
     // The per-call flag wins; otherwise the GLOBAL 网络 > 校验证书 setting is the
@@ -462,6 +464,8 @@ FsApi::FsApi(const ghc::filesystem::path& root_dir, const Clock* clock, Random* 
     req.method = call.method;
     req.url = call.url;
     req.timeout_ms = 30000;
+    // 抓网页预期会跳转（cn.bing.com 把 www.bing.com 302 到自己）。
+    req.follow_redirects = true;
     if (self_search->settings_) {
       Json v = self_search->settings_->get_value(kKeyPermNetworkVerifyCert, Json(true));
       if (v.is_boolean()) req.verify_cert = v.get<bool>();
