@@ -244,3 +244,76 @@ FS_TEST(css_no_undefined_tokens) {
     pos = e;
   }
 }
+
+// --border-w is a real token: base.css must READ it, not hard-code 1px.
+// Three themes declare it and it was dead for a while (nobody read it), which
+// is why Modern's "no boxes" had to be patched with five literal `border: 0`
+// rules and still left every button and input bordered.
+FS_TEST(css_border_width_token_is_used) {
+  std::string base = strip_comments(css("base.css"));
+  if (base.empty()) return;
+  EXPECT_TRUE(base.find("var(--border-w") != std::string::npos);
+  // The structural hairlines must go through it, not stay literal 1px.
+  EXPECT_TRUE(base.find("border-right: var(--border-w") != std::string::npos);
+  EXPECT_TRUE(base.find("border-bottom: var(--border-w") != std::string::npos);
+  // ...and the token is defined in the classic theme (the unset default).
+  std::string classic = strip_comments(css("theme-classic.css"));
+  EXPECT_TRUE(declares(classic, "--border-w"));
+}
+
+// Material must not style `.nav-row`: it is the flex CONTAINER that wraps the
+// whole nav column (base.css), not a sidebar row. Giving it the row padding
+// indented the entire content area - the "Material 侧边模式左边有多余留空" report.
+FS_TEST(css_material_does_not_style_the_nav_row_container) {
+  std::string mat = strip_comments(css("theme-material.css"));
+  if (mat.empty()) return;
+  EXPECT_TRUE(mat.find(".nav-row") == std::string::npos);
+  // The rows themselves are still styled.
+  EXPECT_TRUE(mat.find(".nav-session") != std::string::npos);
+}
+
+// Modern's --hover must be a neutral wash, not the accent: the style promises a
+// monochrome surface where the accent marks ONE thing, and an accent-tinted
+// --hover painted a coloured rectangle on every row in the app.
+FS_TEST(css_modern_hover_is_not_accent_tinted) {
+  std::string mod = strip_comments(css("theme-modern.css"));
+  if (mod.empty()) return;
+  size_t pos = 0;
+  int seen = 0;
+  while ((pos = mod.find("--hover:", pos)) != std::string::npos) {
+    size_t end = mod.find(';', pos);
+    ASSERT_TRUE(end != std::string::npos);
+    std::string value = mod.substr(pos, end - pos);
+    EXPECT_TRUE(value.find("var(--accent)") == std::string::npos);
+    ++seen;
+    pos = end;
+  }
+  EXPECT_TRUE(seen >= 2);  // light + dark
+  // The process heads have no background at rest, so hover must not add one.
+  size_t at = mod.find(".think-head:hover");
+  ASSERT_TRUE(at != std::string::npos);
+  size_t body_end = mod.find('}', at);
+  ASSERT_TRUE(body_end != std::string::npos);
+  std::string body = mod.substr(at, body_end - at);
+  EXPECT_TRUE(body.find("background") == std::string::npos);
+}
+
+// Material's code ground must differ from the page ground, and code text must
+// not be the body text colour: at equal values inline code and the JSON body
+// read as plain text with a stray border, which is the "Material 代码文字颜色
+// 不行" report. The --code-text-base override is gone; tokens.css owns it.
+FS_TEST(css_material_code_has_its_own_ground_and_text) {
+  std::string mat = strip_comments(css("theme-material.css"));
+  if (mat.empty()) return;
+  EXPECT_TRUE(mat.find("--code-text-base") == std::string::npos);
+  EXPECT_TRUE(mat.find("--code-bg-base:") != std::string::npos);
+  // The header strip and the gutter share the block's ground - one surface per
+  // card, not two backgrounds with a border between them.
+  size_t at = mat.find(".code-head,");
+  ASSERT_TRUE(at != std::string::npos);
+  size_t body_end = mat.find('}', at);
+  ASSERT_TRUE(body_end != std::string::npos);
+  std::string body = mat.substr(at, body_end - at);
+  EXPECT_TRUE(body.find("background: var(--code-bg)") != std::string::npos);
+  EXPECT_TRUE(body.find("var(--panel-3)") == std::string::npos);
+}

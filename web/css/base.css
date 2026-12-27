@@ -195,13 +195,13 @@ html, body {
   display: flex; flex-direction: column;
   min-height: 0;
   background: var(--panel);
-  border-right: 1px solid var(--border);
+  border-right: var(--border-w, 1px) solid var(--border);
   overflow: hidden;
 }
 .nav-head {
   flex: none; display: flex; align-items: center; gap: 4px;
   height: 40px; padding: 0 6px 0 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .nav-title { font-weight: 600; font-size: 12.5px; }
 /* 主页入口：左栏没有标签条，主页必须能从导航进去 */
@@ -266,6 +266,7 @@ html, body {
 .nav-session-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .nav-dot {
   flex: none; width: 6px; height: 6px; border-radius: 50%;
+  /* NOT --border-w: a dot with no outline is invisible in the idle state. */
   border: 1px solid var(--border-strong);
   box-sizing: border-box;
 }
@@ -281,13 +282,13 @@ html, body {
 .nav-empty { padding: 3px 8px 3px 30px; color: var(--text-faint); font-size: 12px; }
 .nav-foot {
   flex: none; display: flex; align-items: center; gap: 4px;
-  padding: 8px; border-top: 1px solid var(--border);
+  padding: 8px; border-top: var(--border-w, 1px) solid var(--border);
 }
 .nav-foot .btn { flex: 1; }
 .nav-splitter {
   flex: none; width: 5px;
   cursor: col-resize;
-  border-right: 1px solid var(--border);
+  border-right: var(--border-w, 1px) solid var(--border);
   transition: background .12s ease;
 }
 .nav-splitter:hover, .nav-splitter:active { background: var(--accent-soft); }
@@ -297,7 +298,7 @@ html, body {
   gap: 2px;
   padding-top: 8px;
   background: var(--panel);
-  border-right: 1px solid var(--border);
+  border-right: var(--border-w, 1px) solid var(--border);
 }
 /* Entries that stay usable when the rail is collapsed: expand (top) and a
    bottom group of settings / open-project-folder / new-session. The disabled
@@ -318,7 +319,7 @@ html, body {
   align-items: stretch;
   width: 190px; height: 100vh;
   border-bottom: none;
-  border-right: 1px solid var(--border);
+  border-right: var(--border-w, 1px) solid var(--border);
   padding: 8px 6px;
   overflow-x: hidden;
   overflow-y: auto;
@@ -334,7 +335,7 @@ html, body {
 }
 :root[data-tabs="left"] .tabs .tab.add {
   justify-content: center;
-  border: 1px dashed var(--border-strong);
+  border: var(--border-w, 1px) dashed var(--border-strong);
   margin-top: 4px;
 }
 :root[data-tabs="left"] .page { min-width: 0; }
@@ -346,7 +347,7 @@ html, body {
   gap: 2px;
   height: var(--topbar-h);
   background: var(--panel);
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   padding: 0 8px;
   flex: none;
   user-select: none;
@@ -439,7 +440,7 @@ html, body {
   transform: rotate(-1.5deg) scale(1.02);
   box-shadow: var(--shadow-2);
   background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
 }
 
 /* ---- 搜索页（主页第三个入口 + 新建页的搜索框）---- */
@@ -454,7 +455,7 @@ html, body {
 .search-results {
   width: min(680px, 100%);
   display: flex; flex-direction: column;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   /* auto, not hidden: a query can match more rows than fit, and `hidden`
@@ -467,7 +468,7 @@ html, body {
 .search-row {
   display: flex; align-items: center; gap: 10px;
   padding: 9px 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   cursor: pointer;
   flex: none;
 }
@@ -567,7 +568,7 @@ html, body {
   flex: none;
   display: flex; flex-direction: column; gap: 4px;
   padding: 18px 26px 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .new-title { font-size: 16px; font-weight: 600; }
 .new-acts { display: flex; gap: 8px; margin-top: 8px; }
@@ -578,7 +579,7 @@ html, body {
   align-items: center;
   gap: 8px;
   padding: 10px 16px;
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
   background: var(--panel);
 }
 
@@ -596,7 +597,7 @@ html, body {
   margin-top: 22px;
 }
 .explore-sec {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
   overflow: hidden;
@@ -605,14 +606,14 @@ html, body {
   display: flex; align-items: center; gap: 8px;
   padding: 8px 12px;
   background: var(--panel-2);
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   font-weight: 600; font-size: 13px;
 }
 .explore-sec-head .fa { color: var(--text-faint); font-size: 12px; }
 .explore-row {
   display: flex; align-items: center; gap: 9px;
   padding: 7px 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   font-size: 12.5px;
 }
 .explore-row:last-child { border-bottom: none; }
@@ -639,7 +640,7 @@ html, body {
   flex: none;
   grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr);
   grid-template-areas: "info sessions";
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: calc(var(--radius) + 2px);
   background: var(--panel-2);
   overflow: hidden;
@@ -709,7 +710,7 @@ html, body {
 /* sessions area: the dominant part of the card */
 .proj-right {
   grid-area: sessions;
-  border-left: 1px solid var(--border);
+  border-left: var(--border-w, 1px) solid var(--border);
   background: var(--panel);
   display: flex; flex-direction: column;
   min-height: 108px;
@@ -730,7 +731,7 @@ html, body {
 }
 .prh-count {
   min-width: 18px; text-align: center; font-size: 12px;
-  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  border: var(--border-w, 1px) solid var(--border-strong); border-radius: var(--radius-sm);
   padding: 0 5px; color: var(--text-faint);
 }
 .prh-toggle { font-size: 12px; color: var(--text-faint); }
@@ -746,7 +747,7 @@ html, body {
   flex: 0 0 32px;
   min-height: 32px;
   padding: 0 14px;
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
   cursor: pointer;
   font-size: 12.5px;
   box-sizing: border-box;
@@ -761,6 +762,7 @@ html, body {
    spinner = running, hollow = idle. */
 .ps-dot {
   flex: none; width: 7px; height: 7px; border-radius: 50%;
+  /* NOT --border-w: same reason as .nav-dot. */
   border: 1px solid var(--border-strong);
   box-sizing: border-box;
 }
@@ -851,14 +853,14 @@ html, body {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "info" "sessions";
   }
-  .proj-right { border-left: none; border-top: 1px solid var(--border); }
+  .proj-right { border-left: none; border-top: var(--border-w, 1px) solid var(--border); }
 }
 
 /* usage page */
 .usage-page { flex: 1; display: flex; min-height: 0; }
 .usage-scopes {
   width: 200px; flex: none;
-  border-right: 1px solid var(--border);
+  border-right: var(--border-w, 1px) solid var(--border);
   background: var(--panel);
   overflow: auto;
   padding: 6px;
@@ -890,7 +892,7 @@ html, body {
 .usage-head {
   display: flex; flex-wrap: wrap; gap: 18px 28px;
   padding: 10px 14px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
 }
@@ -907,7 +909,7 @@ html, body {
 .chart-row { display: flex; gap: 14px; }
 .chart {
   flex: 1;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   padding: 12px;
@@ -924,7 +926,7 @@ html, body {
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
 .usage-chart {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   padding: 12px;
@@ -945,7 +947,7 @@ html, body {
   height: 132px;
   margin-top: 12px;
   padding-bottom: 1px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .bar {
   flex: 1 1 0; min-width: 3px;
@@ -984,7 +986,7 @@ html, body {
   /* NO horizontal/vertical padding: the cards must line up with the table above
      (the 12px inset made the whole block look "小一圈"). */
   padding: 12px 0 0;
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
 }
 .usage-balances .chart-head { margin-bottom: 2px; }
 .bal-row {
@@ -992,7 +994,7 @@ html, body {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 12px;
   padding: 8px 11px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   animation: anim-list .16s cubic-bezier(.22,.61,.36,1) backwards;
@@ -1067,7 +1069,7 @@ html, body {
 @keyframes donut-in { from { transform: scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
 table.stat-table { border-collapse: collapse; width: 100%; background: var(--panel-2); }
 table.stat-table th, table.stat-table td {
-  border: 1px solid var(--border); padding: 5px 10px; text-align: left;
+  border: var(--border-w, 1px) solid var(--border); padding: 5px 10px; text-align: left;
 }
 table.stat-table th { background: var(--panel); color: var(--text-dim); font-weight: 600; }
 
@@ -1077,7 +1079,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   flex: none;
   display: flex; align-items: center; gap: 14px;
   padding: 8px 14px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   background: var(--panel);
 }
 .bar-group { display: flex; align-items: center; gap: 6px; }
@@ -1148,7 +1150,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .msg.user .bubble {
   max-width: 72%;
   background: var(--accent-soft);
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   /* The tail corner is the TOP-right one on a right-aligned bubble: the message
      reads from the top, so that is where it "points". A square bottom-right
      corner made every bubble look like it was hanging off the next one. */
@@ -1212,7 +1214,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .interrupt-bar {
   display: flex; align-items: center; gap: 8px;
   padding: 6px 10px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-left: 3px solid var(--warn-text);
   border-radius: var(--radius-sm);
   background: var(--warn-bg);
@@ -1244,7 +1246,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .mini-btn {
   font-family: var(--font); font-size: 12px;
   padding: 1px 8px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   color: var(--text-dim);
@@ -1256,7 +1258,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
    answer. It sits ABOVE the article text because that is the order it was
    produced in. */
 .think-block {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
   margin-bottom: 12px;
@@ -1333,7 +1335,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .article blockquote.callout-warn .callout-head,
 .article blockquote.callout-caution .callout-head { color: var(--caution-text); }
 .article hr.md-hr {
-  border: none; border-top: 1px solid var(--border);
+  border: none; border-top: var(--border-w, 1px) solid var(--border);
   margin: 14px 0;
 }
 /* tables: a bordered grid with a shaded header. The transcript is where data
@@ -1366,6 +1368,8 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 }
 .article table.md-table th,
 .article table.md-table td {
+  /* NOT --border-w: a table with no grid at all is unreadable, and Modern's
+     alternating row tint is nearly the same as its page colour. */
   border: 1px solid var(--border);
   padding: 4px 8px;
   text-align: left;
@@ -1388,7 +1392,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .article a.md-link:hover { border-bottom-color: var(--accent); }
 .article code.inline {
   font-family: var(--mono); font-size: 12.5px;
-  background: var(--hover); border: 1px solid var(--border);
+  background: var(--hover); border: var(--border-w, 1px) solid var(--border);
   border-radius: 3px; padding: 0 4px;
 }
 /* ---- code block: language label + line numbers + copy ----
@@ -1396,7 +1400,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
    away, so it gets a header and a gutter. The numbers are real elements (a CSS
    counter would number WRAPPED visual lines, which is not what a line is). */
 .code-wrap {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--code-bg);
   margin: 0 0 10px;
@@ -1406,7 +1410,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   display: flex; align-items: center; gap: 8px;
   padding: 4px 8px 4px 10px;
   background: var(--panel);
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .code-lang {
   font-family: var(--mono); font-size: 12px;
@@ -1422,7 +1426,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   font-family: var(--mono); font-size: 12px; line-height: 1.55;
   color: var(--text-faint);
   background: var(--panel);
-  border-right: 1px solid var(--border);
+  border-right: var(--border-w, 1px) solid var(--border);
   white-space: pre;
   user-select: none;
 }
@@ -1481,7 +1485,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 
 /* ---- 工作过程: one folded group per turn (reasoning + tool calls) ---- */
 .work-block {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
   margin: 0 0 10px;
@@ -1504,7 +1508,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .work-dur, .work-time { font-size: 12px; font-family: var(--mono); }
 .work-body {
   padding: 2px 10px 10px;
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
   /* NO height cap. Every cap tried (10 lines, 28em, 78vh) made the fold harder to
      use: a long run always exceeded it, so reading meant scrolling a small inner
      box inside the page's own scroll. The fold now grows with its content and the
@@ -1561,7 +1565,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
      transcript's own scroll moves it now. */
   max-height: none;
   overflow: visible;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius-sm);
 }
 /* a nested tool block must not draw a second outer frame */
@@ -1569,7 +1573,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 
 /* foldable tool/flow blocks */
 .tool-block {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
   margin-top: 8px;
@@ -1600,7 +1604,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .tb-label {
   padding: 7px 10px 3px;
   background: var(--code-bg);
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
   font-size: 12px; letter-spacing: .05em; text-transform: uppercase;
   color: var(--text-faint);
 }
@@ -1610,7 +1614,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   background: var(--code-bg); color: var(--code-text);
   font-family: var(--mono); font-size: 12px;
   /* No top border when a label sits above it; a lone body keeps one. */
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
   /* Uncapped vertically: the page scrolls. No `overscroll-behavior: contain`
      here: with nothing to scroll vertically this body swallowed the wheel - the
      pointer sat over a tool result and NOTHING moved, neither the block nor the
@@ -1652,7 +1656,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .turn-error {
   display: flex; align-items: flex-start; gap: 8px;
   margin-top: 8px; padding: 7px 10px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-left: 3px solid var(--err);
   border-radius: var(--radius-sm);
   background: var(--panel);
@@ -1668,7 +1672,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .turn-stop {
   display: flex; align-items: flex-start; gap: 8px;
   margin-top: 8px; padding: 6px 10px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-left: 3px solid var(--text-faint);
   border-radius: var(--radius-sm);
   background: var(--panel);
@@ -1689,7 +1693,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 /* side panel: free-form tabs */
 .side-panel {
   width: 360px; flex: none;
-  border-left: 1px solid var(--border);
+  border-left: var(--border-w, 1px) solid var(--border);
   background: var(--panel);
   display: flex; flex-direction: column;
   min-height: 0;
@@ -1725,7 +1729,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   position: relative;
   cursor: col-resize;
   background: transparent;
-  border-left: 1px solid var(--border);
+  border-left: var(--border-w, 1px) solid var(--border);
   transition: background .12s ease;
 }
 .side-splitter:hover, .side-splitter:active { background: var(--accent-soft); }
@@ -1738,7 +1742,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   transform: translate(-50%, -50%);
   width: 22px; height: 44px;
   display: flex; align-items: center; justify-content: center;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--panel-2);
   color: var(--text-dim);
@@ -1756,7 +1760,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .panel-tabs {
   display: flex; flex-wrap: wrap; align-items: center; gap: 3px;
   padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   background: var(--panel);
   flex: none;
   /* Dragging a tab must not paint a text selection over the strip: mousedown is
@@ -1837,7 +1841,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   text-align: right;
   font-family: var(--mono); font-size: 12px; line-height: 1.55;
   color: var(--text-faint);
-  border-right: 1px solid var(--border);
+  border-right: var(--border-w, 1px) solid var(--border);
   background: var(--panel);
   white-space: pre;
   user-select: none;
@@ -1874,7 +1878,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   display: flex; align-items: flex-start; justify-content: center;
   overflow: auto; padding: 8px;
   background: var(--panel-2);
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
 }
 .file-preview-img {
@@ -1893,7 +1897,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .git-head {
   display: flex; align-items: center; gap: 6px;
   padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   font-size: 12.5px;
 }
 .git-head .fa { color: var(--text-faint); font-size: 12px; }
@@ -1903,9 +1907,9 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .git-op {
   padding: 4px 8px; font-size: 12px;
   background: var(--warn-bg); color: var(--warn-text);
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
-.git-section { border-bottom: 1px solid var(--border); }
+.git-section { border-bottom: var(--border-w, 1px) solid var(--border); }
 .git-section-head {
   display: flex; align-items: center; gap: 6px;
   padding: 4px 8px;
@@ -1939,7 +1943,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .git-diff-head {
   display: flex; align-items: center; gap: 6px;
   padding: 4px 8px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   font-size: 12px;
 }
 .git-diff-path {
@@ -1952,19 +1956,19 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   /* The panel body is a scrolling flex column; a diff must not push the commit
      box off screen, so it gets its own bounded scroller. */
   max-height: 320px; overflow: auto;
-  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  border: var(--border-w, 1px) solid var(--border); border-radius: var(--radius-sm);
   background: var(--code-bg); color: var(--code-text);
   font-family: var(--mono); font-size: 12px; line-height: 1.5;
   white-space: pre;
 }
-.git-commit { padding: 8px; border-top: 1px solid var(--border); }
+.git-commit { padding: 8px; border-top: var(--border-w, 1px) solid var(--border); }
 .git-commit textarea { min-height: 54px; }
 .git-commit-acts { display: flex; justify-content: flex-end; margin-top: 6px; }
 
 /* git view switch: changes / history / branches */
 .git-views {
   display: flex; gap: 2px; padding: 4px 8px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .git-view-btn {
   padding: 2px 10px; border: none; background: transparent;
@@ -1994,7 +1998,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .git-head-pre {
   margin: 0; padding: 8px 10px;
   max-height: 260px; overflow: auto;
-  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  border: var(--border-w, 1px) solid var(--border); border-radius: var(--radius-sm);
   background: var(--code-bg); color: var(--code-text);
   font-family: var(--mono); font-size: 12px; line-height: 1.5;
   white-space: pre;
@@ -2002,7 +2006,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 
 /* side panel: workflows */
 .wf-run {
-  border: 1px solid var(--border); border-radius: var(--radius);
+  border: var(--border-w, 1px) solid var(--border); border-radius: var(--radius);
   background: var(--panel-2); margin-bottom: 8px; overflow: hidden;
 }
 /* A proposal is the thing you must ACT on: it gets the accent edge so it reads
@@ -2020,7 +2024,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .wf-run-head {
   display: flex; align-items: center; gap: 8px;
   padding: 6px 8px; font-size: 12.5px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .wf-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-faint); }
 .wf-dot.ok { background: var(--ok); }
@@ -2045,7 +2049,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .wf-def {
   display: flex; align-items: center; gap: 8px;
   padding: 6px 8px; font-size: 12.5px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .wf-def-name { font-family: var(--mono); font-size: 12px; }
 .wf-def-steps { font-size: 12px; }
@@ -2084,7 +2088,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   display: flex; flex-direction: column; gap: 2px;
   padding: 6px 8px; border-radius: var(--radius-sm);
   background: var(--panel-2);
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
 }
 /* A call row is ONE line: icon, name, summary. The list is scanned, not read. */
 .call-row {
@@ -2110,7 +2114,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 
 /* subagent cards */
 .subagent-card {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   padding: 9px 11px;
@@ -2151,7 +2155,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .sa-history-toggle {
   display: flex; align-items: center; gap: 6px;
   margin-top: 8px; padding-top: 7px;
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
   font-size: 12px; color: var(--text-dim);
   cursor: pointer;
   user-select: none;
@@ -2161,7 +2165,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .sa-history {
   margin-top: 6px;
   max-height: 280px; overflow: auto;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--panel);
   padding: 4px 0;
@@ -2170,7 +2174,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   display: flex; gap: 8px;
   padding: 3px 9px;
   font-size: 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .sa-hline:last-child { border-bottom: none; }
 .sa-hrole {
@@ -2212,7 +2216,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 }
 .sap-meta { font-size: 12px; margin-top: 6px; }
 .sap-msg {
-  margin: 7px 0; border: 1px solid var(--border);
+  margin: 7px 0; border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius-sm); background: var(--panel);
   overflow: hidden;
   /* flex: none is REQUIRED, not cosmetic. `.side-body` is a flex column and its
@@ -2237,7 +2241,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .sap-role {
   font-size: 12px; text-transform: uppercase; letter-spacing: .04em;
   color: var(--text-faint);
-  padding: 4px 9px; border-bottom: 1px solid var(--border);
+  padding: 4px 9px; border-bottom: var(--border-w, 1px) solid var(--border);
 }
 /* The transcript body is shown WHOLE - this panel exists because the sidebar card
    could not show it. The side panel itself scrolls. */
@@ -2303,7 +2307,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   margin: 8px -10px -10px;   /* bleed to the panel edges: it is a composer, not a row */
   padding: 10px 10px 10px;
   background: var(--panel);
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
 }
 /* Same shape as the main composer: a bordered box holding the textarea, with the
    send control beside it. A bare textarea + icon button in the sidebar read as
@@ -2313,7 +2317,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   flex: 1 1 auto; min-width: 0; font-size: 12.5px;
   min-height: 40px; max-height: 160px; resize: none;
   padding: 7px 9px;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--panel-2);
   line-height: 1.5;
@@ -2326,7 +2330,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   flex: none;
   width: 30px; height: 30px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   background: var(--panel-2);
   color: var(--text-dim);
 }
@@ -2399,7 +2403,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
      queue grows until it pushes the composer out of the window ("顶出去"). */
   max-height: min(220px, 32vh);
   overflow-y: auto;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: 10px;
   background: var(--panel);
   padding: 6px 10px;
@@ -2411,7 +2415,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   align-items: flex-start;
   gap: 6px;
   padding: 3px 0;
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
 }
 .steer-q-kind {
   flex: none;
@@ -2436,7 +2440,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   width: 100%;
   max-width: calc(var(--col-max, 50%) - 22px);
   margin: 0 auto 12px;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--panel-2);
   padding: 8px 12px;
@@ -2470,7 +2474,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .ask-option {
   display: flex; align-items: center; gap: 8px;
   padding: 6px 10px; border-radius: var(--radius-sm, 4px);
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   background: var(--panel);
   cursor: pointer;
   transition: background .1s ease, border-color .1s ease;
@@ -2494,7 +2498,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .ask-custom-wrap { padding: 0 0 2px 26px; }
 .ask-custom-wrap input.text-input {
   width: 100%; box-sizing: border-box;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   background: var(--panel); border-radius: var(--radius-sm, 4px);
   padding: 5px 8px; font-size: 13px; color: var(--text);
 }
@@ -2548,7 +2552,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   display: inline-flex; align-items: center; gap: 5px;
   max-width: 220px;
   padding: 2px 2px 2px 7px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--panel);
   font-size: 12px;
@@ -2565,7 +2569,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .composer-schedule {
   display: flex; align-items: center; gap: 6px;
   padding: 4px 6px 4px 8px;
-  border: 1px dashed var(--border-strong);
+  border: var(--border-w, 1px) dashed var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--panel);
   font-size: 12px;
@@ -2712,7 +2716,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   left: 0; right: 0; bottom: calc(100% + 6px);
   z-index: 42;
   background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--pop);
   display: flex; flex-direction: column;
@@ -2739,7 +2743,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   left: 0; right: 0; bottom: calc(100% + 6px);
   z-index: 41;
   background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--pop);
   display: flex; flex-direction: column;
@@ -2768,7 +2772,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   z-index: 41;
   min-width: 260px;
   background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--pop);
   padding: 4px;
@@ -2794,7 +2798,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
    不同产品里的东西。 */
 .pref-menu { min-width: 300px; gap: 2px; }
 .pref-axis { padding: 4px 6px; border-radius: var(--radius); }
-.pref-axis + .pref-axis { border-top: 1px solid var(--border); }
+.pref-axis + .pref-axis { border-top: var(--border-w, 1px) solid var(--border); }
 .pref-axis-title {
   display: flex; align-items: center; gap: 7px;
   padding: 4px 4px 6px;
@@ -2820,6 +2824,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 /* RadioButton 的圆点：空心圈，选中时中心填实。 */
 .pref-dot {
   flex: none; width: 11px; height: 11px; border-radius: 50%;
+  /* NOT --border-w: the ring IS the control. */
   border: 1px solid var(--border-strong);
   display: inline-flex; align-items: center; justify-content: center;
   box-sizing: border-box;
@@ -2831,7 +2836,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 }
 .pref-hint {
   font-size: 12px; padding: 6px 8px 2px;
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
   margin-top: 4px;
 }
 
@@ -2845,7 +2850,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   z-index: 41;
   min-width: 132px;
   background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--pop);
   display: flex; flex-direction: column;
@@ -2868,7 +2873,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   flex: none;
   background: #17171a;
   color: #d8d8d8;
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
   font-family: var(--mono);
   font-size: 12px;
   display: flex; flex-direction: column; min-height: 0;
@@ -3048,7 +3053,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   position: absolute; inset: 0;
   z-index: 30;
   background: var(--panel);
-  border-left: 1px solid var(--border);
+  border-left: var(--border-w, 1px) solid var(--border);
   padding: 12px;
   overflow: auto;
   display: flex; flex-direction: column; gap: 10px;
@@ -3059,7 +3064,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   grid-template-columns: 1fr;
 }
 .side-add-card {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   padding: 9px 11px;
@@ -3073,7 +3078,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .side-add-tag {
   display: inline-block; margin-top: 5px;
   font-size: 12px; color: var(--text-faint);
-  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  border: var(--border-w, 1px) solid var(--border-strong); border-radius: var(--radius-sm);
   padding: 0 5px;
 }
 .side-add-acts { display: flex; gap: 8px; margin-top: auto; padding-top: 6px; }
@@ -3144,14 +3149,14 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   flex: none;
   display: flex; align-items: center; gap: 8px;
   padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   background: var(--panel);
 }
 .settings-head-title { font-size: 15px; font-weight: 600; }
 .settings-cols { flex: 1; display: flex; min-height: 0; }
 .settings-nav {
   width: 230px; flex: none;
-  border-right: 1px solid var(--border);
+  border-right: var(--border-w, 1px) solid var(--border);
   background: var(--panel);
   padding: 10px 8px;
   overflow: auto;
@@ -3218,7 +3223,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .settings-row {
   display: flex; align-items: center; gap: 14px;
   padding: 9px 0;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .sr-name { width: 130px; font-family: var(--mono); }
 .provider-list { margin-bottom: 16px; }
@@ -3228,7 +3233,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .about-intro {
   display: flex; flex-direction: column; gap: 4px;
   padding: 4px 0 14px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   margin-bottom: 14px;
 }
 .about-name { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
@@ -3243,11 +3248,11 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   text-align: left; font-weight: 600;
   color: var(--text-dim);
   padding: 6px 10px 6px 0;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .about-tp td {
   padding: 5px 10px 5px 0;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   vertical-align: top;
 }
 .about-tp td:first-child { font-family: var(--mono); white-space: nowrap; }
@@ -3287,7 +3292,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 }
 .style-card {
   padding: 12px 14px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   cursor: pointer;
@@ -3307,7 +3312,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .palette-swatch {
   display: flex; align-items: center; gap: 8px;
   padding: 7px 12px 7px 9px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   cursor: pointer;
@@ -3353,14 +3358,14 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .pv-two { display: flex; gap: 18px; align-items: flex-start; }
 .pv-list {
   width: 260px; flex: none;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
   overflow: hidden;
 }
 .pv-list-head {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 12px; border-bottom: 1px solid var(--border);
+  padding: 10px 12px; border-bottom: var(--border-w, 1px) solid var(--border);
 }
 .pv-list-title { font-weight: 600; }
 .pv-empty { padding: 14px 12px; color: var(--text-faint); font-size: 12.5px; }
@@ -3370,7 +3375,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   column-gap: 10px;
   align-items: center;
   padding: 9px 12px; cursor: pointer;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
 }
 /* The brand mark sits in the gutter and spans the three text rows; a letter is
    the fallback for a gateway we have no logo for (never an empty square). */
@@ -3417,7 +3422,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .md-list {
   display: flex; flex-direction: column; gap: 1px;
   max-height: 300px; overflow: auto;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius-sm);
   padding: 2px;
 }
@@ -3433,7 +3438,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
    clickable on its own and must not look like the row's own selection. */
 .md-en {
   flex: none; width: 9px; height: 9px; border-radius: 50%;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   background: transparent; cursor: pointer;
 }
 .md-en.on { background: var(--ok); border-color: transparent; }
@@ -3449,7 +3454,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .md-bulk {
   display: flex; align-items: center; gap: 4px;
   padding: 4px 2px 6px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   margin-bottom: 6px;
 }
 .md-bulk .btn { height: 24px; padding: 0 8px; font-size: 12px; }
@@ -3474,7 +3479,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 /* ---- MCP / Skill 卡片 ---- */
 .mcp-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .mcp-card {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
   padding: 10px 12px;
@@ -3492,7 +3497,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 
 /* ---- 长期记忆：便签（模型自己写的提醒，不是用户维护的 KV 表）---- */
 .note-card {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-left: 3px solid var(--accent);
   border-radius: var(--radius);
   background: var(--panel);
@@ -3509,7 +3514,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .choice {
   display: flex; align-items: center; gap: 10px;
   padding: 8px 12px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
   cursor: pointer;
@@ -3525,7 +3530,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .choice-mark { color: var(--accent); font-size: 12px; }
 .md-tag {
   flex: none; font-size: 12px; color: var(--text-dim);
-  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  border: var(--border-w, 1px) solid var(--border); border-radius: var(--radius-sm);
   padding: 0 4px;
 }
 /* Row actions stay hidden until hover: a list of 40 models must not read as 80
@@ -3534,7 +3539,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .md-row:hover .md-acts, .md-row.active .md-acts { display: inline-flex; }
 .md-adv {
   margin-top: 14px; padding-top: 12px;
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w, 1px) solid var(--border);
 }
 .md-adv-title { font-weight: 600; margin-bottom: 10px; }
 
@@ -3543,7 +3548,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   display: inline-flex; align-items: center; gap: 6px;
   height: 28px; max-width: 180px;
   padding: 0 8px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   color: var(--text); font: inherit; font-size: 12px;
@@ -3589,7 +3594,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   height: min(480px, 64vh);
   display: flex; flex-direction: column;
   background: var(--panel);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--pop);
   overflow: hidden;
@@ -3601,7 +3606,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .model-field .model-picker { right: auto; left: 0; }
 .mp-head {
   display: flex; align-items: center; gap: 10px;
-  padding: 10px 12px; border-bottom: 1px solid var(--border);
+  padding: 10px 12px; border-bottom: var(--border-w, 1px) solid var(--border);
   flex-wrap: wrap; min-width: 0; row-gap: 6px;
 }
 .mp-title { font-weight: 600; flex: none; }
@@ -3631,7 +3636,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .mp-cols { flex: 1; display: flex; min-height: 0; }
 .mp-providers {
   width: 300px; flex: none; overflow: auto;
-  border-right: 1px solid var(--border);
+  border-right: var(--border-w, 1px) solid var(--border);
   padding: 6px;
 }
 .mp-prov {
@@ -3702,7 +3707,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 }
 .pv-tpl {
   display: flex; align-items: flex-start; gap: 10px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   padding: 10px 12px;
@@ -3757,7 +3762,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .pv-body-field .text-area { width: 100%; min-height: 96px; font-family: var(--mono); font-size: 12px; }
 .pv-status {
   margin-top: 12px; padding: 8px 12px;
-  border: 1px solid var(--border); border-radius: var(--radius);
+  border: var(--border-w, 1px) solid var(--border); border-radius: var(--radius);
   background: var(--panel); font-size: 12.5px; color: var(--text-dim);
 }
 .pv-models-head { margin-top: 14px; }
@@ -3765,13 +3770,13 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .pv-models { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .pv-model {
   font-family: var(--mono); font-size: 12px;
-  border: 1px solid var(--border); border-radius: var(--radius);
+  border: var(--border-w, 1px) solid var(--border); border-radius: var(--radius);
   padding: 1px 7px; background: var(--panel);
 }
 /* provider form: back link + collapsible 高级 section */
 .pv-back { margin-bottom: 10px; }
 .pv-advanced {
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
   margin-top: 12px;
@@ -3784,7 +3789,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 }
 .pv-adv-head:hover { background: var(--hover); color: var(--text); }
 .pv-adv-caret { width: 12px; text-align: center; }
-.pv-adv-body { padding: 4px 12px 12px; border-top: 1px solid var(--border); }
+.pv-adv-body { padding: 4px 12px 12px; border-top: var(--border-w, 1px) solid var(--border); }
 
 /* ============================ controls ============================
    A desktop control set, not a GTK form. The differences that matter:
@@ -3799,7 +3804,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   font-size: 13px;
   font-weight: 500;
   padding: 6px 13px;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--panel-2);
   color: var(--text);
@@ -3856,7 +3861,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   display: flex;
   align-items: stretch;
   background: var(--panel);
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -3905,7 +3910,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   display: flex;
   align-items: stretch;
   background: var(--panel);
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -3913,7 +3918,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   flex: none;
   width: var(--drag-handle-w);
   padding: 0 12px;
-  border-right: 1px solid var(--border);
+  border-right: var(--border-w, 1px) solid var(--border);
 }
 .topbar .tabs {
   /* Content-sized, so the blank area after the tabs belongs to the new drag
@@ -3940,13 +3945,13 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   width: auto;
   border-right: 0;
 }
-.settings-chrome .chrome-back { border-right: 1px solid var(--border); }
+.settings-chrome .chrome-back { border-right: var(--border-w, 1px) solid var(--border); }
 
 input.text-input, input.search-input, select.select, textarea.text-area {
   font-family: var(--font);
   font-size: 13px;
   padding: 6px 9px;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--panel-2);
   color: var(--text);
@@ -3977,7 +3982,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
 .toggle {
   position: relative;
   width: 34px; height: 19px;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: 5px;
   background: var(--panel-3);
   cursor: pointer;
@@ -3997,7 +4002,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
 
 .search-box {
   display: flex; align-items: center; gap: 7px;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--panel-2);
   padding: 0 10px;
@@ -4039,13 +4044,13 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
   font-size: 13px; font-weight: 600;
   margin: 0 0 14px;
   padding-bottom: 7px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w, 1px) solid var(--border);
   color: var(--text);
 }
 
 .badge {
   display: inline-block; min-width: 18px; text-align: center; font-size: 12px;
-  padding: 0 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  padding: 0 6px; border: var(--border-w, 1px) solid var(--border-strong); border-radius: var(--radius-sm);
   background: var(--panel-3); color: var(--text-dim);
 }
 .spinner {
@@ -4056,7 +4061,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .progress {
-  height: 8px; border: 1px solid var(--border); border-radius: var(--radius);
+  height: 8px; border: var(--border-w, 1px) solid var(--border); border-radius: var(--radius);
   background: var(--panel); overflow: hidden;
 }
 .progress-bar { height: 100%; background: var(--accent); transition: width .2s ease; }
@@ -4087,7 +4092,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
   min-width: 260px;
   padding: 22px 24px;
   background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--pop);
 }
@@ -4096,7 +4101,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
 .auth-input {
   font-family: var(--font); font-size: 13px;
   padding: 7px 9px;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--panel);
   color: var(--text);
@@ -4131,7 +4136,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
   min-width: 168px; max-width: 260px;
   padding: 4px;
   background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--pop);
   pointer-events: auto;
@@ -4162,7 +4167,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
 }
 .modal-box {
   background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: 6px;
   box-shadow: var(--pop);
   padding: 16px 18px;
@@ -4175,7 +4180,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
   position: fixed; left: 50%; bottom: 28px;
   transform: translateX(-50%);
   background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--pop);
   padding: 7px 16px;
@@ -4185,7 +4190,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
 .menu {
   position: absolute;
   background: var(--panel-2);
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--pop);
   min-width: 150px;
@@ -4205,7 +4210,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
   overflow-x: hidden;
   overflow-y: auto;
   z-index: 5;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--panel-2);
   box-shadow: var(--pop);
@@ -4279,7 +4284,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
   position: relative;
   display: flex; flex-direction: column; gap: 9px;
   padding: 13px 15px 12px 17px;
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   border-radius: calc(var(--radius) + 2px);
   background: var(--panel-2);
   overflow: hidden;
@@ -4369,7 +4374,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
 .pq-track {
   height: 5px; border-radius: 999px;
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: var(--border-w, 1px) solid var(--border);
   overflow: hidden;
 }
 .pq-fill {
@@ -4383,14 +4388,14 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
 .plan-reset {
   display: flex; align-items: center; gap: 8px;
   padding: 5px 8px;
-  border: 1px dashed var(--border-strong);
+  border: var(--border-w, 1px) dashed var(--border-strong);
   border-radius: var(--radius-sm);
 }
 .plan-reset-badge { font-size: 12px; color: var(--waiting-text); flex: 1; }
 .plan-empty {
   font-size: 12px;
   padding: 18px;
-  border: 1px dashed var(--border);
+  border: var(--border-w, 1px) dashed var(--border);
   border-radius: var(--radius);
   grid-column: 1 / -1;
 }
@@ -4398,7 +4403,7 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
   width: min(560px, 92vw);
   margin: 18vh auto 0;
   padding: 14px 16px;
-  border: 1px solid var(--border-strong);
+  border: var(--border-w, 1px) solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--panel-2);
   box-shadow: var(--pop);

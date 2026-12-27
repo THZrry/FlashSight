@@ -14,7 +14,13 @@
 :root[data-style="modern"] {
   --radius: 14px;
   --radius-sm: 10px;
-  --border-w: 0px;
+  /* --border-w stays 1px (inherited from :root in theme-classic.css). It used
+     to say 0px, but the token was DEAD until base.css started reading it, so
+     nobody ever saw what zeroing it does: it strips the outline from every
+     control in the app - buttons, text fields, list rows - which are filled
+     with --panel-2 (#ffffff) on a #fafafa page and would vanish. Modern's
+     "no boxes" is expressed by the explicit `border: 0` rules below (process
+     blocks, cards, panels, composer), not by zeroing the global token. */
   --shadow-1: none;
   --shadow-2: 0 8px 28px rgba(0, 0, 0, .18);
   --bubble-radius: 18px;
@@ -46,8 +52,13 @@
   --border-strong: #d4d6dc;
   --accent-soft: color-mix(in srgb, var(--accent) 12%, #ffffff);
   --sel: color-mix(in srgb, var(--accent) 18%, #ffffff);
-  --hover: color-mix(in srgb, var(--accent) 7%, transparent);
-  --active: color-mix(in srgb, var(--accent) 12%, transparent);
+  /* NEUTRAL, not accent-tinted. This style promises a monochrome surface where
+     the accent marks ONE thing; an accent-tinted --hover painted a coloured
+     rectangle on every row in the app (nav, files, git, terminal, model list,
+     preferences), which is the "Modern hover 露馅" report. Accent stays on
+     .active / .sel only. */
+  --hover: rgba(16, 18, 24, .045);
+  --active: rgba(16, 18, 24, .085);
   --titlebar: #fafafa;
   /* The BASE, not --code-bg: tokens.css derives --code-bg from this and the
      palette, so a palette re-tints the code ground under Modern too. */
@@ -64,8 +75,8 @@
   --border-strong: #343a44;
   --accent-soft: color-mix(in srgb, var(--accent) 22%, #141519);
   --sel: color-mix(in srgb, var(--accent) 30%, #141519);
-  --hover: color-mix(in srgb, var(--accent) 10%, transparent);
-  --active: color-mix(in srgb, var(--accent) 16%, transparent);
+  --hover: rgba(255, 255, 255, .055);
+  --active: rgba(255, 255, 255, .10);
   --titlebar: #0e0f11;
   --code-bg-base: #121317;
 }
@@ -111,6 +122,14 @@
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+/* Cards are flat at rest, so popping a shadow + a 3px accent stripe on hover is
+   the same leak as the accent-tinted --hover: base.css draws both on :hover.
+   Keep the border-colour nudge (it is a neutral grey), drop the rest. */
+:root[data-style="modern"] .proj-card:hover,
+:root[data-style="modern"] .plan-tile:hover { box-shadow: none; }
+:root[data-style="modern"] .proj-card::before,
+:root[data-style="modern"] .plan-tile::before { display: none; }
+
 /* ---- PROCESS IS TEXT, NOT A CARD ----------------------------------------
    The reasoning block, the work log and the tool rows are the model's private
    process. In this style they have NO border, NO background and NO radius:
@@ -136,7 +155,9 @@
 :root[data-style="modern"] .think-head:hover,
 :root[data-style="modern"] .work-head:hover,
 :root[data-style="modern"] .tb-head:hover {
-  background: var(--hover);
+  /* Colour only. These heads have NO background at rest (see the rule above),
+     so painting --hover here contradicted the whole "process is text, not a
+     card" premise - it was the other half of the hover leak. */
   color: var(--text);
 }
 :root[data-style="modern"] .think-body,

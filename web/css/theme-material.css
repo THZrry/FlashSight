@@ -62,9 +62,14 @@
   --active: color-mix(in srgb, var(--accent) 14%, transparent);
   --titlebar: color-mix(in srgb, var(--accent) 10%, #f3f0f7);
   /* The BASE, not --code-bg: tokens.css derives --code-bg from this and the
-     palette, so Material keeps its tonal ground when a palette is picked. */
-  --code-bg-base: color-mix(in srgb, var(--accent) 9%, #f3f0f7);
-  --code-text-base: #1d1b20;
+     palette, so Material keeps its tonal ground when a palette is picked.
+     Deeper than --bg on purpose: at 9% the code ground landed on the same
+     value as the page (#e9e5ee vs #ece9f0), so inline code and the JSON body
+     had no ground of their own and read as plain text with a stray border. */
+  --code-bg-base: color-mix(in srgb, var(--accent) 10%, #e9e5f0);
+  /* --code-text-base is NOT set here: tokens.css owns the code text colour
+     (#24292f light / #d6d8de dark). Setting it to #1d1b20 made code text
+     identical to body text, which is the "Material 代码文字颜色不行" report. */
 }
 
 /* ---- Material dark: deep accent-tinted surfaces ---- */
@@ -84,7 +89,8 @@
   --active: color-mix(in srgb, var(--accent) 20%, transparent);
   --titlebar: color-mix(in srgb, var(--accent) 8%, #1c1b20);
   --code-bg-base: color-mix(in srgb, var(--accent) 10%, #2b2930);
-  --code-text-base: #e6e0e9;
+  /* --code-text-base: tokens.css owns it (#d6d8de on dark). Setting it to
+     #e6e0e9 made code text identical to body text. */
   --shadow-1: 0 1px 3px rgba(0, 0, 0, .5), 0 1px 2px rgba(0, 0, 0, .35);
   --shadow-2: 0 4px 10px rgba(0, 0, 0, .55), 0 1px 4px rgba(0, 0, 0, .4);
 }
@@ -155,15 +161,17 @@
 }
 :root[data-style="material"] .btn.primary:hover { background: var(--accent-hover); }
 
-/* Sidebar rows are pills too; the selected one is a tonal container. */
+/* Sidebar rows are pills too; the selected one is a tonal container.
+   `.nav-row` is NOT a sidebar row - it is the flex container that wraps the
+   rail + splitter + main column (base.css:193), created only in left-tabs mode.
+   Giving it the row padding pushed the whole content column 12px right, which
+   is the "Material 侧边模式左边有多余留空" report. */
 :root[data-style="material"] .nav-session,
-:root[data-style="material"] .nav-row,
 :root[data-style="material"] .nav-proj-head {
   border-radius: 999px;
   padding-left: 12px; padding-right: 12px;
 }
-:root[data-style="material"] .nav-session.active,
-:root[data-style="material"] .nav-row.active {
+:root[data-style="material"] .nav-session.active {
   background: var(--accent-soft);
   color: var(--accent);
 }
@@ -206,7 +214,11 @@
 }
 
 /* Code blocks and reasoning follow the tonal language instead of staying on
-   the classic grey surface (that was the "代码和思考文字颜色有问题" report). */
+   the classic grey surface (that was the "代码和思考文字颜色有问题" report).
+   ONE ground per card: the header strip and the line-number gutter used to be
+   --panel-3 while the block itself was --code-bg, so a single code card had two
+   different backgrounds with a border between them. They now read --code-bg too
+   and separate by the hairline only. */
 :root[data-style="material"] .code-wrap {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -214,13 +226,16 @@
 }
 :root[data-style="material"] .code-head,
 :root[data-style="material"] .code-lines {
-  background: var(--panel-3);
+  background: var(--code-bg);
   border-color: var(--border);
   color: var(--text-dim);
 }
 :root[data-style="material"] .article pre.code-block { color: var(--code-text); }
+/* Inline code gets the SAME ground as a fenced block, so "code" is one surface
+   in this theme. It used --panel-3, which is within a shade of --bg, leaving
+   only the border to say "this is code". */
 :root[data-style="material"] .article code.inline {
-  background: var(--panel-3);
+  background: var(--code-bg);
   border: 1px solid var(--border);
   color: var(--code-text);
 }
