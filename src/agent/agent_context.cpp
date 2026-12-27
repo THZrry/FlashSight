@@ -58,10 +58,10 @@ std::string tool_hint_en(const std::string& name) {
   if (name == "remove_file") return "delete a file; no recycle bin, no second prompt";
   if (name == "file_regex") return "regex replace across files; returns before/after";
   if (name == "check_dir") return "let a subagent scan a directory against a requirement";
-  if (name == "research_step") return "read-only research BEFORE the todo; its answer is not the work";
-  if (name == "complete_step") return "implement ONE checklist item in a subagent; blocks, returns a summary - the DEFAULT action after planning";
-  if (name == "emit_steps") return "launch the whole checklist as a dependency graph, in parallel";
-  if (name == "subagent_spawn") return "raw preset spawn (escape hatch; prefer the three named tools)";
+  if (name == "research_step") return "MUST call this before writing the todo: read-only research; its answer is not the work";
+  if (name == "complete_step") return "the FIRST choice after planning: implement ONE checklist item in a subagent; blocks, returns a summary";
+  if (name == "emit_steps") return "the FIRST choice for independent items: launch the whole checklist as a dependency graph, in parallel";
+  if (name == "subagent_spawn") return "raw preset spawn (escape hatch; do NOT use it instead of the three named tools)";
   if (name == "terminal_exec") return "run a command in the foreground and wait";
   if (name == "terminal_spawn") return "start a long-running command in the background";
   if (name == "terminal_poll") return "read new output from a background terminal";
@@ -94,10 +94,10 @@ std::string tool_hint_zh(const std::string& name) {
   if (name == "remove_file") return "删除文件；不进回收站、不二次确认";
   if (name == "file_regex") return "跨文件正则替换；返回 before/after";
   if (name == "check_dir") return "让子代理按需求筛选目录";
-  if (name == "research_step") return "写 todo 前的只读调研；结论回主代理，不代表任务做完";
-  if (name == "complete_step") return "逐项实现一个清单项（子代理，阻塞回摘要）—— todo 建好后默认用它";
-  if (name == "emit_steps") return "按依赖图并行发射整个清单";
-  if (name == "subagent_spawn") return "派一个原始预置子代理（逃生口，优先用上面三个）";
+  if (name == "research_step") return "写 todo 之前**必须**先用它调研（只读子代理，结论回主代理，不代表任务做完）";
+  if (name == "complete_step") return "todo 建好后的**第一选择**：逐项实现一个清单项（子代理，阻塞回摘要）";
+  if (name == "emit_steps") return "多项互不依赖时的**第一选择**：按依赖图并行发射整个清单";
+  if (name == "subagent_spawn") return "派一个原始预置子代理（逃生口；**不要**用它代替上面三个）";
   if (name == "terminal_exec") return "前台跑一条命令并等待结果";
   if (name == "terminal_spawn") return "后台启动长任务";
   if (name == "terminal_poll") return "读后台终端的新输出";
@@ -119,6 +119,16 @@ std::string tool_hint_zh(const std::string& name) {
   if (name == "mcp_list") return "列出已导入的工具包";
   if (name == "mcp_enable" || name == "mcp_disable") return "启停工具包";
   return "";
+}
+
+// A tool the host removed from the list (manual mode drops research_step). The
+// guide must not tell the model to call a tool it does not have: it tried, got
+// an error, and then treated the whole scheduling section as boilerplate.
+bool tool_disabled(const ContextInput& in, const std::string& name) {
+  for (auto& d : in.disabled_tools) {
+    if (d.is_string() && d.get<std::string>() == name) return true;
+  }
+  return false;
 }
 
 }  // namespace
@@ -172,11 +182,6 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
         "也不要猜。把问题、原因和可选项留在当前上下文/工作记录里，先做其他安全且独立的步骤；"
         "本轮结束时在最终回复里明确报告这些未决点，让用户决定。只有确实没有任何安全下一步时"
         "才调用 auto_stop（强制停止自动续跑；平常不要用）。");
-    if (in.allow_subagents) {
-      out.push_back(
-          "- 自动模式一轮使用 research_step 调研并根据结果生成 todo，"
-          "再用 complete_step 串行或 emit_steps 并行实现");
-    }
     out.push_back(
         "- 先调查再动手：不确定的事实用 read_file / find_files / terminal 去确认，"
         "不要用\"应该\"\"通常\"代替验证。");
@@ -193,12 +198,32 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
       // 这一节是“本轮怎么干活”的全部机制。写成一堆并列建议时模型会挑最省事的那条
       // （自己在主会话里把整轮做完），所以顺序就是决策顺序：先认轮次，再认派活是
       // 默认，最后才是“什么留在主会话”的例外。
+      //
+      // 措辞必须是硬要求。“默认/可以/尽量”会被读成“可选，看情况”——于是直接
+      // 自己调 read_file 把整轮做完。“第一选择”“必须”“不得”才是它真正会遵守的
+      // 强度；编号步骤比散文式并列遵循率更高。
+      const bool can_research = !tool_disabled(in, "research_step");
       out.push_back(
-          "- **在主会话里你是调度者**：动手的活默认交给 `complete_step` / "
-          "`emit_steps` 派出的子代理，主会话只保留 plan、todo 和摘要。");
+          "- **主会话的第一选择是派活，不是自己动手**（你是调度者）。"
+          "主会话只保留 plan、todo 和摘要；动手的活交给 `complete_step` / "
+          "`emit_steps` 派出的子代理。");
+      if (can_research) {
+        out.push_back(
+            "- **决策顺序（照这个走，不要自己另想一套）**：\n"
+            "  1. 需求不清楚 → `research_step`（只读子代理，结论回你）\n"
+            "  2. 写 plan / todo（`todo_add`）\n"
+            "  3. 逐项 → `complete_step`；多项互不依赖 → `emit_steps`\n"
+            "  4. 全部做完 → 收尾");
+      } else {
+        out.push_back(
+            "- **决策顺序（照这个走，不要自己另想一套）**：\n"
+            "  1. 写 plan / todo（`todo_add`）\n"
+            "  2. 逐项 → `complete_step`；多项互不依赖 → `emit_steps`\n"
+            "  3. 全部做完 → 收尾");
+      }
       out.push_back(
           "- **一轮 = 一次对话往返；todo 是本轮的清单。** 清单建好后，本轮的工作"
-          "默认**不在主会话里做**，而是派给子代理：");
+          "**必须**派给子代理，不在主会话里做：");
       out.push_back(
           "  - 逐项做 → `complete_step`（task 写该项验收标准，step 填标题，"
           "todoId 填 id）。它阻塞返回摘要，工具过程内联显示后归档到子代理记录。");
@@ -219,14 +244,16 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "- **默认动作**：todo 建好之后，下一个调用就是 `complete_step`（逐项）或 "
           "`emit_steps`（并行）。在主会话里调 read_file / edit_file / terminal 是例外，"
           "只有单点确认才用；不要先自己读一圈再决定派不派。");
-      out.push_back(
-          "- 写 todo **之前**先 `research_step` 调研（只读子代理，结果回主代理）。"
-          "它不能当步用：schema 里没有 todoId/step。");
-      // 硬规则：调研的产物是情报，不是交付物。不止一次见到“调研完了”就收尾的报告。
-      out.push_back(
-          "- **调研不等于完成（硬规则）**：`research_step` 回来的是情报，不是交付物。"
-          "看完摘要必须写 todo，再用 `complete_step` / `emit_steps` 真正实现；"
-          "用\"已经调研过\"或\"主会话读过文件了\"收尾，等于什么都没做。");
+      if (can_research) {
+        out.push_back(
+            "- 写 todo **之前**先 `research_step` 调研（只读子代理，结果回主代理）。"
+            "它不能当步用：schema 里没有 todoId/step。");
+        // 硬规则：调研的产物是情报，不是交付物。不止一次见到“调研完了”就收尾的报告。
+        out.push_back(
+            "- **调研不等于完成（硬规则）**：`research_step` 回来的是情报，不是交付物。"
+            "看完摘要必须写 todo，再用 `complete_step` / `emit_steps` 真正实现；"
+            "用\"已经调研过\"或\"主会话读过文件了\"收尾，等于什么都没做。");
+      }
       out.push_back(
           "- 不要用 `subagent_spawn(kind=complete-step)` 代替 `complete_step`——"
           "前者不内联、不归档，主会话看不到过程。");
@@ -271,12 +298,6 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
         "points explicitly in the final reply so the user can decide. Only when NO "
         "safe next step exists, call auto_stop (the emergency brake for auto "
         "rounds; do not use it normally).");
-    if (in.allow_subagents) {
-      out.push_back(
-          "- An auto round uses research_step to investigate and writes the todo from "
-          "its answer, then implements with complete_step (serial) or emit_steps "
-          "(parallel).");
-    }
     out.push_back(
         "- Investigate before acting. Confirm facts with read_file / find_files / "
         "terminal instead of substituting \"should be\" or \"usually\" for evidence.");
@@ -297,14 +318,33 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
     if (in.allow_subagents) {
       // 这一节是“本轮怎么干活”的全部机制。写成一堆并列建议时模型会挑最省事的那条
       // （自己在主会话里把整轮做完），所以顺序就是决策顺序。
+      const bool can_research = !tool_disabled(in, "research_step");
       out.push_back(
-          "- **In the main conversation you are the SCHEDULER**: hands-on work goes "
-          "to the subagents spawned by `complete_step` / `emit_steps`; the main "
-          "context keeps only the plan, the todo and the summaries.");
+          "- **In the main conversation the FIRST choice is to delegate, not to do "
+          "the work yourself** (you are the SCHEDULER). The main context keeps only "
+          "the plan, the todo and the summaries; hands-on work goes to the subagents "
+          "spawned by `complete_step` / `emit_steps`.");
+      if (can_research) {
+        out.push_back(
+            "- **The decision order (follow this, do not invent your own)**:\n"
+            "  1. request not fully understood -> `research_step` (read-only "
+            "subagent, its answer comes back to you)\n"
+            "  2. write the plan / todo (`todo_add`)\n"
+            "  3. one item at a time -> `complete_step`; independent items -> "
+            "`emit_steps`\n"
+            "  4. all done -> wrap up");
+      } else {
+        out.push_back(
+            "- **The decision order (follow this, do not invent your own)**:\n"
+            "  1. write the plan / todo (`todo_add`)\n"
+            "  2. one item at a time -> `complete_step`; independent items -> "
+            "`emit_steps`\n"
+            "  3. all done -> wrap up");
+      }
       out.push_back(
           "- **A round is one exchange; the todo is THIS round's checklist.** "
-          "Once the checklist exists, the round's work is NOT done in the main "
-          "conversation by default - it is delegated:");
+          "Once the checklist exists, the round's work MUST be delegated - it is "
+          "NOT done in the main conversation:");
       out.push_back(
           "  - one item at a time -> `complete_step` (task = its acceptance "
           "criteria, step = its title, todoId = its id). It BLOCKS and returns a "
@@ -334,18 +374,20 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "edit_file / terminal in the main conversation is the exception, for a "
           "single-point check only - do not read around first and then decide "
           "whether to delegate.");
-      out.push_back(
-          "- Call `research_step` BEFORE writing the todo (a read-only subagent "
-          "whose answer comes back to you). It is not a step: its schema has no "
-          "todoId/step.");
-      // HARD RULE: research produces INFORMATION, not a deliverable. Round reports
-      // kept ending at "I investigated it" with the todo still untouched.
-      out.push_back(
-          "- **Research is not completion (hard rule)**: what `research_step` "
-          "returns is information, not a deliverable. After reading its answer you "
-          "MUST write the todo and actually implement it with `complete_step` / "
-          "`emit_steps`. Wrapping up because \"it was already researched\" or \"I "
-          "read the files\" means nothing was done.");
+      if (can_research) {
+        out.push_back(
+            "- Call `research_step` BEFORE writing the todo (a read-only subagent "
+            "whose answer comes back to you). It is not a step: its schema has no "
+            "todoId/step.");
+        // HARD RULE: research produces INFORMATION, not a deliverable. Round reports
+        // kept ending at "I investigated it" with the todo still untouched.
+        out.push_back(
+            "- **Research is not completion (hard rule)**: what `research_step` "
+            "returns is information, not a deliverable. After reading its answer you "
+            "MUST write the todo and actually implement it with `complete_step` / "
+            "`emit_steps`. Wrapping up because \"it was already researched\" or \"I "
+            "read the files\" means nothing was done.");
+      }
       out.push_back(
           "- Do not use `subagent_spawn(kind=complete-step)` in place of "
           "`complete_step` - the former is neither inline nor archived, so the "
@@ -383,15 +425,19 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
     // 决策已经写在上面【准则】里（“判断标准”那条）。两处都写“看情况”会把
     // 模型引导成“先自己看看再决定”，而它应该直接派。
     // 测试锚点：英文变体保留 "context cost" 这个说法（它是判断标准的名字）。
+    const bool can_research = !tool_disabled(in, "research_step");
     if (zh(in)) {
       out.push_back("## 子代理：工具怎么用");
       out.push_back(
           "- 判断标准是\"上下文成本\"：需要读很多文件才能得出结论、而你只需要结论时，"
           "派子代理；结论回来只占几行，原文不进主上下文。");
       out.push_back(
-          "- 三个工具的区别：`research_step` 只读调研（写 todo 前用，不占清单项）；"
-          "`complete_step` 实现一个清单项（阻塞，回摘要，自动勾 todo）；"
-          "`emit_steps` 按依赖图并行发射整个清单（不等结果）。");
+          can_research
+              ? "- 三个工具的区别：`research_step` 只读调研（写 todo 前用，不占清单项）；"
+                "`complete_step` 实现一个清单项（阻塞，回摘要，自动勾 todo）；"
+                "`emit_steps` 按依赖图并行发射整个清单（不等结果）。"
+              : "- 两个工具的区别：`complete_step` 实现一个清单项（阻塞，回摘要，自动勾 todo）；"
+                "`emit_steps` 按依赖图并行发射整个清单（不等结果）。");
       out.push_back(
           "- 任务要写成\"目标 + 已知信息 + 验收标准\"，子代理看不到你的对话历史。");
       out.push_back(
@@ -405,10 +451,14 @@ std::string AgentContext::work_guidance(const ContextInput& in) {
           "and you only need the conclusion, delegate. The conclusion costs a few "
           "lines; the sources never enter this conversation.");
       out.push_back(
-          "- The three tools differ: `research_step` is READ-ONLY research (before "
-          "the todo; never a checklist item); `complete_step` implements ONE item "
-          "(blocks, returns a summary, ticks the todo); `emit_steps` launches the "
-          "whole checklist as a dependency graph (does not wait).");
+          can_research
+              ? "- The three tools differ: `research_step` is READ-ONLY research (before "
+                "the todo; never a checklist item); `complete_step` implements ONE item "
+                "(blocks, returns a summary, ticks the todo); `emit_steps` launches the "
+                "whole checklist as a dependency graph (does not wait)."
+              : "- The two tools differ: `complete_step` implements ONE item (blocks, returns "
+                "a summary, ticks the todo); `emit_steps` launches the whole checklist as "
+                "a dependency graph (does not wait).");
       out.push_back(
           "- Write the task as goal + known facts + acceptance criteria. A subagent "
           "cannot see this conversation.");
@@ -479,18 +529,23 @@ std::string AgentContext::build_system(const ContextInput& in) {
     // so the whole replayed transcript behind it was re-charged. The fork-only
     // instruction is appended at the END of this prompt (see the fork block
     // below) - everything before it stays cached.
-    s.push_back(zh(in) ? ("You are " + in.agent_name + ", a coding agent running on the "
-                          "user's machine.")
+    s.push_back(zh(in) ? ("你是 " + in.agent_name + "，运行在用户机器上的编程代理。")
                        : ("You are " + in.agent_name + ", a coding agent running on the "
                           "user's machine."));
     // The identity line is the FIRST thing the model reads, so it must be the
     // SAME for the main agent and a fork (a fork shares the main agent's prefix
     // to keep the provider's prompt cache). What the main agent's job IS
     // (scheduling) is said in the guide below, which a fork does not get.
+    //
+    // So this line must NOT say "you act on the project directly": that was the
+    // first instruction the model read, and it outranked the scheduling rule
+    // twenty lines later - the model did the round itself. "Deliver real
+    // changes" is true for both a scheduler and a fork; a fork is told to do
+    // the work itself in the fork block at the END of this prompt.
     s.push_back(zh(in)
-        ? "你直接操作用户的项目：读文件、改文件、跑命令。做完再说，不要只说\"将会\"。"
-        : "You act on the user's project directly: read files, edit files, run "
-          "commands. Do the work, then report - never announce what you \"will\" do.");
+        ? "交付真实结果：做完再说，不要只说\"将会\"。"
+        : "Deliver real results: do the work, then report - never announce what "
+          "you \"will\" do.");
   }
   s.push_back("");
 
@@ -812,6 +867,9 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
   // yourself", so telling it how to delegate (or how subagent permissions
   // work) directly contradicts the instructions it was given.
   if (in.allow_subagents) {
+    // manual 模式会把 research_step 从工具里删掉（agent_host.cpp），提示词就不能
+    // 再叫模型调它：调不到一次失败后，模型会把整段调度规则当成样板文字。
+    const bool can_research = !tool_disabled(in, "research_step");
     std::string del = st.work_delegation.empty() ? in.work_delegation : st.work_delegation;
     if (del.empty()) del = "step";
     if (del == "none") {
@@ -824,29 +882,55 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
             "the main conversation; the tool process stays in this transcript. "
             "This is an explicit choice - do not delegate anyway.");
     } else if (del == "parallel") {
-      lines.push_back(zh(in)
-          ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成；"
-            "有依赖、或改同一个文件的项用 `complete_step` 逐项做（`emit_steps` 的依赖映射也能串行化它们）。"
-            "你的责任是**调度**：先用 `research_step` 调研再建立 todo，然后用 `emit_steps` / "
-            "`complete_step` 完成每一项，**不要自己完成**，尽量使用子代理做。"
-            "todo 建好后的下一个动作默认就是 `emit_steps` / `complete_step`；"
-            "在主会话里直接调 read_file / edit_file / terminal 是例外，不是默认。"
-          : "- **The user chose \"parallel\"**: fire independent checklist items "
-            "with `emit_steps` in one go; items that depend on each other or touch "
-            "the same file go through `complete_step` (or the `emit_steps` "
-            "dependency map). Your job is SCHEDULING: research with "
-            "`research_step`, build the todo list, then complete every step with "
-            "`emit_steps` / `complete_step`. **Do not do the work yourself** - "
-            "delegate to subagents whenever you can.");
+      if (zh(in)) {
+        lines.push_back(can_research
+            ? "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成；"
+              "有依赖、或改同一个文件的项用 `complete_step` 逐项做（`emit_steps` 的依赖映射也能串行化它们）。"
+              "你的责任是**调度**：先用 `research_step` 调研再建立 todo，然后用 `emit_steps` / "
+              "`complete_step` 完成每一项，**不要自己完成**，尽量使用子代理做。"
+              "todo 建好后的下一个动作默认就是 `emit_steps` / `complete_step`；"
+              "在主会话里直接调 read_file / edit_file / terminal 是例外，不是默认。"
+            : "- **用户选择了「并行高效完成」**：清单里互不依赖的项用 `emit_steps` 并行完成；"
+              "有依赖、或改同一个文件的项用 `complete_step` 逐项做（`emit_steps` 的依赖映射也能串行化它们）。"
+              "你的责任是**调度**：建立 todo，然后用 `emit_steps` / `complete_step` "
+              "完成每一项，**不要自己完成**，尽量使用子代理做。"
+              "todo 建好后的下一个动作默认就是 `emit_steps` / `complete_step`；"
+              "在主会话里直接调 read_file / edit_file / terminal 是例外，不是默认。");
+      } else {
+        lines.push_back(can_research
+            ? "- **The user chose \"parallel\"**: fire independent checklist items "
+              "with `emit_steps` in one go; items that depend on each other or touch "
+              "the same file go through `complete_step` (or the `emit_steps` "
+              "dependency map). Your job is SCHEDULING: research with "
+              "`research_step`, build the todo list, then complete every step with "
+              "`emit_steps` / `complete_step`. **Do not do the work yourself** - "
+              "delegate to subagents whenever you can."
+            : "- **The user chose \"parallel\"**: fire independent checklist items "
+              "with `emit_steps` in one go; items that depend on each other or touch "
+              "the same file go through `complete_step` (or the `emit_steps` "
+              "dependency map). Your job is SCHEDULING: build the todo list, then "
+              "complete every step with `emit_steps` / `complete_step`. **Do not do "
+              "the work yourself** - delegate to subagents whenever you can.");
+      }
     } else {
-      lines.push_back(zh(in)
-          ? "- **用户选择了「一步步做」**：先用 `research_step` 调研需求（只读，结论回给你），"
-            "再逐项 `complete_step` 一步步完成，**不要自己完成**，尽量使用子代理做。"
-            "todo 建好后的下一个动作默认就是 `complete_step`；"
-            "在主会话里直接调 read_file / edit_file / terminal 是例外，不是默认。"
-          : "- **The user chose \"one step at a time\"**: research the request with "
-            "`research_step` first, then one `complete_step` per item. **Do not do "
-            "the work yourself** - delegate to subagents whenever you can.");
+      if (zh(in)) {
+        lines.push_back(can_research
+            ? "- **用户选择了「一步步做」**：先用 `research_step` 调研需求（只读，结论回给你），"
+              "再逐项 `complete_step` 一步步完成，**不要自己完成**，尽量使用子代理做。"
+              "todo 建好后的下一个动作默认就是 `complete_step`；"
+              "在主会话里直接调 read_file / edit_file / terminal 是例外，不是默认。"
+            : "- **用户选择了「一步步做」**：逐项 `complete_step` 一步步完成，"
+              "**不要自己完成**，尽量使用子代理做。"
+              "todo 建好后的下一个动作默认就是 `complete_step`；"
+              "在主会话里直接调 read_file / edit_file / terminal 是例外，不是默认。");
+      } else {
+        lines.push_back(can_research
+            ? "- **The user chose \"one step at a time\"**: research the request with "
+              "`research_step` first, then one `complete_step` per item. **Do not do "
+              "the work yourself** - delegate to subagents whenever you can."
+            : "- **The user chose \"one step at a time\"**: one `complete_step` per item. "
+              "**Do not do the work yourself** - delegate to subagents whenever you can.");
+      }
     }
     // 派出去的子代理继承本会话的权限档；只有 research_step 被压成只读。
     //
@@ -988,11 +1072,24 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
                     (zh(in) ? " 项）:" : " open):"));
     for (auto& x : tl) lines.push_back(x);
   } else if (zh(in)) {
-    lines.push_back("本轮还没有 todo：动手前先用 todo_add 建至少 1 项，"
-                    "并保持到任务结束；纯问答可跳过。");
+    // 一轮开头、还没有清单时，正是该调研的时候。这里只提 todo_add 会把模型
+    // 直接推到写清单，跳过 research_step。
+    if (in.allow_subagents && !tool_disabled(in, "research_step")) {
+      lines.push_back("本轮还没有 todo：需求不明先用 `research_step` 调研，"
+                      "再用 todo_add 建至少 1 项并保持到任务结束；纯问答可跳过。");
+    } else {
+      lines.push_back("本轮还没有 todo：动手前先用 todo_add 建至少 1 项，"
+                      "并保持到任务结束；纯问答可跳过。");
+    }
   } else {
-    lines.push_back("No todo yet: add at least one todo_add item before working "
-                    "and keep the list until the task is done (pure Q&A may skip).");
+    if (in.allow_subagents && !tool_disabled(in, "research_step")) {
+      lines.push_back("No todo yet: if the request is not clear, research it with "
+                      "`research_step` first, then add at least one todo_add item "
+                      "and keep the list until the task is done (pure Q&A may skip).");
+    } else {
+      lines.push_back("No todo yet: add at least one todo_add item before working "
+                      "and keep the list until the task is done (pure Q&A may skip).");
+    }
   }
 
   if (st.subagents.is_array() && !st.subagents.empty()) {
@@ -1030,12 +1127,45 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
   // prompt instead of restating it (long contexts make the model forget; a
   // duplicated summary would drift from the real rules). The SYSTEM: prefix makes
   // it identifiable as a tool notice, not something the user typed.
-  lines.push_back(
-      zh(in) ? "SYSTEM: 记住【准则】：正确性优先，交付前检查；改文件只用 "
-               "edit_file/write_file，terminal 只跑命令；一次精准的思考胜过十次无用尝试。"
-             : "SYSTEM: Remember [RULES]: correctness first, verify before "
-               "delivery; edit files only with edit_file/write_file (terminal is "
-               "for commands), and prefer one precise thought over ten blind tries.");
+  //
+  // It MUST name the delegation tools for the main agent: this is the line the
+  // model sees on EVERY call, so a summary that omits scheduling demotes
+  // scheduling to a secondary rule. A fork gets the short form - its runtime
+  // block must not mention tools it does not have.
+  if (in.allow_subagents) {
+    // manual 模式下 research_step 被删了：nudge 也不能点名它。
+    const bool can_research = !tool_disabled(in, "research_step");
+    if (zh(in)) {
+      lines.push_back(can_research
+          ? "SYSTEM: 记住【准则】：主会话第一选择是派活（research_step → todo → "
+            "complete_step / emit_steps），不要自己动手；正确性优先，交付前检查；"
+            "改文件只用 edit_file/write_file，terminal 只跑命令；"
+            "一次精准的思考胜过十次无用尝试。"
+          : "SYSTEM: 记住【准则】：主会话第一选择是派活（todo → "
+            "complete_step / emit_steps），不要自己动手；正确性优先，交付前检查；"
+            "改文件只用 edit_file/write_file，terminal 只跑命令；"
+            "一次精准的思考胜过十次无用尝试。");
+    } else {
+      lines.push_back(can_research
+          ? "SYSTEM: Remember [RULES]: in the main conversation the FIRST choice "
+            "is delegation (research_step -> todo -> complete_step / emit_steps), "
+            "not doing it yourself; correctness first, verify before delivery; "
+            "edit files only with edit_file/write_file (terminal is for "
+            "commands), and prefer one precise thought over ten blind tries."
+          : "SYSTEM: Remember [RULES]: in the main conversation the FIRST choice "
+            "is delegation (todo -> complete_step / emit_steps), not doing it "
+            "yourself; correctness first, verify before delivery; edit files only "
+            "with edit_file/write_file (terminal is for commands), and prefer one "
+            "precise thought over ten blind tries.");
+    }
+  } else {
+    lines.push_back(
+        zh(in) ? "SYSTEM: 记住【准则】：正确性优先，交付前检查；改文件只用 "
+                 "edit_file/write_file，terminal 只跑命令；一次精准的思考胜过十次无用尝试。"
+               : "SYSTEM: Remember [RULES]: correctness first, verify before "
+                 "delivery; edit files only with edit_file/write_file (terminal is "
+                 "for commands), and prefer one precise thought over ten blind tries.");
+  }
 
   if (lines.empty()) return std::string();
   return sanitize_utf8(join_lines(lines));

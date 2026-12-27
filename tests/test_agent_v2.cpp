@@ -696,12 +696,18 @@ FS_TEST(context_tool_index_describes_the_delegation_tools) {
   });
   std::string sys = AgentContext::build_system(in);
   EXPECT_TRUE(sys.find("research_step: ") != std::string::npos);
-  EXPECT_TRUE(sys.find("BEFORE the todo") != std::string::npos);
+  // The index is an INSTRUCTION, not a description: "MUST call this before" was
+  // "read-only research BEFORE the todo", which the model read as optional.
+  EXPECT_TRUE(sys.find("MUST call this before writing the todo") != std::string::npos);
   EXPECT_TRUE(sys.find("complete_step: ") != std::string::npos);
   EXPECT_TRUE(sys.find("ONE checklist item") != std::string::npos);
+  EXPECT_TRUE(sys.find("the FIRST choice after planning") != std::string::npos);
   EXPECT_TRUE(sys.find("emit_steps: ") != std::string::npos);
   EXPECT_TRUE(sys.find("dependency graph") != std::string::npos);
+  EXPECT_TRUE(sys.find("the FIRST choice for independent items") != std::string::npos);
   EXPECT_TRUE(sys.find("subagent_spawn: ") != std::string::npos);
+  // "prefer" was too weak: the model kept reaching for the raw spawn.
+  EXPECT_TRUE(sys.find("do NOT use it instead of the three named tools") != std::string::npos);
   // The index describes what the caller put in `in.tools`: a disabled tool is
   // removed from that list by the host, and then has no line here either.
   ContextInput off = in;
@@ -713,8 +719,9 @@ FS_TEST(context_tool_index_describes_the_delegation_tools) {
   ContextInput zh = in;
   zh.lang = ContextLang::kZh;
   std::string zsys = AgentContext::build_system(zh);
-  EXPECT_TRUE(zsys.find("写 todo 前的只读调研") != std::string::npos);
+  EXPECT_TRUE(zsys.find("写 todo 之前**必须**先用它调研") != std::string::npos);
   EXPECT_TRUE(zsys.find("按依赖图并行发射") != std::string::npos);
+  EXPECT_TRUE(zsys.find("**第一选择**") != std::string::npos);
 }
 
 // ---------- 会话级可变内容只能出现在 runtime block ----------

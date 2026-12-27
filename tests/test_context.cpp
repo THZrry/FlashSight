@@ -861,3 +861,99 @@ FS_TEST(context_identity_and_nudge_name_complete_step) {
   EXPECT_TRUE(frt.find("complete_step") == std::string::npos);
   EXPECT_TRUE(frt.find("emit_steps") == std::string::npos);
 }
+
+// ---------- 提示词里调度工具是“第一选择”，不是“可选” ----------
+//
+// 用户反馈：模型把 research_step / complete_step / emit_steps 当成可选工具，
+// 总是不按规范走。根因是措辞：“默认/可以/尽量”被读成“看情况”，而身份行又
+// 写着“你直接操作用户的项目”，先于调度规则被读到。
+FS_TEST(context_delegation_is_the_first_choice) {
+  ContextInput in = make_ctx(ContextLang::kEn);
+  in.allow_subagents = true;
+  std::string sys = AgentContext::build_system(in);
+  // 硬要求：FIRST choice / MUST，而不是 default / can。
+  EXPECT_TRUE(sys.find("FIRST choice") != std::string::npos);
+  EXPECT_TRUE(sys.find("MUST be delegated") != std::string::npos);
+  // 决策顺序写成编号列表（模型对编号步骤遵循率高于散文式并列）。
+  EXPECT_TRUE(sys.find("The decision order") != std::string::npos);
+  // 身份行不能再暗示“所有活都自己干”——那是模型读到的第一句行为指令。
+  EXPECT_TRUE(sys.find("act on the user's project directly") == std::string::npos);
+  EXPECT_TRUE(sys.find("Deliver real results") != std::string::npos);
+
+  ContextInput zh = in;
+  zh.lang = ContextLang::kZh;
+  std::string zsys = AgentContext::build_system(zh);
+  EXPECT_TRUE(zsys.find("第一选择") != std::string::npos);
+  EXPECT_TRUE(zsys.find("**必须**派给子代理") != std::string::npos);
+  EXPECT_TRUE(zsys.find("决策顺序") != std::string::npos);
+  EXPECT_TRUE(zsys.find("你直接操作用户的项目") == std::string::npos);
+  // zh 身份行必须是中文（它曾经两个分支都输出英文，复制粘贴遗留）。
+  EXPECT_TRUE(zsys.find("编程代理") != std::string::npos);
+  EXPECT_TRUE(zsys.find("a coding agent running on the") == std::string::npos);
+}
+
+// ---------- manual 模式：提示词不能叫模型调被删掉的 research_step ----------
+//
+// manual 模式（permission=approve）会把 research_step 从工具表里删掉，但
+// allow_subagents 仍为 true。提示词里写着“写 todo 前先 research_step”，模型调
+// 一次失败，之后就把整段调度规则当成样板文字。
+FS_TEST(context_manual_mode_does_not_mention_research_step) {
+  ContextInput in = make_ctx(ContextLang::kEn);
+  in.allow_subagents = true;
+  in.disabled_tools.push_back("research_step");
+  std::string sys = AgentContext::build_system(in);
+  // The tool is still NAMED once - in "Disabled (do not call): research_step" -
+  // but no instruction may tell the model to call it.
+  EXPECT_TRUE(sys.find("Call `research_step`") == std::string::npos);
+  EXPECT_TRUE(sys.find("research_step (read-only") == std::string::npos);
+  EXPECT_TRUE(sys.find("research_step -> todo") == std::string::npos);
+  EXPECT_TRUE(sys.find("research_step` is READ-ONLY") == std::string::npos);
+  // complete_step / emit_steps 仍然可用，指导不能跟着一起消失。
+  EXPECT_TRUE(sys.find("complete_step") != std::string::npos);
+  EXPECT_TRUE(sys.find("emit_steps") != std::string::npos);
+  EXPECT_TRUE(sys.find("FIRST choice") != std::string::npos);
+
+  RuntimeState st;
+  std::string rt = AgentContext::build_runtime(in, st);
+  EXPECT_TRUE(rt.find("research_step") == std::string::npos);
+  EXPECT_TRUE(rt.find("complete_step") != std::string::npos);
+  st.todos = Json::array({Json{{"id", 1}, {"task", "do it"}, {"done", false}}});
+  std::string rt2 = AgentContext::build_runtime(in, st);
+  EXPECT_TRUE(rt2.find("research_step") == std::string::npos);
+
+  ContextInput zh = in;
+  zh.lang = ContextLang::kZh;
+  std::string zsys = AgentContext::build_system(zh);
+  EXPECT_TRUE(zsys.find("先用 `research_step`") == std::string::npos);
+  EXPECT_TRUE(zsys.find("写 todo **之前**先 `research_step`") == std::string::npos);
+  EXPECT_TRUE(zsys.find("三个工具的区别") == std::string::npos);
+  EXPECT_TRUE(zsys.find("第一选择") != std::string::npos);
+}
+
+// ---------- 每轮 nudge 必须点名派活工具 ----------
+//
+// 这是模型每次调用都会看到的一行；摘要里不含调度，模型就把派活降级成次要规则。
+FS_TEST(context_runtime_nudge_names_delegation) {
+  ContextInput in = make_ctx(ContextLang::kEn);
+  in.allow_subagents = true;
+  RuntimeState st;
+  std::string rt = AgentContext::build_runtime(in, st);
+  EXPECT_TRUE(rt.find("FIRST choice is delegation") != std::string::npos);
+  EXPECT_TRUE(rt.find("complete_step") != std::string::npos);
+  EXPECT_TRUE(rt.find("emit_steps") != std::string::npos);
+  // 一轮开头、还没有 todo 时，正是该调研的时候：nudge 不能只提 todo_add。
+  EXPECT_TRUE(rt.find("research_step") != std::string::npos);
+
+  ContextInput zh = in;
+  zh.lang = ContextLang::kZh;
+  std::string zrt = AgentContext::build_runtime(zh, st);
+  EXPECT_TRUE(zrt.find("主会话第一选择是派活") != std::string::npos);
+  EXPECT_TRUE(zrt.find("research_step") != std::string::npos);
+
+  // fork 的 runtime 块不能点名它没有的工具。
+  ContextInput fork = in;
+  fork.allow_subagents = false;
+  std::string frt = AgentContext::build_runtime(fork, st);
+  EXPECT_TRUE(frt.find("FIRST choice is delegation") == std::string::npos);
+  EXPECT_TRUE(frt.find("research_step") == std::string::npos);
+}

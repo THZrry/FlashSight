@@ -205,7 +205,7 @@ void register_orchestration_tools(ToolRegistry* registry) {
         "implementation step in an isolated subagent, blocking until it reports, "
         "and get only its summary back into this conversation. The real tool "
         "calls are shown inline while it works and then archived in the subagent "
-        "panel. USE THIS FOR EVERY implementation step: any work that reads or "
+        "panel. THE FIRST CHOICE for every implementation step: any work that reads or "
         "changes multiple files or runs several commands is one step, and doing "
         "it inline is what makes the main context explode. Do not wait for the "
         "user to ask; after planning, delegate step by step. `task` must be "
@@ -260,14 +260,15 @@ void register_orchestration_tools(ToolRegistry* registry) {
     ToolDef def;
     def.name = "research_step";
     def.description =
-        "\u8c03\u7814\u7528\u6237\u9700\u6c42\uff08\u53ea\u8bfb\u5b50\u4ee3\u7406\uff0c\u7ed3\u679c\u56de\u4e3b\u4ee3\u7406\uff09. Research what the user is "
-        "asking for in a READ-ONLY subagent and get back a summary only. Use "
-        "this BEFORE writing the todo list: read the relevant files, find how "
+        "\u8c03\u7814\u7528\u6237\u9700\u6c42\uff08\u53ea\u8bfb\u5b50\u4ee3\u7406\uff0c\u7ed3\u679c\u56de\u4e3b\u4ee3\u7406\uff09. THIS IS THE FIRST CALL OF A ROUND "
+        "when the request is not fully understood: research what the user is "
+        "asking for in a READ-ONLY subagent and get back a summary only. Call it "
+        "BEFORE writing the todo list - read the relevant files, find how "
         "something works, or look up an API, then plan from the answer. Doing "
         "that inline with read_file/find_files spends the main context on "
-        "material used once. This tool NEVER writes todos or code and its "
-        "result does not move any checklist item: YOU still write the plan and "
-        "the todo list afterwards. `task` must be self-contained.";
+        "material used once. It never writes todos or code: after reading its "
+        "answer YOU write the plan and the todo list. `task` must be "
+        "self-contained.";
     Json params = Json::object();
     params["type"] = "object";
     params["properties"] = obj({
@@ -309,9 +310,11 @@ void register_orchestration_tools(ToolRegistry* registry) {
     ToolDef def;
     def.name = "emit_steps";
     def.description =
-        "并行发射本轮 todo 的子代理（有向图求解后按依赖分批并行）. Hand the whole checklist to the host "
+        "并行发射本轮 todo 的子代理（有向图求解后按依赖分批并行）. THE FIRST CHOICE when the "
+        "checklist has independent items: hand the whole checklist to the host "
         "as a dependency graph and it launches every step in a normal subagent, "
-        "in PARALLEL where the graph allows it. `deps` maps a todo id to the ids "
+        "in PARALLEL where the graph allows it. Use `complete_step` instead for a "
+        "single item, or when items must run one at a time. `deps` maps a todo id to the ids "
         "it waits for: {\"3\":[1,2]} means 3 starts only after 1 and 2 finish; an "
         "empty list means it can start immediately. Only the ids listed here are "
         "emitted - do not edit the todo list while it runs.\n\n"
