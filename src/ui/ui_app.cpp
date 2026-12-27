@@ -996,10 +996,42 @@ std::vector<comp::ChatMsg> subagent_transcript_messages(const Json& transcript,
   std::vector<Turn> turns;
   Turn cur;
   bool open = false;
+  // OLD RECORDS HAVE NO `seed` MARKER.
+  //
+  // Records written before the marker existed still carry the main session's
+  // history inline. A fork's own task is the user message that opens with the
+  // "you are in an isolated context" preamble (see run_subagent), so anything
+  // before the FIRST such message is context. Records without one (independent
+  // subagents, which never replay history) are left alone.
+  size_t work_from = 0;
+  {
+    static const char* kZh = "你已进入独立上下文，请在这里完成任务。";
+    static const char* kEn = "You are now in an isolated context; complete the task";
+    for (size_t k = 0; k < transcript.size(); ++k) {
+      const Json& e = transcript[k];
+      if (jsonutil::get<std::string>(e, "role", "") != "user") continue;
+      std::string t = jsonutil::get<std::string>(e, "content",
+                      jsonutil::get<std::string>(e, "text", ""));
+      if (t.compare(0, std::strlen(kZh), kZh) == 0 ||
+          t.compare(0, std::strlen(kEn), kEn) == 0) {
+        work_from = k;
+        break;
+      }
+    }
+  }
   for (size_t k = 0; k < transcript.size(); ++k) {
     const Json& e = transcript[k];
     std::string role = jsonutil::get<std::string>(e, "role", "");
     if (role.empty() || role == "system" || role == "tool") continue;
+    // CONTEXT IS NOT WORK.
+    //
+    // A fork replays the main session's transcript so the model has the context
+    // it was delegated from; a follow-up replays the previous run. Those
+    // messages carry `seed` and are NOT work this agent did - rendering them
+    // put the main session's whole history above the subagent's own work ("子代理
+    // 页面渲染的过程还有主代理的历史，这是上下文，不是要渲染的工作历史").
+    if (jsonutil::get<bool>(e, "seed", false)) continue;
+    if (k < work_from) continue;
     if (role == "user") {
       if (open) turns.push_back(cur);
       cur = Turn();

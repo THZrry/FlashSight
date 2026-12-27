@@ -2758,6 +2758,19 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   Json prior = req.contains("priorTranscript") && req["priorTranscript"].is_array()
                    ? req["priorTranscript"]
                    : Json::array();
+  // CONTEXT IS NOT WORK.
+  //
+  // A fork replays the main session's transcript as its own prior turns, and a
+  // follow-up replays the previous run. Both are CONTEXT for the model - they
+  // are not work THIS agent did. The record keeps the whole transcript (the
+  // model needs it on a follow-up), but the view that renders "what this agent
+  // did" must start at the agent's own task. Without that distinction the detail
+  // page showed the main session's entire history above the subagent's own work
+  // ("子代理页面渲染的过程还有主代理的历史，这是上下文，不是要渲染的工作历史").
+  //
+  // The boundary is a per-message `seed` marker rather than an index: the
+  // transcript is rebuilt, compacted and replayed on every run, so an index
+  // would drift. A message without the marker is work this agent did.
   if (!prior.empty()) {
     opts.history.seed_messages = prior;
   } else if (fork) {
@@ -2801,6 +2814,15 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
                                     : std::string();
           if (content.empty()) continue;
         }
+        // MARKED AS CONTEXT, NOT WORK.
+        //
+        // The fork replays the main session's history so the model has the
+        // context it was delegated from. That history is NOT work this agent
+        // did: the record view must start at the agent's own task. The marker
+        // travels with the message (the provider adapter rebuilds every message
+        // field by field, so it never reaches the wire), and it survives a
+        // follow-up because the previous transcript is replayed verbatim.
+        m["seed"] = true;
         seeded.push_back(m);
       }
     }

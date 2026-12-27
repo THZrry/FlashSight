@@ -6089,6 +6089,121 @@ FS_TEST(uiapp_subagent_transcript_uses_work_log_shape) {
   EXPECT_TRUE(d.find("the final answer") != std::string::npos);
 }
 
+// CONTEXT IS NOT WORK: a fork replays the main session's transcript so the model
+// has the context it was delegated from, and those messages are marked `seed`.
+// The record view must start at the agent's own task - it used to render the
+// main session's whole history above the subagent's work ("子代理页面渲染的过程
+// 还有主代理的历史，这是上下文，不是要渲染的工作历史").
+FS_TEST(uiapp_subagent_transcript_skips_seed_context) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    AppState::SubagentDetail det;
+    det.loaded = true;
+    det.row.id = "sub_1";
+    det.row.kind = "research";
+    det.row.status = "done";
+    // Two seed turns (the main session's history) + the agent's own turn.
+    det.row.transcript = Json::array(
+        {Json{{"role", "user"}, {"content", "main session question"}, {"seed", true}},
+         Json{{"role", "assistant"}, {"content", "main session answer"}, {"seed", true}},
+         Json{{"role", "user"},
+              {"content", "你已进入独立上下文，请在这里完成任务。\n\n任务：\nlook at it"}},
+         Json{{"role", "assistant"}, {"content", "the subagent's own answer"}}});
+    s.subagent_details["sub_1"] = det;
+    SideTab t;
+    t.id = "sb1";
+    t.kind = "subagent";
+    t.subagent_id = "sub_1";
+    t.title = "research";
+    s.side_tabs.push_back(t);
+    s.active_side = "sb1";
+  });
+  std::string d = dom.dump();
+  EXPECT_TRUE(d.find("the subagent's own answer") != std::string::npos);
+  EXPECT_TRUE(d.find("main session question") == std::string::npos);
+  EXPECT_TRUE(d.find("main session answer") == std::string::npos);
+  // One turn: the agent's own.
+  std::vector<comp::ChatMsg>& ms = app.state().subagent_details["sub_1"].messages;
+  int users = 0;
+  for (size_t i = 0; i < ms.size(); ++i) {
+    if (ms[i].role == "user") ++users;
+  }
+  EXPECT_EQ(users, 1);
+}
+
+// The same for a RECORD WRITTEN BEFORE THE MARKER EXISTED: its transcript still
+// has the main history inline, and the fork's own task is the user message that
+// opens with the isolated-context preamble.
+FS_TEST(uiapp_subagent_transcript_skips_legacy_seed_context) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    AppState::SubagentDetail det;
+    det.loaded = true;
+    det.row.id = "sub_1";
+    det.row.kind = "research";
+    det.row.status = "done";
+    det.row.transcript = Json::array(
+        {Json{{"role", "system"}, {"content", "you are FlashSight"}},
+         Json{{"role", "user"}, {"content", "main session question"}},
+         Json{{"role", "assistant"}, {"content", "main session answer"}},
+         Json{{"role", "user"},
+              {"content", "你已进入独立上下文，请在这里完成任务。\n\n任务：\nlook at it"}},
+         Json{{"role", "assistant"}, {"content", "the subagent's own answer"}}});
+    s.subagent_details["sub_1"] = det;
+    SideTab t;
+    t.id = "sb1";
+    t.kind = "subagent";
+    t.subagent_id = "sub_1";
+    t.title = "research";
+    s.side_tabs.push_back(t);
+    s.active_side = "sb1";
+  });
+  std::string d = dom.dump();
+  EXPECT_TRUE(d.find("the subagent's own answer") != std::string::npos);
+  EXPECT_TRUE(d.find("main session question") == std::string::npos);
+  EXPECT_TRUE(d.find("main session answer") == std::string::npos);
+}
+
+// An INDEPENDENT subagent (local-research) never replays history: its transcript
+// has no preamble and no seed marker, so every message is its own work.
+FS_TEST(uiapp_subagent_transcript_keeps_independent_work) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    AppState::SubagentDetail det;
+    det.loaded = true;
+    det.row.id = "sub_1";
+    det.row.kind = "local-research";
+    det.row.status = "done";
+    det.row.transcript = Json::array(
+        {Json{{"role", "system"}, {"content", "you are a subagent"}},
+         Json{{"role", "user"}, {"content", "inspect the tree"}},
+         Json{{"role", "assistant"}, {"content", "found it"}}});
+    s.subagent_details["sub_1"] = det;
+    SideTab t;
+    t.id = "sb1";
+    t.kind = "subagent";
+    t.subagent_id = "sub_1";
+    t.title = "local-research";
+    s.side_tabs.push_back(t);
+    s.active_side = "sb1";
+  });
+  std::string d = dom.dump();
+  EXPECT_TRUE(d.find("inspect the tree") != std::string::npos);
+  EXPECT_TRUE(d.find("found it") != std::string::npos);
+}
+
 // A live row that the stored transcript already carries is UPDATED, not
 // duplicated: the agent's newest calls arrive as events before the record does.
 FS_TEST(uiapp_subagent_live_rows_merge_into_transcript) {
