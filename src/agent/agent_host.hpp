@@ -174,7 +174,8 @@ class AgentHost {
   // ----- 子代理（FsApi subagent.*）-----
   // `role` 决定用哪个角色模型（设置 model.role.*）：
   //   "main"          subagent_spawn 原始入口
-  //   "completeStep"  complete_step / step / research_step
+  //   "researchStep"  research_step
+  //   "completeStep"  complete_step / step
   //   "emitSteps"     emit_steps 发射的步骤
   // 对应的设置值为空串时回退会话模型；`model` 非空（内部入口/测试）则直接使用。
   FsResult subagent_spawn(const std::string& sid, const std::string& kind,
@@ -431,7 +432,7 @@ class AgentHost {
   // configured. A spawn therefore inherits from its NEAREST ancestor that has an
   // entry, walking the subagent records when the direct key is missing.
   ContextInput seed_for(const std::string& owner);
-  // Role model from settings (model.role.main / completeStep / emitSteps).
+  // Role model from settings (model.role.main / researchStep / completeStep / emitSteps).
   // Empty = the caller falls back to the session model (env.model).
   std::string role_model_for(const ContextInput& env, const std::string& role);
   std::map<std::string, ContextInput> session_ctx_;

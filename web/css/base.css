@@ -3342,6 +3342,12 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .palette-preview-forest  { background: #2f8f5b; }
 .palette-preview-plum    { background: #8b4a9c; }
 .palette-preview-amber   { background: #b5761b; }
+.palette-preview-teal    { background: #0f8b8d; }
+.palette-preview-rose    { background: #c0346b; }
+.palette-preview-indigo  { background: #4f46e5; }
+.palette-preview-sand    { background: #8a6d3b; }
+.palette-preview-mono    { background: #2b2d33; }
+.palette-preview-system  { background: AccentColor; }
 
 /* a value with -/+ buttons: for settings with a sane range and a natural step */
 .stepper { display: flex; align-items: center; gap: 8px; }
@@ -3567,6 +3573,8 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 }
 .mpb-prov + .mpb-name { flex: 0 1 auto; }
 .mpb-caret { color: var(--text-faint); font-size: 12px; }
+/* 思考强度图标（在模型按钮里，代替原来的独立按钮）。 */
+.mpb-think { color: var(--text-faint); font-size: 12px; margin-left: 2px; }
 /* A settings field that holds a model: the button plus an optional "clear"
    button (clearing means "inherit", which is a real choice, not an empty value). */
 .model-field { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -3584,11 +3592,12 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .model-picker {
   position: absolute; z-index: 41;
   right: 0; bottom: calc(100% + 8px);
-  /* 比原来瘦一圈：980x620 在 1080p 上几乎盖住半个窗口，头和行也偏宽松。
+  /* 比原来瘦一圈（原本 980x620 在 1080p 上几乎盖住半个窗口）。不做成袖珍：
+     左供应商列加宽到 300（设计图要求供应商这边占比变大），右模型列表相应缩短。
      高度固定（不是 max-height）：列表短时窗口不能跟着缩，否则切供应商
      或者打字过滤时整个弹窗会跳。 */
-  width: min(820px, 90vw);
-  height: min(520px, 66vh);
+  width: min(780px, 90vw);
+  height: min(480px, 64vh);
   display: flex; flex-direction: column;
   background: var(--panel);
   border: 1px solid var(--border-strong);
@@ -3604,18 +3613,18 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .mp-head {
   display: flex; align-items: center; gap: 10px;
   padding: 10px 12px; border-bottom: 1px solid var(--border);
-  flex-wrap: nowrap; min-width: 0;
+  flex-wrap: wrap; min-width: 0; row-gap: 6px;
 }
 .mp-title { font-weight: 600; flex: none; }
-.mp-roles { display: flex; align-items: center; gap: 2px; flex: none; }
+.mp-roles { display: flex; align-items: center; gap: 2px; flex: none; flex-wrap: wrap; }
 .mp-role {
   display: flex; flex-direction: column; align-items: flex-start;
-  padding: 4px 10px; border-radius: var(--radius-sm);
+  padding: 4px 8px; border-radius: var(--radius-sm);
   cursor: pointer; line-height: 1.25; min-width: 0;
 }
 .mp-role:hover { background: var(--hover); }
 .mp-role.active { background: var(--accent-soft); }
-.mp-role-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.mp-role-title { font-size: 12px; font-weight: 600; white-space: nowrap; }
 .mp-think { display: flex; align-items: center; gap: 6px; flex: none; }
 .mp-think-label { font-size: 12px; color: var(--text-dim); white-space: nowrap; }
 /* 分段条：每档一段，选中档及以下都填色，所以拉满时整条都是色（原生 range
@@ -3632,7 +3641,7 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .mp-think-cur { font-size: 12px; min-width: 2em; }
 .mp-cols { flex: 1; display: flex; min-height: 0; }
 .mp-providers {
-  width: 280px; flex: none; overflow: auto;
+  width: 300px; flex: none; overflow: auto;
   border-right: 1px solid var(--border);
   padding: 6px;
 }
@@ -4217,7 +4226,9 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
 .plan-empty { font-size: 12.5px; }
 .plan-title { font-weight: 600; font-size: 12.5px; color: var(--text-dim); margin-bottom: 6px; }
 .plan-step { display: flex; gap: 8px; padding: 3px 0; font-size: 13px; align-items: center; }
-.plan-text { flex: 1; min-width: 0; }
+/* A long checklist item wraps inside the panel instead of pushing the row wider
+   than .todo-float (which produced a horizontal scrollbar on the float). */
+.plan-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 /* Status marker: the checklist exists to show PROGRESS, so the state has to be
    visible at a glance, not only by reading the text.
 

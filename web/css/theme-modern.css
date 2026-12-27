@@ -1,10 +1,15 @@
-/* theme-modern.css - open, airy, editorial. The reference is the current
- * generation of agent UIs (DeepSeek / Codex style): a wide reading column, no
- * boxes around content, generous line height, monochrome surfaces where the
- * accent is used for ONE thing at a time, and fully rounded pills for controls.
+/* theme-modern.css - open, airy, editorial (the DSH / Codex generation of agent
+ * UIs): a wide reading column, no boxes around content, generous line height,
+ * and a monochrome surface where the accent marks ONE thing at a time.
  *
- * Like the other themes it is tokens + a handful of structural overrides; the
- * component CSS in base.css stays the single source of layout truth.
+ * The difference from Material is structural, not cosmetic: Material puts every
+ * thing in a tonal container with a hairline and a shadow; Modern removes the
+ * container entirely. Process blocks (reasoning, the work log, tool rows) are
+ * text on the page - no border, no background, no radius - and only open up
+ * when you expand them.
+ *
+ * The accent DEFAULT lives in `:where(...)` (zero specificity) so a palette
+ * class always wins over it.
  */
 :root[data-style="modern"] {
   --radius: 14px;
@@ -19,51 +24,48 @@
   --line-height: 1.72;
 }
 
-/* Modern light: light grey canvas, white surfaces, a saturated blue accent.
-   The accent used to be near-black (same as --text), which made every link,
-   active row and primary button read as plain text. */
+:where(:root[data-style="modern"]) {
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #ffffff;
+}
+
+/* Modern light: near-white canvas, no panel tint, accent-tinted hovers. */
 :root[data-style="modern"],
 :root[data-style="modern"][data-mode="light"] {
-  --bg: #f4f5f7;
+  --bg: #fafafa;
   --panel: #ffffff;
-  --panel-2: #f8f9fb;
-  --panel-3: #f0f1f5;
-  --border: #e2e4e9;
-  --border-strong: #cfd3db;
+  --panel-2: #ffffff;
+  --panel-3: color-mix(in srgb, var(--accent) 6%, #f4f4f6);
+  --border: #e6e7eb;
+  --border-strong: #d4d6dc;
   --text: #141519;
   --text-dim: #5f6370;
   --text-faint: #5f6673;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: #eaf1fe;
-  --accent-text: #ffffff;
-  --sel: #e8f0fe;
-  --hover: rgba(20, 21, 25, .04);
-  --active: rgba(20, 21, 25, .08);
-  --titlebar: #ffffff;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, #ffffff);
+  --sel: color-mix(in srgb, var(--accent) 18%, #ffffff);
+  --hover: color-mix(in srgb, var(--accent) 7%, transparent);
+  --active: color-mix(in srgb, var(--accent) 12%, transparent);
+  --titlebar: #fafafa;
   --code-bg: #f5f6f9;
   --code-text: #24292f;
 }
 
-/* Modern dark: true black-ish canvas, text-led, a light-blue accent (NOT the
-   text colour - the old #f2f3f6 accent was literally --text). */
+/* Modern dark: true black-ish canvas, text-led. */
 :root[data-style="modern"][data-mode="dark"] {
   --bg: #0e0f11;
   --panel: #141519;
   --panel-2: #191b20;
-  --panel-3: #101114;
+  --panel-3: color-mix(in srgb, var(--accent) 8%, #101114);
   --border: #262a31;
   --border-strong: #343a44;
   --text: #f2f3f6;
   --text-dim: #a3a8b4;
   --text-faint: #8b93a3;
-  --accent: #7aa2ff;
-  --accent-hover: #9bb8ff;
-  --accent-soft: #1b2a44;
-  --accent-text: #0e0f11;
-  --sel: #24344f;
-  --hover: rgba(255, 255, 255, .05);
-  --active: rgba(255, 255, 255, .09);
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, #141519);
+  --sel: color-mix(in srgb, var(--accent) 30%, #141519);
+  --hover: color-mix(in srgb, var(--accent) 10%, transparent);
+  --active: color-mix(in srgb, var(--accent) 16%, transparent);
   --titlebar: #0e0f11;
   --code-bg: #121317;
 }
@@ -100,6 +102,60 @@
   background: var(--panel-3);
   border-radius: 20px;
   padding: 10px 14px;
+}
+
+/* ---- PROCESS IS TEXT, NOT A CARD ----------------------------------------
+   The reasoning block, the work log and the tool rows are the model's private
+   process. In this style they have NO border, NO background and NO radius:
+   they sit on the page as quiet text and only become visible when expanded.
+   (Material puts them in tonal containers; that is the difference between the
+   two themes.) */
+:root[data-style="modern"] .think-block,
+:root[data-style="modern"] .work-block,
+:root[data-style="modern"] .tool-block,
+:root[data-style="modern"] .subagent-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+:root[data-style="modern"] .think-head,
+:root[data-style="modern"] .work-head,
+:root[data-style="modern"] .tb-head {
+  background: transparent;
+  border: 0;
+  color: var(--text-dim);
+}
+:root[data-style="modern"] .think-head:hover,
+:root[data-style="modern"] .work-head:hover,
+:root[data-style="modern"] .tb-head:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+:root[data-style="modern"] .think-body,
+:root[data-style="modern"] .work-body,
+:root[data-style="modern"] .tb-body {
+  background: transparent;
+  border: 0;
+  color: var(--text-dim);
+}
+/* The expanded work log is separated from the answer by a hairline on its
+   left edge only - a guide rail, not a box. */
+:root[data-style="modern"] .work-body {
+  border-left: 1px solid var(--border);
+  padding-left: 12px;
+}
+
+/* Code blocks stay a surface (code needs its own ground) but lose the border. */
+:root[data-style="modern"] .code-wrap {
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+}
+:root[data-style="modern"] .code-head,
+:root[data-style="modern"] .code-lines {
+  background: transparent;
+  border-color: var(--border);
 }
 
 /* Controls are pills. */

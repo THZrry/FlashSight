@@ -42,9 +42,11 @@ bool is_delegation_tool_name(const std::string& n) {
 // argument; a subagent's model comes from settings (model.role.*), empty = the
 // session model. Role names are the setting suffixes:
 //   main          subagent_spawn (raw escape hatch)
-//   completeStep  complete_step / step / research_step
+//   researchStep  research_step (read-only research)
+//   completeStep  complete_step / step
 //   emitSteps     emit_steps steps
 std::string role_model_key(const std::string& role) {
+  if (role == "researchStep") return kKeyModelRoleResearchStep;
   if (role == "completeStep") return kKeyModelRoleCompleteStep;
   if (role == "emitSteps") return kKeyModelRoleEmitSteps;
   return kKeyModelRoleMain;
@@ -1235,7 +1237,7 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       //
       // Its own preset (`research`), NOT `local-research`: that name now means
       // a normal writable agent, and research_step must stay read-only.
-      return do_spawn("research", "completeStep", args, /*force_wait=*/true, out);
+      return do_spawn("research", "researchStep", args, /*force_wait=*/true, out);
     }
     if (op == "complete") {
       // Implementation work: writable, and it owns its checklist item.

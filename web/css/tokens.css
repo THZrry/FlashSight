@@ -142,14 +142,46 @@
 }
 
 /* ---- palettes: each overrides the HUE variables only, so it composes with
-   whichever mode is active (light/dark greys stay as they are) ---- */
-:root.palette-slate   { --accent: #5b7a99; --accent-hover: #6d8cad; --accent-soft: #e7edf3; --sel: #d3dfe9; }
-:root.palette-forest  { --accent: #2f8f5b; --accent-hover: #26794c; --accent-soft: #e3f2e9; --sel: #cfe8da; }
-:root.palette-plum    { --accent: #8b4a9c; --accent-hover: #774084; --accent-soft: #f2e7f5; --sel: #e4d2ea; }
-:root.palette-amber   { --accent: #b5761b; --accent-hover: #9a6416; --accent-soft: #fbf0dc; --sel: #f0dfc0; }
-:root[data-mode="dark"].palette-slate  { --accent: #8fb0cc; --accent-hover: #a6c3da; --accent-soft: #24313c; --sel: #2b3d4c; --accent-text: #0d151c; }
-:root[data-mode="dark"].palette-forest { --accent: #5cc98a; --accent-hover: #7ad7a1; --accent-soft: #1c3327; --sel: #234434; --accent-text: #08160e; }
-:root[data-mode="dark"].palette-plum   { --accent: #c48fd4; --accent-hover: #d3a5e0; --accent-soft: #2e2133; --sel: #3d2b45; --accent-text: #170d1a; }
-:root[data-mode="dark"].palette-amber  { --accent: #e0a94f; --accent-hover: #eabb6c; --accent-soft: #332a18; --sel: #453823; --accent-text: #1a1206; }
+   whichever mode is active (light/dark greys stay as they are).
+   The `[data-style]` in the selector is deliberate: a theme file declares
+   `:root[data-style="material"] { --accent: ... }` which has the SAME
+   specificity as `:root.palette-x` and, being loaded later, won - so picking a
+   palette did nothing under Material/Modern. One extra attribute makes the
+   palette win regardless of load order, for every style. ---- */
+:root[data-style].palette-slate   { --accent: #5b7a99; --accent-hover: #4d6b88; --accent-soft: #e7edf3; --sel: #d3dfe9; --accent-text: #ffffff; }
+:root[data-style].palette-forest  { --accent: #2f8f5b; --accent-hover: #26794c; --accent-soft: #e3f2e9; --sel: #cfe8da; --accent-text: #ffffff; }
+:root[data-style].palette-plum    { --accent: #8b4a9c; --accent-hover: #774084; --accent-soft: #f2e7f5; --sel: #e4d2ea; --accent-text: #ffffff; }
+:root[data-style].palette-amber   { --accent: #b5761b; --accent-hover: #9a6416; --accent-soft: #fbf0dc; --sel: #f0dfc0; --accent-text: #ffffff; }
+:root[data-style].palette-teal    { --accent: #0f8b8d; --accent-hover: #0c7577; --accent-soft: #e0f2f2; --sel: #cbe6e6; --accent-text: #ffffff; }
+:root[data-style].palette-rose    { --accent: #c0346b; --accent-hover: #a52a5b; --accent-soft: #fde8f0; --sel: #f7d3e1; --accent-text: #ffffff; }
+:root[data-style].palette-indigo  { --accent: #4f46e5; --accent-hover: #4338ca; --accent-soft: #e9e7fd; --sel: #d7d4fb; --accent-text: #ffffff; }
+:root[data-style].palette-sand    { --accent: #8a6d3b; --accent-hover: #755c31; --accent-soft: #f5efe3; --sel: #e9dfca; --accent-text: #ffffff; }
+/* 黑白：无彩色强调，靠对比度而不是色相区分。 */
+:root[data-style].palette-mono    { --accent: #2b2d33; --accent-hover: #16181d; --accent-soft: #e8e9ec; --sel: #d8dade; --accent-text: #ffffff; }
+/* 系统配色：用系统的强调色（CSS Color 4 的 AccentColor 关键字，WebView2 与
+   浏览器都支持）。派生色用 color-mix；不支持时退回默认蓝。 */
+:root[data-style].palette-system  {
+  --accent: AccentColor;
+  --accent-hover: color-mix(in srgb, AccentColor 84%, black);
+  --accent-soft: color-mix(in srgb, AccentColor 14%, white);
+  --sel: color-mix(in srgb, AccentColor 24%, white);
+  --accent-text: #ffffff;
+}
+:root[data-style][data-mode="dark"].palette-slate  { --accent: #8fb0cc; --accent-hover: #a6c3da; --accent-soft: #24313c; --sel: #2b3d4c; --accent-text: #0d151c; }
+:root[data-style][data-mode="dark"].palette-forest { --accent: #5cc98a; --accent-hover: #7ad7a1; --accent-soft: #1c3327; --sel: #234434; --accent-text: #08160e; }
+:root[data-style][data-mode="dark"].palette-plum   { --accent: #c48fd4; --accent-hover: #d3a5e0; --accent-soft: #2e2133; --sel: #3d2b45; --accent-text: #170d1a; }
+:root[data-style][data-mode="dark"].palette-amber  { --accent: #e0a94f; --accent-hover: #eabb6c; --accent-soft: #332a18; --sel: #453823; --accent-text: #1a1206; }
+:root[data-style][data-mode="dark"].palette-teal   { --accent: #4fd1d3; --accent-hover: #6fdcde; --accent-soft: #12302f; --sel: #1a3f3e; --accent-text: #06201f; }
+:root[data-style][data-mode="dark"].palette-rose   { --accent: #f472a6; --accent-hover: #f78fba; --accent-soft: #3a1a2a; --sel: #4a2135; --accent-text: #2a0d19; }
+:root[data-style][data-mode="dark"].palette-indigo { --accent: #a5a0ff; --accent-hover: #bcb8ff; --accent-soft: #23214a; --sel: #2c2a5c; --accent-text: #0e0d26; }
+:root[data-style][data-mode="dark"].palette-sand   { --accent: #d8c08a; --accent-hover: #e3cfa0; --accent-soft: #2f2a1e; --sel: #3d3626; --accent-text: #1c1608; }
+:root[data-style][data-mode="dark"].palette-mono   { --accent: #d9dbe0; --accent-hover: #f0f1f4; --accent-soft: #2a2c31; --sel: #35383e; --accent-text: #14161a; }
+:root[data-style][data-mode="dark"].palette-system {
+  --accent: AccentColor;
+  --accent-hover: color-mix(in srgb, AccentColor 80%, white);
+  --accent-soft: color-mix(in srgb, AccentColor 26%, black);
+  --sel: color-mix(in srgb, AccentColor 40%, black);
+  --accent-text: #ffffff;
+}
 
 * { box-sizing: border-box; }

@@ -38,10 +38,12 @@ constexpr char kKeyUiLang[] = "ui.language";                     // "auto|zh|en"
 constexpr char kKeyModelPrefSummary[] = "model.pref.summary";     // {model} 空=继承会话模型
 // 子代理角色模型：值是模型 id，空串=继承会话模型。
 //   main          subagent_spawn 原始入口（逃生口）
-//   completeStep  complete_step / step / research_step
+//   researchStep  research_step（只读调研）
+//   completeStep  complete_step / step
 //   emitSteps     emit_steps 发射的步骤
 // 工具 schema 不再有 model 参数，子代理用哪个模型只由这里决定。
 constexpr char kKeyModelRoleMain[] = "model.role.main";
+constexpr char kKeyModelRoleResearchStep[] = "model.role.researchStep";
 constexpr char kKeyModelRoleCompleteStep[] = "model.role.completeStep";
 constexpr char kKeyModelRoleEmitSteps[] = "model.role.emitSteps";
 // 逐模型设置（provider.md §4：用户自定义 > API > 预置 > 保守缺省）。

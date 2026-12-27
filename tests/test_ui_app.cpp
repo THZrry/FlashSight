@@ -2409,7 +2409,8 @@ FS_TEST(uiapp_model_picker_selection_is_provider_aware) {
   // p2's page: exactly the selected pair.
   app.update([](AppState& s) { s.model_picker_provider = "p2"; });
   EXPECT_EQ(count("class=\"mp-model active\""), 1);
-  EXPECT_EQ(count("fa-check"), 1);
+  // The active row is marked by its background only: the check mark was removed.
+  EXPECT_EQ(count("fa-check"), 0);
 }
 
 // Opening the picker must land on the provider that owns the current model, not
@@ -2490,6 +2491,31 @@ FS_TEST(uiapp_pick_model_refreshes_thinking_levels) {
   EXPECT_EQ(app.state().model_thinking_default, std::string("low"));
   // medium is meaningless on off/low/high -> replaced by the model's default.
   EXPECT_EQ(app.state().thinking, std::string("low"));
+}
+
+// A pick made under a SUBAGENT role writes model.role.<role> and leaves the
+// session's own model alone. The picker's role tabs used to be decoration.
+FS_TEST(uiapp_pick_model_under_a_role_writes_the_role_setting) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s);
+    s.model = "session-model";
+    s.model_picker_open = true;
+    s.model_picker_owner = "composer";
+    s.model_picker_role = "research-step";
+  });
+  app.pick_model("p1", "cheap-model");
+  // the role setting got it...
+  Json v = app.state().settings_values;
+  ASSERT_TRUE(v.is_object());
+  EXPECT_TRUE(v.contains("model.role.researchStep"));
+  EXPECT_EQ(app.state().settings_values["model.role.researchStep"]["value"].get<std::string>(),
+            std::string("cheap-model"));
+  // ...and the session model is untouched.
+  EXPECT_EQ(app.state().model, std::string("session-model"));
 }
 
 // Above 20 models the list is sorted and grouped by initial; below it the
@@ -4657,10 +4683,9 @@ FS_TEST(uiapp_history_follows_only_when_pinned) {
 }
 
 // The composer's thinking control must exist even for a model whose table carries
-// no level ladder. The user's own models report caps.thinking=false with an empty
-// ladder, and the old rule - "render only when model_thinking_levels is
-// non-empty" - meant the control they kept asking for never appeared. The
-// disable/enable pair is a FALLBACK, not the normal case.
+// The thinking control lives INSIDE the model picker now (the segmented bar in
+// its header): the composer only carries an icon showing the current level.
+// No level ladder -> the disable/enable pair is the FALLBACK, not the normal case.
 FS_TEST(uiapp_composer_thinking_falls_back_to_disable_enable) {
   NullDom dom;
   AppState st = AppState::make();
@@ -4674,21 +4699,24 @@ FS_TEST(uiapp_composer_thinking_falls_back_to_disable_enable) {
   });
   app.show("sess_a");
   std::string d = dom.dump();
-  // ONE control: an icon button that opens the level list. There is no second
-  // widget next to it any more ("思考档位，思考档位（重复！）").
-  EXPECT_TRUE(d.find("thinking-btn") != std::string::npos);
-  EXPECT_TRUE(d.find("thinking-sel") == std::string::npos);
+  // The composer has NO thinking button any more; only the model button, which
+  // carries the level icon.
+  EXPECT_TRUE(d.find("thinking-btn") == std::string::npos);
+  EXPECT_TRUE(d.find("mpb-think") != std::string::npos);
   EXPECT_TRUE(d.find("fa-power-off") != std::string::npos);  // 关 = power-off
   // No synthetic "默认" row: with a real ladder configured, the model's own
   // default IS the default. A literal 默认 next to concrete levels was
   // meaningless ("你不会以为用'默认'表示模型设置里的吧").
   EXPECT_TRUE(d.find("\"\u9ed8\u8ba4\"") == std::string::npos);
-  // Opening the button lists BOTH fallback levels, each with its own glyph.
-  app.update([](AppState& s) { s.thinking_menu_open = true; });
+  // Opening the model picker shows the segmented bar with BOTH fallback levels.
+  app.update([](AppState& s) {
+    s.model_picker_open = true;
+    s.model_picker_owner = "composer";
+    s.model_picker_role = "main";
+  });
   std::string m = dom.dump();
-  EXPECT_TRUE(m.find("think-menu") != std::string::npos);
-  EXPECT_TRUE(m.find("\"\u5173\"") != std::string::npos);  // 关 (disable)
-  EXPECT_TRUE(m.find("\"\u5f00\"") != std::string::npos);  // 开 (enable)
+  EXPECT_TRUE(m.find("mp-think-bar") != std::string::npos);
+  EXPECT_EQ(count_class(app.tree_for_test(), "mp-think-seg"), 2);
 }
 
 // A model's configured ladder is used verbatim AND its configured default is the
@@ -4709,22 +4737,22 @@ FS_TEST(uiapp_composer_thinking_prefers_configured_levels) {
   });
   app.show("sess_a");
   std::string d = dom.dump();
-  EXPECT_TRUE(d.find("thinking-btn") != std::string::npos);
   // The button shows the configured default, not the first level.
   EXPECT_TRUE(d.find("\u9ad8") != std::string::npos);  // 高
   // "开/关" belong to the fallback pair only; their absence proves the configured
   // levels were used instead.
   EXPECT_TRUE(d.find("\"\u5f00\"") == std::string::npos);
   EXPECT_TRUE(d.find("\"\u5173\"") == std::string::npos);
-  // The list offers every configured level, each with its OWN icon: 低=gauge,
-  // 中=brain, 高=fire. One shared glyph made them indistinguishable
-  // ("图标也只有关闭和其他").
-  app.update([&](AppState& s) { s.thinking_menu_open = true; });
+  // The picker offers every configured level, each with its OWN icon: 低=gauge,
+  // 中=brain, 高=fire.
+  app.update([](AppState& s) {
+    s.model_picker_open = true;
+    s.model_picker_owner = "composer";
+    s.model_picker_role = "main";
+  });
   std::string m = dom.dump();
-  EXPECT_TRUE(m.find("\u4f4e") != std::string::npos);  // 低
-  EXPECT_TRUE(m.find("\u4e2d") != std::string::npos);  // 中
-  EXPECT_TRUE(m.find("fa-gauge") != std::string::npos);
-  EXPECT_TRUE(m.find("fa-brain") != std::string::npos);
+  EXPECT_EQ(count_class(app.tree_for_test(), "mp-think-seg"), 3);
+  // The bar's own icon shows the CURRENT level (高 = fire).
   EXPECT_TRUE(m.find("fa-fire") != std::string::npos);
 }
 
@@ -4748,12 +4776,10 @@ FS_TEST(uiapp_composer_thinking_session_choice_wins) {
   EXPECT_EQ(app.state().thinking, std::string("low"));
   std::string d = dom.dump();
   EXPECT_TRUE(d.find("\u4f4e") != std::string::npos);
-  EXPECT_TRUE(d.find("thinking-btn") != std::string::npos);
   EXPECT_TRUE(d.find("fa-gauge") != std::string::npos);  // 低's glyph
 }
 
-// Clicking a row of the thinking list sets the level and closes the list. This is
-// what the old decorative icon button never did ("这个按钮按下没反应").
+// Clicking a segment of the picker's bar sets the level.
 FS_TEST(uiapp_composer_thinking_menu_click_sets_level) {
   NullDom dom;
   AppState st = AppState::make();
@@ -4767,14 +4793,22 @@ FS_TEST(uiapp_composer_thinking_menu_click_sets_level) {
     s.model_thinking_default = "high";
   });
   app.show("sess_a");
-  app.update([](AppState& s) { s.thinking_menu_open = true; });
-  // The 低 row is the one carrying that label; drive its click handler exactly
-  // the way the DOM adapter would.
-  int hid = click_hid_in(app.tree_for_test(), "think-menu-item", "\u4f4e");
+  app.update([](AppState& s) {
+    s.model_picker_open = true;
+    s.model_picker_owner = "composer";
+    s.model_picker_role = "main";
+  });
+  // The 低 segment is index 0; drive its click handler exactly the way the DOM
+  // adapter would.
+  VNodePtr seg = find_by_key(app.tree_for_test(), "mp-think-seg:0");
+  ASSERT_TRUE(seg != nullptr);
+  int hid = 0;
+  for (size_t i = 0; i < seg->events.size(); ++i) {
+    if (seg->events[i].kind == EventKind::kClick) hid = seg->events[i].hid;
+  }
   ASSERT_TRUE(hid != 0);
   bus().fire(hid, "");
   EXPECT_EQ(app.state().thinking, std::string("low"));
-  EXPECT_FALSE(app.state().thinking_menu_open);
 }
 
 // A model level whose name we do not know still gets an icon (the generic bulb),
@@ -4792,7 +4826,6 @@ FS_TEST(uiapp_composer_thinking_unknown_level_has_fallback_icon) {
   });
   app.show("sess_a");
   std::string d = dom.dump();
-  EXPECT_TRUE(d.find("thinking-btn") != std::string::npos);
   EXPECT_TRUE(d.find("fa-lightbulb") != std::string::npos);
   // the raw value is still shown as the label (we do not invent a translation)
   EXPECT_TRUE(d.find("hyperdrive") != std::string::npos);

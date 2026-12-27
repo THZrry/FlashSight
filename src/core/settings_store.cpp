@@ -157,6 +157,7 @@ SettingValue SettingsStore::get(const std::string& key) const {
   else if (key == kKeySubagentMaxDepth) sv.value = 3;
   else if (key == kKeyThinkingLang) sv.value = "auto";
   else if (key == kKeyModelRoleMain) sv.value = "";
+  else if (key == kKeyModelRoleResearchStep) sv.value = "";
   else if (key == kKeyModelRoleCompleteStep) sv.value = "";
   else if (key == kKeyModelRoleEmitSteps) sv.value = "";
   else if (key == kKeySearchProvider) sv.value = "";

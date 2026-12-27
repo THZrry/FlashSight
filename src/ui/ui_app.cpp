@@ -1631,6 +1631,7 @@ void UiApp::switch_tab(const std::string& id, int dir) {
   st_.model_picker_target.clear();
   st_.model_picker_models.clear();
   st_.model_picker_loaded = false;
+  st_.model_picker_role = "main";
   st_.model_picker_focus.clear();
   st_.model_picker_focus_provider.clear();
   st_.skill_menu_open = false;
@@ -6912,15 +6913,11 @@ void UiApp::render() {
       VNodePtr pop = find_by_key_prefix(tree_, "model-picker:");
       VNodePtr anchor = find_by_key_prefix(tree_, "model-field:");
       if (pop && !anchor) {
-        // The composer picker must open above the INPUT, not above the model
-        // BUTTON: the button sits below the textarea, so anchoring to it covered
-        // the input with the popup. Clicks meant for the input then hit a model
-        // row (first click selected/closed, second focused) and "clicking
-        // outside" could not reach the field at all.
-        if (st_.model_picker_owner == "composer") {
-          anchor = find_by_key(tree_, "session-input");
-        }
-        if (!anchor) anchor = find_by_key(tree_, "model-btn-wrap");
+        // The composer picker aligns to the MODEL BUTTON (bottom edge of the
+        // popup on the button, flipping down when there is no room above). It
+        // used to anchor to the input box, which put the popup a row above the
+        // control that opened it.
+        anchor = find_by_key(tree_, "model-btn-wrap");
       }
       if (pop && anchor && pop->dom.valid() && anchor->dom.valid()) {
         dom_.place_popup(pop->dom, anchor->dom);
@@ -10006,61 +10003,17 @@ VNodePtr UiApp::build_session() {
       levels.push_back("enable");
     }
   }
+  // 思考强度不再是一个独立的输入框按钮：它已经合并进模型选择器头部（分段条）。
+  // 输入框只留一个图标提示当前档位，点模型按钮就能调。
   if (!levels.empty()) {
-    // Selection: the session's own choice if it is a valid level, otherwise the
-    // model's configured default, otherwise the first level. Never "nothing
-    // selected", because an empty value means "send no hint" and the control
-    // would then misrepresent that as one of the listed options.
     int sel = 0;
     std::string want = st_.thinking.empty() ? want_default : st_.thinking;
     for (size_t i = 0; i < levels.size(); ++i) {
       if (levels[i] == want) { sel = static_cast<int>(i); break; }
     }
     const std::string cur = levels[static_cast<size_t>(sel)];
-    // The button AND its list live in one wrapper, so the list opens right above
-    // the BUTTON. Rendering it as a child of the composer anchored to the
-    // composer's edge put it over the input box, a column away from the control
-    // that opened it.
-    H thwrap = el("div", "think-wrap");
-    thwrap.key("think-wrap");
-    H th = comp::icon_text_button(thinking_icon(cur), thinking_label(cur),
-                                  [this](const std::string&) {
-      update([&](AppState& s) { s.thinking_menu_open = !s.thinking_menu_open; });
-    }, "ghost");
-    th.key("thinking-btn");
-    th.cls("thinking-btn");
-    th.attr("title", tr("思考档位：") + thinking_label(cur));
-    thwrap.add(th);
-    if (st_.thinking_menu_open) {
-      H dismiss = el("div", "skill-menu-backdrop");
-      dismiss.on(EventKind::kClick, [this](const std::string&) {
-        update([&](AppState& s) { s.thinking_menu_open = false; });
-      });
-      thwrap.add(dismiss);
-      H pop = el("div", "think-menu");
-      pop.key("think-menu");
-      for (size_t i = 0; i < levels.size(); ++i) {
-        std::string lv = levels[i];
-        const bool on = static_cast<int>(i) == sel;
-        H it = el("div", on ? "think-menu-item active" : "think-menu-item");
-        it.on(EventKind::kClick, [this, lv](const std::string&) {
-          std::string sid = active_sid();
-          update([&](AppState& s) {
-            s.thinking = lv;
-            s.thinking_menu_open = false;
-          });
-          if (!sid.empty()) {
-            call_async("session.setThinking", Json{{"sid", sid}, {"thinking", lv}});
-          }
-        });
-        it.add(el("i", std::string("fa fa-") + thinking_icon(lv)));
-        it.add(el("span", "think-menu-label").text(thinking_label(lv)));
-        if (on) it.add(el("i", "fa fa-check"));
-        pop.add(it);
-      }
-      thwrap.add(pop);
-    }
-    right_tools.add(thwrap);
+    model_btn.add(el("i", std::string("fa fa-") + thinking_icon(cur) + " mpb-think")
+                      .attr("title", tr("思考强度：") + thinking_label(cur)));
   }
   // 挂起 sits right next to 发送. Both read as a WORD when there is room and as
   // an icon when there is not. Their height never changes, so crossing the
@@ -14523,6 +14476,8 @@ VNodePtr UiApp::build_settings() {
     static const PaletteRow kPalettes[] = {
         {"default", "默认蓝"}, {"slate", "石板灰"},
         {"forest", "森林绿"}, {"plum", "紫罗兰"}, {"amber", "琥珀橙"},
+        {"teal", "青绿"}, {"rose", "玫红"}, {"indigo", "靖蓝"},
+        {"sand", "沙色"}, {"mono", "黑白"}, {"system", "系统配色"},
     };
     H swatches = el("div", "palette-row");
     for (size_t i = 0; i < sizeof(kPalettes) / sizeof(kPalettes[0]); ++i) {
@@ -16833,11 +16788,18 @@ void UiApp::open_model_picker(const std::string& owner, const std::string& targe
   // Only a session pick knows the provider. A settings field stores the model id
   // alone, so there the first copy remains the best guess.
   std::string focus_provider = target.empty() ? st_.model_provider : std::string();
+  // 列表已经在手就不要重新转圈：每次打开都把 model_picker_models 清空、
+  // 回到“加载中…”，等一个往返才显示——这就是用户说的“模型列表加载还是很慢”。
+  // 保留上次的列表立即显示，再静默刷新（失败也不抹掉现有列表）。
+  const bool have_list = !st_.model_picker_models.empty();
   update([&](AppState& s) {
     s.model_picker_open = true;
     s.model_picker_owner = owner;
     s.model_picker_target = target;
     s.model_picker_query.clear();
+    // 每次打开都从“主会话”开始：上次停在子代理角色上，下次点模型按钮就会
+    // 以为自己在改会话模型，实际改的是子代理的。
+    s.model_picker_role = "main";
     s.model_picker_focus = focus;
     s.model_picker_focus_provider = focus_provider;
     // Open on the provider that OWNS the current model: that is the page the
@@ -16851,9 +16813,11 @@ void UiApp::open_model_picker(const std::string& owner, const std::string& targe
                                     : (s.providers.empty() ? std::string()
                                                            : s.providers[0].id);
     }
-    s.model_picker_models.clear();
-    s.model_picker_loaded = false;
-    s.model_picker_status.clear();
+    if (!have_list) {
+      s.model_picker_models.clear();
+      s.model_picker_loaded = false;
+      s.model_picker_status.clear();
+    }
   });
   load_picker_models(st_.model_picker_provider);
 }
@@ -16886,6 +16850,8 @@ void UiApp::load_picker_models(const std::string& provider_id) {
       // 列表不加载" report. The failure is reported by the status line below.
       update([&](AppState& s) {
         if (s.model_picker_provider != provider_id) return;
+        // A silent refresh that fails must not wipe a list already on screen.
+        if (s.model_picker_loaded && !s.model_picker_models.empty()) return;
         s.model_picker_loaded = true;
         s.model_picker_models.clear();
         s.model_picker_status = "加载失败：" + r.message;
@@ -16943,12 +16909,32 @@ void UiApp::load_picker_models(const std::string& provider_id) {
   });
 }
 
+// 选择器角色（UI 标签） -> 设置键。主会话没有键（它读会话自己的 model）。
+std::string role_setting_key(const std::string& role) {
+  if (role == "research-step") return "model.role.researchStep";
+  if (role == "complete-step") return "model.role.completeStep";
+  if (role == "emit-steps") return "model.role.emitSteps";
+  return std::string();
+}
+
 void UiApp::pick_model(const std::string& provider_id, const std::string& model_id) {
   if (model_id.empty()) return;
   std::string target = st_.model_picker_target;
   std::string sid = active_sid();
   // 选完不关弹窗（用户明确要求）：用户可能还要接着切角色/调思考强度。关闭靠
   // 关闭按钮、点 backdrop 或点弹窗外。
+  //
+  // 会话选择器的非主会话角色：写 model.role.<role>（空 = 继承会话模型），
+  // 不改会话自己的模型。
+  if (target.empty() && st_.model_picker_owner == "composer" &&
+      st_.model_picker_role != "main") {
+    const std::string key = role_setting_key(st_.model_picker_role);
+    if (!key.empty()) {
+      set_setting(key, model_id);
+      toast(tr("已设为 ") + model_id);
+    }
+    return;
+  }
   if (target.empty()) {
     // the session's model. The PROVIDER is part of the choice: with the same
     // model id on two providers, storing only the id always sent the request to
@@ -17064,7 +17050,7 @@ std::string mp_balance_line(const std::vector<AppState::BalanceRow>& rows,
       }
       return s;
     }
-    if (b.status == "unsupported") return tr("不支持");
+    if (b.status == "unsupported") return tr("余额未知");
     return b.note.empty() ? tr("获取失败") : b.note;
   }
   return tr("余额未知");
@@ -17091,6 +17077,14 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
   // 供应商余额。设置页的模型字段（会话默认 / 模型偏好 / 子代理）仍用旧布局，
   // 只跟着尺寸变小。
   const bool session_picker = (owner == "composer");
+  // 按角色看当前模型：主会话读会话的 model，其余角色读 model.role.<role> 设置
+  // （空 = 继承会话模型，此时 displayed 为空，列表里不标任何选中项）。
+  std::string shown_model = current;
+  std::string shown_provider = current_provider;
+  if (session_picker && st_.model_picker_role != "main") {
+    shown_model = sv_str(st_.settings_values, role_setting_key(st_.model_picker_role), "");
+    shown_provider.clear();
+  }
   H pop = el("div", session_picker ? "model-picker" : "model-picker plain");
   pop.key("model-picker:" + owner);
   pop.anim(anim::kPop);
@@ -17099,8 +17093,9 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
   H head = el("div", "mp-head");
   head.add(el("span", "mp-title").text(tr("选择模型")));
   if (session_picker) {
-    // 角色标签：主会话 / 分步子代理 / 并行子代理。设计稿里标签下的
-    // `complete_step` / `emit_steps` 是标注（说明哪个工具），不是界面文字。
+    // 角色标签：主会话 / 调研子代理 / 分步子代理 / 并行子代理。设计稿里标签下的
+    // `research_step` / `complete_step` / `emit_steps` 是标注（说明哪个工具），
+    // 不是界面文字。
     struct RoleTab {
       const char* key;
       const char* title;
@@ -17108,6 +17103,7 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
     };
     static const RoleTab kRoles[] = {
         {"main", "主会话", "主会话使用的模型"},
+        {"research-step", "调研子代理", "research_step 使用的模型"},
         {"complete-step", "分步子代理", "complete_step 使用的模型"},
         {"emit-steps", "并行子代理", "emit_steps 使用的模型"},
     };
@@ -17119,7 +17115,6 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
       tab.key("mp-role:" + rk);
       tab.attr("title", kRoles[i].tip);
       tab.on(EventKind::kClick, [this, rk](const std::string&) {
-        // 本轮只切 UI 状态；按角色保存模型由后续步骤接上。
         update([&](AppState& s) { s.model_picker_role = rk; });
       });
       tab.add(el("span", "mp-role-title").text(tr(kRoles[i].title)));
@@ -17127,9 +17122,15 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
     }
     head.add(roles);
     head.add(el("span", "grow"));
-    // 思考强度：分段条，每段一个档位，点哪段就是哪档。用分段条而不是原生
-    // <input type=range>：range 的 max 是「档位数-1」，拉到最右时轨道只填到
-    // 倒数第二格，看着像没满；分段条每格都是独立的一段，满就是满。
+  } else {
+    head.add(el("span", "grow"));
+  }
+  // 思考强度：分段条，每段一个档位，点哪段就是哪档。用分段条而不是原生
+  // <input type=range>：range 的 max 是「档位数-1」，拉到最右时轨道只填到
+  // 倒数第二格，看着像没满；分段条每格都是独立的一段，满就是满。
+  //
+  // 只对主会话角色显示：思考强度是会话级设置，子代理角色没有自己的档位。
+  if (session_picker && st_.model_picker_role == "main") {
     std::vector<std::string> levels = st_.model_thinking_levels;
     std::string want_default = st_.model_thinking_default;
     if (levels.empty() && !st_.model.empty()) {
@@ -17172,8 +17173,6 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
       think.add(el("span", "mp-think-cur").text(thinking_label(cur)));
     }
     head.add(think);
-  } else {
-    head.add(el("span", "grow"));
   }
   head.add(comp::icon_button("\u2715", tr("关闭"), [this](const std::string&) {
     close_model_picker();
@@ -17190,16 +17189,24 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
     item.key("mp-" + p.id);
     std::string pid = p.id;
     item.on(EventKind::kClick, [this, pid](const std::string&) {
+      bool have_all = false;
       update([&](AppState& s) {
         s.model_picker_provider = pid;
-        s.model_picker_models.clear();
-        s.model_picker_loaded = false;
-        s.model_picker_status.clear();
         // A query typed against one provider's models should not silently
         // filter the next provider's list down to nothing.
         s.model_picker_query.clear();
+        // model.allEnabled already returned EVERY enabled model of EVERY
+        // provider: switching the left column is a pure in-memory filter, so
+        // there is nothing to fetch. Re-asking on every click made the list
+        // blink to "加载中…" and wait a round trip for data already in hand.
+        have_all = s.model_picker_loaded && !s.model_picker_models.empty();
+        if (!have_all) {
+          s.model_picker_models.clear();
+          s.model_picker_loaded = false;
+          s.model_picker_status.clear();
+        }
       });
-      load_picker_models(pid);
+      if (!have_all) load_picker_models(pid);
     });
     if (session_picker) {
       const std::string nm = p.name.empty() ? p.id : p.name;
@@ -17278,10 +17285,10 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
     // A session from before provider identity was persisted has no remembered
     // provider. The backend then resolves by id (first enabled copy), so mark
     // that copy rather than every provider's copy as selected.
-    std::string effective_provider = current_provider;
-    if (effective_provider.empty() && !current.empty()) {
+    std::string effective_provider = shown_provider;
+    if (effective_provider.empty() && !shown_model.empty()) {
       for (size_t i = 0; i < st_.model_picker_models.size(); ++i) {
-        if (st_.model_picker_models[i].id == current) {
+        if (st_.model_picker_models[i].id == shown_model) {
           effective_provider = st_.model_picker_models[i].provider;
           break;
         }
@@ -17306,7 +17313,7 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
       }
       // Selection is the (provider, model) PAIR. Comparing the id alone marked
       // both providers' copies as chosen, so the page showed two checkmarks.
-      bool cur = m.id == current &&
+      bool cur = m.id == shown_model &&
                  (effective_provider.empty() || m.provider.empty() ||
                   m.provider == effective_provider);
       H row = el("div", cur ? "mp-model active" : "mp-model");
@@ -17337,7 +17344,6 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
       if (m.context_len > 0) {
         row.add(el("span", "mp-ctx dim").text(mp_ctx_len(m.context_len)));
       }
-      if (cur) row.add(el("i", "fa fa-check"));
       list.add(row);
     }
     mside.add(list);
