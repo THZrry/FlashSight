@@ -9938,7 +9938,6 @@ VNodePtr UiApp::build_session() {
     }
     model_btn.add(el("span", "mpb-name").text(st_.model));
   }
-  model_btn.add(el("span", "mpb-caret").text("\u25be"));
   if (!st_.model_available) {
     // The remembered model is gone. The box is already empty (refresh cleared
     // it); mark it so the reason is visible at a glance instead of the user
@@ -10015,6 +10014,8 @@ VNodePtr UiApp::build_session() {
     model_btn.add(el("i", std::string("fa fa-") + thinking_icon(cur) + " mpb-think")
                       .attr("title", tr("思考强度：") + thinking_label(cur)));
   }
+  // 下拉小箭头放在最后（强度图标之后），才是“模型 · 强度 ▾”的阅读顺序。
+  model_btn.add(el("span", "mpb-caret").text("\u25be"));
   // 挂起 sits right next to 发送. Both read as a WORD when there is room and as
   // an icon when there is not. Their height never changes, so crossing the
   // threshold cannot reflow the row.
