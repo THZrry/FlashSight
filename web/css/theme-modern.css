@@ -8,8 +8,8 @@
  * text on the page - no border, no background, no radius - and only open up
  * when you expand them.
  *
- * The accent DEFAULT lives in `:where(...)` (zero specificity) so a palette
- * class always wins over it.
+ * The accent DEFAULT lives in tokens.css, not here: a theme file is loaded
+ * after tokens.css, so a rule here would beat the palette rules there.
  */
 :root[data-style="modern"] {
   --radius: 14px;
@@ -29,13 +29,13 @@
   --col-max: 62%;
 }
 
-:where(:root[data-style="modern"]) {
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-text: #ffffff;
-}
+/* The default accent lives in tokens.css (0,2,0) so a palette can replace it.
+   It used to sit here in `:where(...)` (0,0,0), which lost to the 0,2,0 mode
+   block in tokens.css - Modern's blue never applied at all. */
 
-/* Modern light: near-white canvas, no panel tint, accent-tinted hovers. */
+/* Modern light: near-white canvas, no panel tint. TEXT and CODE colours are
+   NOT set here: tokens.css owns them (mode = neutral scale, palette = tint), so
+   a theme cannot end up with text colours that disagree with the palette. */
 :root[data-style="modern"],
 :root[data-style="modern"][data-mode="light"] {
   --bg: #fafafa;
@@ -44,16 +44,14 @@
   --panel-3: color-mix(in srgb, var(--accent) 6%, #f4f4f6);
   --border: #e6e7eb;
   --border-strong: #d4d6dc;
-  --text: #141519;
-  --text-dim: #5f6370;
-  --text-faint: #5f6673;
   --accent-soft: color-mix(in srgb, var(--accent) 12%, #ffffff);
   --sel: color-mix(in srgb, var(--accent) 18%, #ffffff);
   --hover: color-mix(in srgb, var(--accent) 7%, transparent);
   --active: color-mix(in srgb, var(--accent) 12%, transparent);
   --titlebar: #fafafa;
-  --code-bg: #f5f6f9;
-  --code-text: #24292f;
+  /* The BASE, not --code-bg: tokens.css derives --code-bg from this and the
+     palette, so a palette re-tints the code ground under Modern too. */
+  --code-bg-base: #f5f6f9;
 }
 
 /* Modern dark: true black-ish canvas, text-led. */
@@ -64,15 +62,12 @@
   --panel-3: color-mix(in srgb, var(--accent) 8%, #101114);
   --border: #262a31;
   --border-strong: #343a44;
-  --text: #f2f3f6;
-  --text-dim: #a3a8b4;
-  --text-faint: #8b93a3;
   --accent-soft: color-mix(in srgb, var(--accent) 22%, #141519);
   --sel: color-mix(in srgb, var(--accent) 30%, #141519);
   --hover: color-mix(in srgb, var(--accent) 10%, transparent);
   --active: color-mix(in srgb, var(--accent) 16%, transparent);
   --titlebar: #0e0f11;
-  --code-bg: #121317;
+  --code-bg-base: #121317;
 }
 
 /* ---- structure: no boxes, more air ------------------------------------- */

@@ -13,8 +13,10 @@
  *   * ONE border language: a single soft accent-tinted hairline everywhere, so
  *     containers read as one family instead of "some bordered, some not".
  *
- * The accent DEFAULT lives in `:where(...)` (zero specificity) so a palette
- * class (`:root.palette-x`, specificity 0,2,0) always wins over it.
+ * The accent DEFAULT lives in tokens.css (`:root[data-style="material"]`), not
+ * here: a theme file is loaded after tokens.css, so a rule here would beat the
+ * palette rules there. tokens.css also owns every text/code colour - this file
+ * only derives surfaces from the accent.
  */
 :root[data-style="material"] {
   --radius: 16px;
@@ -30,15 +32,15 @@
   --focus-ring: 0 0 0 3px var(--accent-soft);
 }
 
-/* Default accent (MD3 baseline purple). Zero specificity on purpose: a palette
-   class must be able to replace it. */
-:where(:root[data-style="material"]) {
-  --accent: #6750a4;
-  --accent-hover: #4f378b;
-  --accent-text: #ffffff;
-}
+/* The default accent lives in tokens.css (0,2,0) so a palette can replace it.
+   It used to sit here in `:where(...)` (0,0,0), which lost to the 0,2,0 mode
+   block in tokens.css - Material's purple never applied at all. */
 
-/* ---- Material light: accent-tinted canvas, tonal containers ---- */
+/* ---- Material light: accent-tinted canvas, tonal containers ----
+   Surfaces are derived from the accent; TEXT and CODE colours are NOT set here.
+   They belong to tokens.css (the mode owns the neutral scale, the palette
+   re-tints it), so a theme cannot leave the app with two disagreeing text
+   colours - which is what made Material's code and reasoning text look off. */
 :root[data-style="material"],
 :root[data-style="material"][data-mode="light"] {
   --bg: color-mix(in srgb, var(--accent) 8%, #f6f4f9);
@@ -47,16 +49,22 @@
   --panel-3: color-mix(in srgb, var(--accent) 10%, #f3f0f7);
   --border: color-mix(in srgb, var(--accent) 16%, #e6e2ec);
   --border-strong: color-mix(in srgb, var(--accent) 28%, #d9d3e3);
-  --text: #1d1b20;
-  --text-dim: #49454f;
-  --text-faint: #6b6572;
+  /* The BASE tokens, not --text itself: tokens.css derives the live value from
+     these + the palette, so a palette can still re-tint the text. Literals on
+     purpose - the accent is applied ONCE, by that derivation layer; a mix that
+     referenced --accent here as well would tint the text twice. */
+  --text-base: #1d1b20;
+  --text-dim-base: #49454f;
+  --text-faint-base: #6b6572;
   --accent-soft: color-mix(in srgb, var(--accent) 16%, #ffffff);
   --sel: color-mix(in srgb, var(--accent) 22%, #ffffff);
   --hover: color-mix(in srgb, var(--accent) 8%, transparent);
   --active: color-mix(in srgb, var(--accent) 14%, transparent);
   --titlebar: color-mix(in srgb, var(--accent) 10%, #f3f0f7);
-  --code-bg: color-mix(in srgb, var(--accent) 9%, #f3f0f7);
-  --code-text: #1d1b20;
+  /* The BASE, not --code-bg: tokens.css derives --code-bg from this and the
+     palette, so Material keeps its tonal ground when a palette is picked. */
+  --code-bg-base: color-mix(in srgb, var(--accent) 9%, #f3f0f7);
+  --code-text-base: #1d1b20;
 }
 
 /* ---- Material dark: deep accent-tinted surfaces ---- */
@@ -67,15 +75,16 @@
   --panel-3: color-mix(in srgb, var(--accent) 12%, #2b2930);
   --border: color-mix(in srgb, var(--accent) 18%, #3a3742);
   --border-strong: color-mix(in srgb, var(--accent) 30%, #49454f);
-  --text: #e6e0e9;
-  --text-dim: #cac4d0;
-  --text-faint: #a09aa6;
+  --text-base: #e6e0e9;
+  --text-dim-base: #cac4d0;
+  --text-faint-base: #a09aa6;
   --accent-soft: color-mix(in srgb, var(--accent) 30%, #1c1b20);
   --sel: color-mix(in srgb, var(--accent) 38%, #1c1b20);
   --hover: color-mix(in srgb, var(--accent) 12%, transparent);
   --active: color-mix(in srgb, var(--accent) 20%, transparent);
   --titlebar: color-mix(in srgb, var(--accent) 8%, #1c1b20);
-  --code-bg: color-mix(in srgb, var(--accent) 10%, #2b2930);
+  --code-bg-base: color-mix(in srgb, var(--accent) 10%, #2b2930);
+  --code-text-base: #e6e0e9;
   --shadow-1: 0 1px 3px rgba(0, 0, 0, .5), 0 1px 2px rgba(0, 0, 0, .35);
   --shadow-2: 0 4px 10px rgba(0, 0, 0, .55), 0 1px 4px rgba(0, 0, 0, .4);
 }

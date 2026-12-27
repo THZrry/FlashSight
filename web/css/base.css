@@ -1435,47 +1435,30 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 }
 
 /* ---- syntax highlighting ----
-   One palette for both modes: code blocks sit on a dark surface in light mode
-   too (--code-bg), so a light-mode variant would only be wrong. Colours are
-   picked for contrast on #121418..#1b1d23, and every token class is a plain
-   colour change - no weight or background - so a long block stays calm.
+   The colours are TOKENS (see tokens.css): the mode picks the light or dark
+   set, and a palette re-tints them from its accent. base.css has no colour of
+   its own here, so a theme cannot end up with a light-mode palette on a tinted
+   ground ("Material 的代码文字颜色不行").
 
-   The ui.codeHighlight setting is honoured HERE, not in the renderer: with the
-   attribute off every token class inherits the block's own colour. That way
-   toggling the setting costs one attribute write instead of re-highlighting
-.hl-kw { color: #c678dd; }              /* keyword / control flow */
-.hl-ty { color: #e5c07b; }              /* built-in type */
-.hl-st { color: #98c379; }              /* string */
-.hl-nu { color: #d19a66; }              /* number */
-.hl-cm { color: #8b939f; font-style: italic; }  /* comment */
-.hl-pp { color: #d19a66; }              /* preprocessor / annotation */
-.hl-fn { color: #61afef; }              /* call site */
-.hl-at { color: #e06c75; }              /* attribute / property / JSON key */
-.hl-tg { color: #e06c75; }              /* tag / CSS selector */
-.hl-me { color: #56b6c2; }              /* markdown marker / diff header */
-.hl-ad { color: #98c379; }              /* diff added */
-.hl-de { color: #e06c75; }              /* diff removed */
-
-/* LIGHT MODE CODE COLOURS.
-   The one-dark palette above was used for BOTH modes on the theory that code
-   blocks always sit on a dark surface. That made light mode's code blocks look
-   like dark holes in a white page ("浅色模式代码没有变成相应的浅色配色").
-   Now --code-bg is light in light mode, so the tokens need their own palette:
-   GitHub-light-ish, chosen for contrast on #f6f8fa. */
-:root[data-mode="light"] .hl-kw { color: #cf222e; }
-:root[data-mode="light"] .hl-ty { color: #953800; }
-:root[data-mode="light"] .hl-st { color: #0a3069; }
-:root[data-mode="light"] .hl-nu { color: #0550ae; }
-:root[data-mode="light"] .hl-cm { color: #57606a; }
-:root[data-mode="light"] .hl-pp { color: #953800; }
-:root[data-mode="light"] .hl-fn { color: #8250df; }
-:root[data-mode="light"] .hl-at { color: #0550ae; }
-:root[data-mode="light"] .hl-tg { color: #116329; }
-:root[data-mode="light"] .hl-me { color: #0550ae; }
-:root[data-mode="light"] .hl-ad { color: #116329; }
-:root[data-mode="light"] .hl-de { color: #cf222e; }
+   Every token class is a plain colour change - no weight or background - so a
+   long block stays calm. The ui.codeHighlight setting is honoured HERE, not in
+   the renderer: with the attribute off every token class inherits the block's
+   own colour. That way toggling the setting costs one attribute write instead
+   of re-highlighting. */
+.hl-kw { color: var(--hl-kw); }              /* keyword / control flow */
+.hl-ty { color: var(--hl-ty); }              /* built-in type */
+.hl-st { color: var(--hl-st); }              /* string */
+.hl-nu { color: var(--hl-nu); }              /* number */
+.hl-cm { color: var(--hl-cm); font-style: italic; }  /* comment */
+.hl-pp { color: var(--hl-pp); }              /* preprocessor / annotation */
+.hl-fn { color: var(--hl-fn); }              /* call site */
+.hl-at { color: var(--hl-at); }              /* attribute / property / JSON key */
+.hl-tg { color: var(--hl-tg); }              /* tag / CSS selector */
+.hl-me { color: var(--hl-me); }              /* markdown marker / diff header */
+.hl-ad { color: var(--hl-ad); }              /* diff added */
+.hl-de { color: var(--hl-de); }              /* diff removed */
 /* The setting turns highlighting OFF: every token inherits the block's own
-   colour. Must come AFTER the palettes above or the light-mode rules win. */
+   colour. Must come AFTER the rules above or they win. */
 [data-code-highlight="0"] .hl-kw,
 [data-code-highlight="0"] .hl-ty,
 [data-code-highlight="0"] .hl-st,
