@@ -1556,7 +1556,8 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
         std::lock_guard<std::recursive_mutex> host_lock(lock());
         for (std::map<int, std::string>::const_iterator it = sub_of.begin();
              it != sub_of.end(); ++it) {
-          started.push_back(Json{{"todoId", it->first}, {"id", it->second}});
+          started.push_back(Json{{"todoId", it->first}, {"id", it->second},
+                                 {"task", task_of[it->first]}});
         }
       }
       {

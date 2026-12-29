@@ -1735,11 +1735,15 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .side-splitter:hover, .side-splitter:active { background: var(--accent-soft); }
 .side-splitter.collapsed { cursor: default; }
 .side-splitter.collapsed:hover { background: transparent; }
-/* collapse/expand handle riding on the divider */
+/* collapse/expand handle riding on the divider.
+   It sits at the BOTTOM of the divider, not at 50%: a chip at the vertical
+   middle covered the transcript's scrollbar and swallowed clicks meant for the
+   thumb. It is also only rendered when the window has a native title bar (a
+   frameless window has the same toggle in the top band). */
 .splitter-handle {
   position: absolute;
-  top: 50%; left: 50%;
-  transform: translate(-50%, -50%);
+  bottom: 10px; left: 50%;
+  transform: translateX(-50%);
   width: 22px; height: 44px;
   display: flex; align-items: center; justify-content: center;
   border: var(--border-w, 1px) solid var(--border-strong);
@@ -3356,12 +3360,16 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--border);
 }
-/* the outer ring holds the presets, one segment each */
+/* the outer ring is a TRACK for the preset dots, not a second hue field:
+   the presets are discrete colours, so the band behind them is a quiet neutral
+   surface. (It used to be another conic gradient, which made the ring look
+   like a duplicate of the inner disc - the preset colours never appeared at
+   all.) */
 .color-wheel-ring {
   position: absolute; inset: 0;
   border-radius: 50%;
-  background: conic-gradient(from 0deg,
-    #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+  background: var(--panel-3);
+  box-shadow: inset 0 0 0 1px var(--border);
   -webkit-mask: radial-gradient(circle at 50% 50%,
     transparent 0 74%, #000 74% 100%);
   mask: radial-gradient(circle at 50% 50%,
@@ -3376,6 +3384,21 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   box-shadow: 0 0 0 1px var(--border-strong);
   pointer-events: none;
 }
+/* A preset colour sitting on the outer ring. Its colour comes from the style
+   attribute (var(--accent-*)), so the swatch and the accent it applies are the
+   same literal in both modes. */
+.color-preset {
+  position: absolute;
+  width: 20px; height: 20px;
+  margin: -10px 0 0 -10px;
+  border-radius: 50%;
+  border: 2px solid var(--panel-2);
+  box-shadow: 0 0 0 1px var(--border);
+  cursor: pointer;
+  transition: transform .1s ease;
+}
+.color-preset:hover { transform: scale(1.12); }
+.color-preset.active { box-shadow: 0 0 0 2px var(--accent); }
 .color-panel { flex: 1; min-width: 0; }
 .color-follow {
   display: flex; align-items: center; gap: 10px;
@@ -4102,6 +4125,23 @@ label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: po
   padding-bottom: 7px;
   border-bottom: var(--border-w, 1px) solid var(--border);
   color: var(--text);
+}
+/* A heading with a trailing action: the label and the button share one line
+   and the rule under both. The button is an icon (design: reload sits at the
+   right end of the 风格 heading). */
+.section-title.has-action {
+  display: flex; align-items: center; gap: 8px;
+}
+.section-title.has-action .section-title-text { flex: 1; min-width: 0; }
+.section-title.has-action .icon-btn {
+  flex: none;
+  width: 24px; height: 24px;
+  border-color: transparent;
+  background: transparent;
+}
+.section-title.has-action .icon-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--hover);
 }
 
 .badge {

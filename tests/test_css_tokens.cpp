@@ -392,7 +392,10 @@ FS_TEST(css_material_code_has_its_own_ground_and_text) {
 
 // Modern renders process as TEXT, so the process body IS most of the screen.
 // Forcing --text-dim on it is what made the page read as dark grey on black
-// ("Modern 文字对比度太低几乎看不清"). The heads stay dim for hierarchy.
+// ("Modern 文字对比度太低几乎看不清"). It is now its OWN step of the ramp
+// (--text-process: above --text-dim, below --text) and the answer sits one
+// notch below full --text, so the two meet in the middle instead of sitting at
+// the opposite ends.
 FS_TEST(css_modern_process_body_is_body_text) {
   std::string mod = strip_comments(css("theme-modern.css"));
   if (mod.empty()) return;
@@ -401,6 +404,32 @@ FS_TEST(css_modern_process_body_is_body_text) {
   size_t body_end = mod.find('}', at);
   ASSERT_TRUE(body_end != std::string::npos);
   std::string body = mod.substr(at, body_end - at);
-  EXPECT_TRUE(body.find("color: var(--text)") != std::string::npos);
+  EXPECT_TRUE(body.find("color: var(--text-process)") != std::string::npos);
   EXPECT_TRUE(body.find("color: var(--text-dim)") == std::string::npos);
+  // ...and the answer text is a notch below full --text.
+  EXPECT_TRUE(mod.find("color: var(--text-body)") != std::string::npos);
+  // Both steps are defined in tokens.css, derived from --text / --text-dim.
+  std::string tok = strip_comments(css("tokens.css"));
+  EXPECT_TRUE(tok.find("--text-body: color-mix(") != std::string::npos);
+  EXPECT_TRUE(tok.find("--text-process: color-mix(") != std::string::npos);
+  EXPECT_TRUE(declares(tok, "--mix-text-body"));
+  EXPECT_TRUE(declares(tok, "--mix-text-process"));
+}
+
+// Modern has no boxes, so a caret pinned to the far right of a borderless row
+// floats in empty space. The fold caret and the subagent hint move to the LEFT
+// in this style; the other two keep them on the right.
+FS_TEST(css_modern_moves_row_affordances_left) {
+  std::string mod = strip_comments(css("theme-modern.css"));
+  if (mod.empty()) return;
+  size_t at = mod.find(".tb-caret,");
+  ASSERT_TRUE(at != std::string::npos);
+  size_t body_end = mod.find('}', at);
+  ASSERT_TRUE(body_end != std::string::npos);
+  std::string body = mod.substr(at, body_end - at);
+  EXPECT_TRUE(body.find("margin-left: 0") != std::string::npos);
+  EXPECT_TRUE(body.find("order: -1") != std::string::npos);
+  // base.css still right-aligns it for the framed styles.
+  std::string base = strip_comments(css("base.css"));
+  EXPECT_TRUE(base.find(".tb-caret { margin-left: auto;") != std::string::npos);
 }

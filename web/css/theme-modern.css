@@ -61,6 +61,12 @@
      .active / .sel only. */
   --mix-hover: 0%;
   --mix-active: 0%;
+  /* TEXT HIERARCHY: the answer sits a notch BELOW full --text (it was too
+     harsh: pure white on black in dark mode) and the process rows sit a notch
+     ABOVE --text-dim (they were too faint to read). The two meet in the middle
+     instead of sitting at the opposite ends of the ramp. */
+  --mix-text-body: 78%;
+  --mix-text-process: 62%;
 }
 
 /* Modern dark: same idea. The text ramp is the shared dark one, which is a
@@ -157,12 +163,42 @@
 :root[data-style="modern"] .tb-body {
   background: transparent;
   border: 0;
-  /* BODY copy, not --text-dim. Because this style renders process as text, the
-     process IS most of the screen; forcing --text-dim on it is what made the
-     whole page read as dark grey on black ("Modern 文字对比度太低几乎看不清").
-     The heads stay dim so the hierarchy still exists. */
-  color: var(--text);
+  /* PROCESS TEXT, which is a step of its own on the ramp: above --text-dim
+     (too faint to read) and below --text (the answer). Because this style
+     renders process as text, the process IS most of the screen - it needs to be
+     readable without competing with the answer. */
+  color: var(--text-process);
 }
+/* THE ANSWER, one notch below full --text: pure white on black was harsh. */
+:root[data-style="modern"] .msg.assistant .article {
+  color: var(--text-body);
+}
+/* NO BOXES MEANS NO RIGHT-EDGE AFFORDANCES. A caret pinned to the far right of
+   a borderless row floats in empty space: there is no frame edge for it to sit
+   against. In this style the fold caret and the "打开记录" hint move to the LEFT,
+   right after the icon, so the row reads as one left-aligned line of text. */
+:root[data-style="modern"] .tb-head,
+:root[data-style="modern"] .work-head {
+  gap: 6px;
+}
+/* The leading icon stays first; the caret and the record hint follow it on the
+   left instead of floating at the right edge. */
+:root[data-style="modern"] .tb-ico,
+:root[data-style="modern"] .work-head > .fa { order: -2; }
+:root[data-style="modern"] .tb-caret,
+:root[data-style="modern"] .think-caret {
+  margin-left: 0;
+  order: -1;
+}
+:root[data-style="modern"] .tb-open {
+  margin-left: 0;
+  order: -1;
+  border: 0;
+  padding: 0 2px;
+}
+/* The work head's trailing facts (完成 / 用时 / 时间) follow the label, so the
+   flex grow spacer must stop pushing them to the right edge. */
+:root[data-style="modern"] .work-head .grow { flex: 0 0 auto; }
 /* The expanded work log is separated from the answer by a hairline on its
    left edge only - a guide rail, not a box. */
 :root[data-style="modern"] .work-body {

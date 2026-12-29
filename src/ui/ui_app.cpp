@@ -937,6 +937,76 @@ std::string subagent_kind_label(const std::string& kind) {
   return kind;
 }
 
+// Read `"id": "sub_N"` out of a tool result that may no longer be valid JSON.
+//
+// The stored `detail` is capped with utf8::truncate(..., 4000), which appends a
+// bare newline - the text is then not parseable, and the id (the FIRST field of
+// the result) was lost even though it is still there in plain sight. That is
+// why a long research_step lost its "打开记录" button the moment the session was
+// reopened. This is a text scan, not a parser: it only has to find the first
+// `"id"` string value, which is what the result object starts with.
+std::string extract_subagent_id(const std::string& detail) {
+  size_t pos = detail.find("\"id\"");
+  while (pos != std::string::npos) {
+    size_t p = pos + 4;
+    while (p < detail.size() && (detail[p] == ' ' || detail[p] == '\t' ||
+                                 detail[p] == '\n' || detail[p] == '\r')) {
+      ++p;
+    }
+    if (p < detail.size() && detail[p] == ':') {
+      ++p;
+      while (p < detail.size() && (detail[p] == ' ' || detail[p] == '\t' ||
+                                   detail[p] == '\n' || detail[p] == '\r')) {
+        ++p;
+      }
+      if (p < detail.size() && detail[p] == '"') {
+        size_t e = detail.find('"', p + 1);
+        if (e != std::string::npos) {
+          std::string v = detail.substr(p + 1, e - p - 1);
+          // A subagent id is `sub_<n>`; anything else is some other `id` field.
+          if (v.rfind("sub_", 0) == 0) return v;
+        }
+      }
+    }
+    pos = detail.find("\"id\"", pos + 4);
+  }
+  return std::string();
+}
+
+// The worker ids of an emit_steps result, in order.
+//
+// Same reason as extract_subagent_id: the stored `detail` is capped at 4000
+// chars and a long `started` array is the first thing that gets cut, so the
+// document stops being JSON. Every entry is `{"todoId": N, "id": "sub_M"}`,
+// so a text scan still finds both fields.
+std::vector<std::string> extract_subagent_ids(const std::string& detail) {
+  std::vector<std::string> out;
+  size_t pos = 0;
+  while (true) {
+    size_t at = detail.find("\"id\"", pos);
+    if (at == std::string::npos) break;
+    pos = at + 4;
+    size_t p = pos;
+    while (p < detail.size() && (detail[p] == ' ' || detail[p] == '\t' ||
+                                 detail[p] == '\n' || detail[p] == '\r')) {
+      ++p;
+    }
+    if (p >= detail.size() || detail[p] != ':') continue;
+    ++p;
+    while (p < detail.size() && (detail[p] == ' ' || detail[p] == '\t' ||
+                                 detail[p] == '\n' || detail[p] == '\r')) {
+      ++p;
+    }
+    if (p >= detail.size() || detail[p] != '"') continue;
+    size_t e = detail.find('"', p + 1);
+    if (e == std::string::npos) break;
+    std::string v = detail.substr(p + 1, e - p - 1);
+    if (v.rfind("sub_", 0) == 0) out.push_back(v);
+    pos = e + 1;
+  }
+  return out;
+}
+
 // Assign the arrival key (`seq`) of every work entry of a message from the
 // STORED anchors (thoughts' `after`, interimAfter, guidanceAfter).
 //
@@ -2119,6 +2189,13 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
           // away - the throw would escape into the caller.
           Json d = jsonutil::parse_or(detail, Json::object());
           tb.subagent_id = jsonutil::get<std::string>(d, "id", "");
+          // A TRUNCATED detail is not JSON any more: `utf8::truncate(..., 4000)`
+          // appends a bare newline, which makes the whole document unparseable.
+          // That is exactly how a long research_step LOST its "打开记录" button
+          // on reload (its summary alone is 2-3 KB, so the id was still inside
+          // the text but the parse failed). Fall back to reading the id out of
+          // the raw text - the id is the FIRST field of the result object.
+          if (tb.subagent_id.empty()) tb.subagent_id = extract_subagent_id(detail);
           // NOTE: the step's SUMMARY is deliberately NOT copied into the
           // transcript. It is the tool RESULT (the subagent's answer to the
           // main agent) and lives in the collapsed tool row, exactly like
@@ -2137,7 +2214,46 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
           (tb.name == "complete_step" || tb.name == "research_step")) {
         tb.key = "sub:" + tb.subagent_id;
       }
+      // The MODEL's call id: a worker row names it as its parent, so the
+      // reloaded work log nests exactly like the live one.
+      tb.call_id = jsonutil::get<std::string>(tc[k], "id", "");
       if (!tb.name.empty()) m.tools.push_back(tb);
+      // emit_steps launched N workers. On the LIVE path each one got its own
+      // `sub:<id>` row under this call; a reloaded turn only had the call row,
+      // so every worker's record became unreachable ("工作记录按钮会消失，就看
+      // 不了那个子代理了"). Rebuild them from the stored id list.
+      //
+      // Turns saved before that list existed have only the RESULT text, and it
+      // is capped at 4000 chars - a long `started` array is the first thing cut.
+      // The ids are still in plain sight, so scan the text when the JSON no
+      // longer parses.
+      if (tb.name == "emit_steps") {
+        std::vector<std::string> worker_ids;
+        std::vector<std::string> worker_tasks;
+        if (tc[k].contains("subagentIds") && tc[k]["subagentIds"].is_array()) {
+          const Json& ids = tc[k]["subagentIds"];
+          for (size_t w = 0; w < ids.size(); ++w) {
+            if (!ids[w].is_object()) continue;
+            std::string sub_id = jsonutil::get<std::string>(ids[w], "id", "");
+            if (sub_id.empty()) continue;
+            worker_ids.push_back(sub_id);
+            worker_tasks.push_back(jsonutil::get<std::string>(ids[w], "task", ""));
+          }
+        } else {
+          worker_ids = extract_subagent_ids(detail);
+          worker_tasks.resize(worker_ids.size());
+        }
+        for (size_t w = 0; w < worker_ids.size(); ++w) {
+          comp::ToolBlock child;
+          child.name = "step";
+          child.summary = worker_tasks[w];
+          child.key = "sub:" + worker_ids[w];
+          child.subagent_id = worker_ids[w];
+          child.parent_call_id = tb.call_id;
+          child.ok = true;
+          m.tools.push_back(child);
+        }
+      }
     }
   }
   if (m.role == "assistant" && t.contains("keyPoints") && t["keyPoints"].is_array()) {
@@ -10540,13 +10656,22 @@ VNodePtr UiApp::build_session() {
   // ---- divider + collapsible side panel ----
   H split = el("div", st_.side_collapsed ? "side-splitter collapsed" : "side-splitter");
   split.key("side-splitter");
-  H handle = el("div", "splitter-handle");
-  handle.attr("title", st_.side_collapsed ? "展开侧栏" : "收起侧栏");
-  handle.text(st_.side_collapsed ? "\u2039" : "\u203a");
-  handle.on(EventKind::kClick, [this](const std::string&) {
-    update([&](AppState& s) { s.side_collapsed = !s.side_collapsed; });
-  });
-  split.add(handle);
+  // The collapse handle rides at the BOTTOM of the divider, not its middle: a
+  // chip at 50% sat right on top of the transcript's scrollbar and swallowed
+  // clicks meant for the thumb.
+  //
+  // It only exists when there is no in-app title bar. With a frameless window
+  // the top band already has the side toggle next to the window buttons, and
+  // two controls for one state is one too many.
+  if (!dom_.window_caps().frameless) {
+    H handle = el("div", "splitter-handle");
+    handle.attr("title", st_.side_collapsed ? "展开侧栏" : "收起侧栏");
+    handle.text(st_.side_collapsed ? "\u2039" : "\u203a");
+    handle.on(EventKind::kClick, [this](const std::string&) {
+      update([&](AppState& s) { s.side_collapsed = !s.side_collapsed; });
+    });
+    split.add(handle);
+  }
   mid.add(split);
   if (!st_.side_collapsed) mid.add(build_side_panel());
   top.add(mid);
@@ -14792,7 +14917,10 @@ VNodePtr UiApp::build_settings() {
   } else if (sec == "appearance") {
     // 外观：调色板 / 深浅 / 语言 / 字体 / 代码高亮。每一项都直接生效（写设置 +
     // 立即 apply_appearance），所以没有"保存"按钮，也不需要解释性文字。
-    body.add(comp::section_title(tr("主题")));
+    body.add(comp::section_title(tr("主题"), "rotate", [this](const std::string&) {
+      load_user_css();
+      toast(tr("已重新加载 css/ 下的样式"));
+    }, tr("重新加载自定义 CSS")));
     // STYLE first: it is the big choice (classic / material / modern) - a pure
     // CSS override, so switching is an attribute flip and nothing re-renders.
     //
@@ -14834,15 +14962,6 @@ VNodePtr UiApp::build_settings() {
         list.add(item);
       }
       body.add(list);
-      // User stylesheets: re-read <data root>/css/*.css right now (hot swap).
-      H ucss = el("div", "settings-actions");
-      ucss.add(comp::button(tr("重新加载自定义 CSS"), [this](const std::string&) {
-        load_user_css();
-        toast(tr("已重新加载 css/ 下的样式"));
-      }, "ghost"));
-      body.add(ucss);
-      body.add(comp::hint(tr(
-          "自定义样式放在数据目录的 css/ 里（任意 *.css，按文件名顺序叠加在内置主题之上）。")));
     }
     // 主题色：极坐标色盘。角度是色相，半径是明度（中心暗、外圈亮）。
     //
@@ -14884,6 +15003,54 @@ VNodePtr UiApp::build_settings() {
       });
       wheel.add(el("div", "color-wheel-ring"));
       wheel.add(el("div", "color-wheel-inner"));
+      // PRESETS on the outer ring. The ring is a track, and each preset sits on
+      // it at its own angle so the whole wheel reads as one control: the inner
+      // disc is the continuous hue/lightness field, the ring is the named
+      // colours. The colours come from tokens.css (--accent-*), so a preset dot
+      // and the accent it applies are the same literal in both modes.
+      {
+        struct Preset {
+          const char* id;
+          const char* var;
+          const char* tip;
+        };
+        static const Preset kPresets[] = {
+            {"default", "--accent-default", "默认"},
+            {"slate", "--accent-slate", "石板"},
+            {"forest", "--accent-forest", "森林"},
+            {"plum", "--accent-plum", "梅紫"},
+            {"amber", "--accent-amber", "琥珀"},
+            {"teal", "--accent-teal", "青绿"},
+            {"rose", "--accent-rose", "玫红"},
+            {"indigo", "--accent-indigo", "靖蓝"},
+            {"sand", "--accent-sand", "沙金"},
+            {"mono", "--accent-mono", "黑白"},
+        };
+        const int n = static_cast<int>(sizeof(kPresets) / sizeof(kPresets[0]));
+        for (int i = 0; i < n; ++i) {
+          // Start at 12 o'clock and go clockwise, matching the hue field.
+          // 44% of the box = the middle of the ring band (the ring spans 37%..50%).
+          double deg = -90.0 + 360.0 * static_cast<double>(i) / n;
+          double rad = deg * 3.14159265358979 / 180.0;
+          char style[160];
+          std::snprintf(style, sizeof(style),
+                        "left:%.2f%%;top:%.2f%%;background:var(%s);",
+                        50.0 + std::cos(rad) * 44.0,
+                        50.0 + std::sin(rad) * 44.0, kPresets[i].var);
+          std::string pid = kPresets[i].id;
+          bool on = (st_.ui_theme == pid);
+          H dot = el("div", on ? "color-preset active" : "color-preset");
+          dot.key("color-preset:" + pid);
+          dot.attr("style", style);
+          dot.attr("title", tr(kPresets[i].tip));
+          dot.on(EventKind::kClick, [this, pid](const std::string&) {
+            update([&](AppState& s) { s.ui_theme = pid; });
+            set_setting("ui.theme", pid);
+            apply_appearance();
+          });
+          wheel.add(dot);
+        }
+      }
       // Mark the accent that is in force now. A hex value is placed by its hue
       // (the angle) and its lightness (the radius); a named palette has no
       // position on the wheel, so nothing is marked.
@@ -14949,18 +15116,6 @@ VNodePtr UiApp::build_settings() {
       chooser.add(panel);
       body.add(chooser);
     }
-    body.add(comp::field(tr("深浅"), comp::select(
-        std::vector<std::string>{tr("跟随系统"), tr("浅色"), tr("深色")},
-        st_.ui_mode == "light" ? 1 : st_.ui_mode == "dark" ? 2 : 0,
-        [this](const std::string& v) {
-      int idx = std::atoi(v.c_str());
-      const char* modes[3] = {"auto", "light", "dark"};
-      std::string m = modes[idx < 0 || idx > 2 ? 0 : idx];
-      update([&](AppState& s) { s.ui_mode = m; });
-      set_setting("ui.mode", m);
-      apply_appearance();
-    })));
-
     body.add(comp::section_title(tr("语言")));
     body.add(comp::field(tr("界面语言"), comp::select(
         std::vector<std::string>{tr("跟随系统"), "中文", "English"},

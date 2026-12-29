@@ -503,8 +503,16 @@ H card(const std::string& cls, const std::vector<H>& children) {
   return c;
 }
 
-H section_title(const std::string& text) {
-  return el("h3", "section-title").text(text);
+H section_title(const std::string& text, const std::string& action_icon,
+                EventFn on_action, const std::string& action_tip) {
+  if (action_icon.empty() || !on_action) return el("h3", "section-title").text(text);
+  // Two children: the label and the button. The heading is a flex row so the
+  // button sits at the far right of the SAME line (design: the reload icon is
+  // right-aligned inside the 风格 title row, with the rule under both).
+  H h = el("h3", "section-title has-action");
+  h.add(el("span", "section-title-text").text(text));
+  h.add(icon_button(action_icon, action_tip.empty() ? text : action_tip, on_action));
+  return h;
 }
 
 H hint(const std::string& text) { return el("div", "hint").text(text); }

@@ -5579,6 +5579,100 @@ FS_TEST(uiapp_subagent_id_survives_history_reload) {
   EXPECT_TRUE(saw9);  // recovered from the stored result detail
 }
 
+// A TRUNCATED detail is not JSON any more: utf8::truncate(..., 4000) appends a
+// bare newline. A long research_step's summary alone is 2-3 KB, so the stored
+// result stopped parsing and the id - the FIRST field of the object, still in
+// plain sight - was lost. That is why the "打开记录" button disappeared from a
+// reopened session's work log.
+FS_TEST(uiapp_subagent_id_survives_a_truncated_result) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  Json asst = Json::object();
+  asst["role"] = "assistant";
+  asst["streamSummary"] = "done";
+  Json calls = Json::array();
+  Json c = Json::object();
+  c["name"] = "research_step";
+  c["ok"] = true;
+  // Valid JSON up to the truncation, then the bare newline the cap appends.
+  c["detail"] = "{\n  \"id\": \"sub_42\",\n  \"status\": \"done\",\n  \"summary\": \"" +
+                std::string(5000, 'x') + "\n... (truncated)";
+  calls.push_back(c);
+  asst["toolCalls"] = calls;
+  comp::ChatMsg m = app.turn_to_message_for_test(asst, 1);
+  ASSERT_TRUE(m.tools.size() == 1u);
+  EXPECT_EQ(m.tools[0].subagent_id, std::string("sub_42"));
+  // ...and the row keeps the agent key, so its nested rows still resolve.
+  EXPECT_EQ(m.tools[0].key, std::string("sub:sub_42"));
+}
+
+// emit_steps launches N workers. The live path gives each one its own `sub:<id>`
+// row; a reloaded turn only had the call row, so every worker's record became
+// unreachable. The stored id list rebuilds them.
+FS_TEST(uiapp_emit_steps_workers_survive_history_reload) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  Json asst = Json::object();
+  asst["role"] = "assistant";
+  asst["streamSummary"] = "done";
+  Json calls = Json::array();
+  Json c = Json::object();
+  c["name"] = "emit_steps";
+  c["id"] = "call_abc";
+  c["ok"] = true;
+  c["detail"] = "{\"emitted\":2}";
+  Json ids = Json::array();
+  ids.push_back(Json{{"id", "sub_18"}, {"todoId", 36}, {"task", "step one"}});
+  ids.push_back(Json{{"id", "sub_19"}, {"todoId", 37}, {"task", "step two"}});
+  c["subagentIds"] = ids;
+  calls.push_back(c);
+  asst["toolCalls"] = calls;
+  comp::ChatMsg m = app.turn_to_message_for_test(asst, 1);
+  // The call row + two worker rows.
+  ASSERT_TRUE(m.tools.size() == 3u);
+  EXPECT_EQ(m.tools[0].name, std::string("emit_steps"));
+  EXPECT_EQ(m.tools[1].key, std::string("sub:sub_18"));
+  EXPECT_EQ(m.tools[1].subagent_id, std::string("sub_18"));
+  EXPECT_EQ(m.tools[1].parent_call_id, std::string("call_abc"));
+  EXPECT_EQ(m.tools[1].summary, std::string("step one"));
+  EXPECT_EQ(m.tools[2].key, std::string("sub:sub_19"));
+  EXPECT_EQ(m.tools[2].parent_call_id, std::string("call_abc"));
+}
+
+// Turns saved BEFORE the id list was stored have only the result text, and that
+// text is capped at 4000 chars - a long `started` array is the first thing cut,
+// so the JSON no longer parses. The ids are still in plain sight; the reloaded
+// work log must still give every worker its "打开记录" button.
+FS_TEST(uiapp_emit_steps_workers_survive_a_truncated_result) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  Json asst = Json::object();
+  asst["role"] = "assistant";
+  asst["streamSummary"] = "done";
+  Json calls = Json::array();
+  Json c = Json::object();
+  c["name"] = "emit_steps";
+  c["id"] = "call_trunc";
+  c["ok"] = true;
+  c["detail"] = "{\n  \"emitted\": 3,\n  \"started\": [\n    {\n      \"todoId\": 22,\n      \"id\": \"sub_1\"\n    },\n    {\n      \"todoId\": 23,\n      \"id\": \"sub_2\"\n    },\n    {\n      \"todoId\": 24,\n      \"id\": \"sub_3\"\n    }\n  ],\n  \"note\": \"" +
+                std::string(4200, 'x') + "\n... (truncated)";
+  calls.push_back(c);
+  asst["toolCalls"] = calls;
+  comp::ChatMsg m = app.turn_to_message_for_test(asst, 1);
+  // The call row + three worker rows recovered from the raw text.
+  ASSERT_TRUE(m.tools.size() == 4u);
+  EXPECT_EQ(m.tools[1].key, std::string("sub:sub_1"));
+  EXPECT_EQ(m.tools[1].subagent_id, std::string("sub_1"));
+  EXPECT_EQ(m.tools[1].parent_call_id, std::string("call_trunc"));
+  EXPECT_EQ(m.tools[3].key, std::string("sub:sub_3"));
+}
+
 // Enter behaviour honours the 快捷键 page: rebinding 发送消息 to a Ctrl combo
 // makes plain Enter a newline (it used to be four fields nothing read).
 FS_TEST(uiapp_shortcut_rebinding_changes_enter_behaviour) {

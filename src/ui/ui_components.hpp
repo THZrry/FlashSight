@@ -82,7 +82,11 @@ H spinner();
 H progress(int pct);
 H empty_state(const std::string& hint, const std::string& action_label, EventFn on_action);
 H card(const std::string& cls, const std::vector<H>& children);
-H section_title(const std::string& text);
+// A section heading. `action_icon` (a Font Awesome name) adds a small icon
+// button at the RIGHT end of the heading - the design puts "reload the user
+// stylesheets" there instead of a full-width button row under the list.
+H section_title(const std::string& text, const std::string& action_icon = "",
+                EventFn on_action = nullptr, const std::string& action_tip = "");
 // small dim explanation line under a section title
 H hint(const std::string& text);
 H key_value(const std::string& k, const std::string& v);

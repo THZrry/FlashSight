@@ -1574,18 +1574,17 @@ FS_TEST(loop_continue_after_failure_runs_instead_of_queueing) {
   EXPECT_TRUE(cont.ok());
 }
 
-// SEVERAL INDEPENDENT DELEGATIONS IN ONE REPLY MUST OVERLAP.
+// SEVERAL INDEPENDENT `subagent_spawn(wait:true)` CALLS IN ONE REPLY MUST OVERLAP.
 //
-// `run_tool_group` executes a group strictly in order, and `complete_step`
-// blocks for its whole subagent. A reply carrying four independent steps was
-// therefore a serial chain: step 2 did not even START until step 1 finished, so
-// the batch cost sum(step) instead of max(step). That is the "并行派子代理最后
-// 都变成了串行" report.
+// `run_tool_group` executes a group strictly in order, and a waiting spawn
+// blocks for its whole agent. A reply carrying four independent spawns was
+// therefore a serial chain: the second did not even START until the first
+// finished. The pre-pass spawns them all FIRST and only then joins them.
 //
-// The pre-pass spawns every blocking delegation in the group FIRST and only then
-// joins them, so the subagents run concurrently. This pins that: with a model
-// that emits three complete_step calls, all three must be spawned before any of
-// them is awaited.
+// ONLY `subagent_spawn` is pre-spawned. `complete_step` / `research_step` are
+// the main session's own space in an isolated context and are rendered inline
+// under their call - they must stay blocking and one-at-a-time, which the next
+// test pins.
 FS_TEST(loop_parallel_subagents_overlap) {
   AgentLoop::Options opts;
   opts.sid = "s_parallel";
@@ -1601,13 +1600,14 @@ FS_TEST(loop_parallel_subagents_overlap) {
                              const std::function<void(const std::string&)>&) -> FsResult {
     ++round;
     if (round == 1) {
-      // Three delegations in ONE reply.
+      // Three waiting spawns in ONE reply.
       out->tool_calls = Json::array();
       for (int k = 0; k < 3; ++k) {
         out->tool_calls.push_back(
             Json{{"id", "c" + std::to_string(k)},
-                 {"name", "complete_step"},
-                 {"args", Json{{"task", "step " + std::to_string(k)}}}});
+                 {"name", "subagent_spawn"},
+                 {"args", Json{{"task", "step " + std::to_string(k)},
+                               {"wait", true}}}});
       }
       return FsResult::success();
     }
@@ -1618,7 +1618,7 @@ FS_TEST(loop_parallel_subagents_overlap) {
   std::vector<std::string> order;
   loop.invoke_tool = [&order](const ToolContext&, const std::string& name,
                               const Json& args) -> FsResult {
-    if (name != "complete_step") return FsResult::success(Json{{"ok", true}});
+    if (name != "subagent_spawn") return FsResult::success(Json{{"ok", true}});
     const std::string pre = jsonutil::get<std::string>(args, "prespawnedId", "");
     order.push_back(pre.empty() ? "spawn" : "wait:" + pre);
     return FsResult::success(Json{{"id", pre.empty() ? "sub_new" : pre},
@@ -1635,4 +1635,50 @@ FS_TEST(loop_parallel_subagents_overlap) {
   for (size_t i = 3; i < order.size(); ++i) {
     EXPECT_TRUE(order[i].compare(0, 5, "wait:") == 0);
   }
+}
+
+// `complete_step` / `research_step` ARE the main session's own work in an
+// isolated context: they render inline under the call that started them, so
+// they must stay blocking and strictly one-at-a-time. The parallel pre-pass
+// used to include them, which turned a reply carrying several of them into
+// concurrent forks - the user's "我要求内联的，阻塞会话，它是主会话的独立空间".
+FS_TEST(loop_complete_step_is_not_prespawned) {
+  AgentLoop::Options opts;
+  opts.sid = "s_inline";
+  opts.context.auto_mode = true;
+  opts.permission = "full";
+  AgentLoop loop(opts);
+  loop.load_history = [](Json* out) -> FsResult {
+    *out = Json::object();
+    return FsResult::success();
+  };
+  int round = 0;
+  loop.call_model = [&round](const ModelCallRequest&, ModelCallResult* out,
+                             const std::function<void(const std::string&)>&) -> FsResult {
+    ++round;
+    if (round == 1) {
+      out->tool_calls = Json::array();
+      for (int k = 0; k < 2; ++k) {
+        out->tool_calls.push_back(
+            Json{{"id", "d" + std::to_string(k)},
+                 {"name", "complete_step"},
+                 {"args", Json{{"task", "step " + std::to_string(k)}}}});
+      }
+      return FsResult::success();
+    }
+    out->text = "done";
+    return FsResult::success();
+  };
+  int calls = 0;
+  int prespawned = 0;
+  loop.invoke_tool = [&](const ToolContext&, const std::string& name,
+                         const Json& args) -> FsResult {
+    if (name != "complete_step") return FsResult::success(Json{{"ok", true}});
+    ++calls;
+    if (!jsonutil::get<std::string>(args, "prespawnedId", "").empty()) ++prespawned;
+    return FsResult::success(Json{{"id", "sub_inline"}, {"status", "done"}});
+  };
+  ASSERT_TRUE(loop.send("go").ok());
+  EXPECT_EQ(calls, 2);
+  EXPECT_EQ(prespawned, 0);
 }

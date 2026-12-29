@@ -188,6 +188,12 @@
   --mix-text: 8%;
   --mix-text-dim: 14%;
   --mix-text-faint: 16%;
+  /* How much of --text the TRANSCRIPT body and the PROCESS rows keep. 100% =
+     the full body colour (classic / material). Modern lowers both: its answer
+     text was too harsh and its process rows too faint, so the two meet in the
+     middle instead of sitting at opposite ends of the ramp. */
+  --mix-text-body: 100%;
+  --mix-text-process: 100%;
   --mix-code-text: 10%;
   --mix-titlebar: 8%;
   --mix-accent-soft: 14%;
@@ -287,6 +293,12 @@
   --text-dim: color-mix(in srgb, var(--accent) var(--mix-text-dim), var(--n-text-dim));
   --text-faint: color-mix(in srgb, var(--accent) var(--mix-text-faint),
                           var(--n-text-faint));
+  /* TWO intermediate steps on the SAME ramp, so a style can place the answer
+     text and the process rows at different points instead of jumping from
+     --text to --text-dim. 100% = --text, 0% = --text-dim. */
+  --text-body: color-mix(in srgb, var(--text) var(--mix-text-body), var(--text-dim));
+  --text-process: color-mix(in srgb, var(--text) var(--mix-text-process),
+                            var(--text-dim));
   --code-bg: color-mix(in srgb, var(--accent) var(--mix-code-bg), var(--n-code));
   --code-text: color-mix(in srgb, var(--accent) var(--mix-code-text), var(--n-code-text));
   --titlebar: color-mix(in srgb, var(--accent) var(--mix-titlebar), var(--n-bg));

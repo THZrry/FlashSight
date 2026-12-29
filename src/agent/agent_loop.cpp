@@ -721,20 +721,17 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
       t["streaming"] = false;
     }
   }
-  // ---- PARALLEL SUBAGENT PRE-PASS -----------------------------------------
+  // ---- PARALLEL SPAWN PRE-PASS --------------------------------------------
   //
-  // One assistant reply can carry several INDEPENDENT delegation calls ("these
-  // four steps do not depend on each other"). Executing the group strictly in
-  // order made that a serial chain: `complete_step` blocks for its whole
-  // subagent, so step 2 did not even start until step 1 had finished - N steps
-  // cost sum(step) instead of max(step), which is exactly the "并行派子代理最后
-  // 都变成了串行" report.
+  // `subagent_spawn(wait:true)` blocks for its whole agent, so a reply carrying
+  // several INDEPENDENT spawns executed strictly in order was a serial chain:
+  // the second did not even start until the first had finished.
   //
-  // Every blocking delegation in the group is spawned FIRST (non-blocking), then
-  // joined one at a time below. The join is cheap: the work already overlaps.
-  // Only `complete_step` / `subagent_spawn(wait:true)` are affected; every other
-  // tool keeps the strict in-order contract (a write must follow the read that
-  // produced it).
+  // ONLY that tool is pre-spawned. `complete_step` / `research_step` are NOT
+  // independent subagents - they are the main session's own space continuing in
+  // an isolated context, rendered inline under the call that started them - so
+  // they stay strictly one-at-a-time and blocking, exactly like every other
+  // tool (a write must follow the read that produced it).
   std::map<std::string, std::string> prespawned;  // callId -> subagent id
   if (calls.size() > 1 && invoke_tool) {
     for (size_t i = 0; i < calls.size(); ++i) {
@@ -742,16 +739,10 @@ FsResult AgentLoop::run_tool_group(const Json& calls, Json* messages) {
       Json n = prompt::normalize_tool_call(
           calls[i], "call_" + std::to_string(turn_started_ms_) + "_" + std::to_string(i));
       std::string nm = jsonutil::get<std::string>(n, "name", "");
-      if (nm != "complete_step" && nm != "research_step" && nm != "subagent_spawn") {
-        continue;
-      }
+      if (nm != "subagent_spawn") continue;
       Json a = n.contains("args") ? n["args"] : Json::object();
-      // `complete_step` and `research_step` block by contract (both ARE a
-      // subagent and report back inline); `subagent_spawn` only blocks when
-      // asked.
-      const bool blocks = nm == "complete_step" || nm == "research_step" ||
-                          jsonutil::get<bool>(a, "wait", false);
-      if (!blocks) continue;
+      // A spawn only blocks when it was asked to.
+      if (!jsonutil::get<bool>(a, "wait", false)) continue;
       Json spawn_args = a;
       spawn_args["wait"] = false;
       ToolContext ctx;
@@ -1276,10 +1267,28 @@ FsResult AgentLoop::execute_tool(const std::string& name, const Json& args) {
   // turns the call row INTO the agent row (key `sub:<id>`), and a reloaded turn
   // only has `toolCalls`, so without the id the row loses its agent and with it
   // every nested row under it.
+  //
+  // emit_steps launches N workers, so it stores the id LIST: the reloaded work
+  // log rebuilds one row per worker from it. Its detail is the `started` array,
+  // which is the first thing `utf8::truncate(..., 4000)` cuts off - that is why
+  // the workers had no record button in a reopened session.
   if (name == "subagent_spawn" || name == "subagent_follow_up" ||
       name == "complete_step" || name == "research_step") {
     std::string sub_id = jsonutil::get<std::string>(result, "id", "");
     if (!sub_id.empty()) call["subagentId"] = sub_id;
+  } else if (name == "emit_steps") {
+    Json ids = Json::array();
+    if (result.contains("started") && result["started"].is_array()) {
+      for (size_t i = 0; i < result["started"].size(); ++i) {
+        const Json& s = result["started"][i];
+        if (!s.is_object()) continue;
+        std::string id = jsonutil::get<std::string>(s, "id", "");
+        if (id.empty()) continue;
+        ids.push_back(Json{{"id", id},
+                           {"todoId", jsonutil::get_int(s, "todoId", 0)}});
+      }
+    }
+    if (!ids.empty()) call["subagentIds"] = ids;
   }
   executed_calls_.push_back(call);
   {
