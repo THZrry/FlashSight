@@ -1678,6 +1678,9 @@ class UiApp {
   std::map<std::string, ScrollMemory> scroll_memory_;
   // prepend the previous page of history (called when the user scrolls to the top)
   void load_older_history();
+  // Drop the turns before the newest `kKeepUserTurns` USER turns from memory.
+  // The data stays on disk: scrolling to the top fetches it again.
+  void release_old_turns(SessionView& v);
   // keep a pinned view at the end after content was appended (call AFTER render)
   void follow_history_if_pinned();
   // Turn JSON -> ChatMsg (frozen, one revision). abs_index is the turn's
@@ -1685,6 +1688,11 @@ class UiApp {
   comp::ChatMsg turn_to_message(const Json& t, int64_t abs_index);
   // how many turns one page holds
   static const int kHistoryPage = 30;
+  // How many USER turns stay in memory. A session that runs for hours used to
+  // keep every turn it ever loaded (hundreds of MB); the rest is on disk and
+  // comes back when the reader scrolls up. Auto rounds do not count - they are
+  // the agent talking to itself, not something the user asked for.
+  static const int kKeepUserTurns = 5;
 
   // ---- page builders (return the page body for the active tab) ----
   VNodePtr build_shell();

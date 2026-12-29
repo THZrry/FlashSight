@@ -382,7 +382,8 @@ void NullDom::set_appearance(const Appearance& a) {
                         "palette=" + a.palette + " mode=" + a.mode +
                             " font=" + a.font + " mono=" + a.mono +
                             " size=" + std::to_string(a.font_size) +
-                            " tabs=" + a.tabs + " style=" + a.style});
+                            " tabs=" + a.tabs + " style=" + a.style +
+                            " accent=" + a.accent});
 }
 
 void NullDom::set_user_css(const std::string& css) {

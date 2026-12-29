@@ -1271,7 +1271,13 @@ FsResult AgentLoop::execute_tool(const std::string& name, const Json& args) {
   // A subagent call stores the id it created as a first-class field. The UI needs
   // it to offer "打开记录" on a RELOADED transcript, and recovering it by parsing
   // the (possibly truncated) detail JSON is a fallback, not a contract.
-  if (name == "subagent_spawn" || name == "subagent_follow_up") {
+  //
+  // complete_step / research_step are here for the same reason: the live path
+  // turns the call row INTO the agent row (key `sub:<id>`), and a reloaded turn
+  // only has `toolCalls`, so without the id the row loses its agent and with it
+  // every nested row under it.
+  if (name == "subagent_spawn" || name == "subagent_follow_up" ||
+      name == "complete_step" || name == "research_step") {
     std::string sub_id = jsonutil::get<std::string>(result, "id", "");
     if (!sub_id.empty()) call["subagentId"] = sub_id;
   }

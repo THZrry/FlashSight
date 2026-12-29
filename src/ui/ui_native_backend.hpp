@@ -39,6 +39,25 @@
 // with 32 slots it is never reached in practice (the UI issues a handful of
 // calls per interaction).
 //
+// ---------------------------------------------------------------------------
+// RESULTS AND EVENTS ARE TWO QUEUES, AND DELTAS ARE COALESCED
+//
+// They used to share ONE FIFO. A streaming turn emits hundreds of deltas per
+// second (every token of text and of reasoning), and the UI thread drains the
+// queue in order - so a `session.list` or `model.allEnabled` reply that arrived
+// while a turn was streaming sat behind thousands of deltas. The sidebar and the
+// model list stayed empty until the turn stopped: "一个会话正在启动，其他会话和模型
+// 列表都加载不出来".
+//
+// Two changes remove that:
+//   * results are delivered FIRST (they are what the UI is waiting for), events
+//     after; order within each queue is preserved,
+//   * consecutive deltas for the same session are merged into one item, so a
+//     burst of 300 tokens is one queue entry, not 300.
+//
+// The event queue stays bounded (kMaxQueuedItems) and drops only display-only
+// events when it overflows - lifecycle events are never dropped.
+//
 // RE-ENTRANCY: a turn callback can call back into the backend (a tool asking for
 // settings). That must NOT be queued behind the turn's own worker, or it would
 // deadlock waiting for itself. `thread_local` marks "this thread is already
@@ -115,6 +134,9 @@ class NativeBackend : public IUiBackend {
   };
 
   void push(Item item);
+  // Append to the event queue, merging into the tail when it is the same
+  // coalescable delta for the same session. Caller holds mu_.
+  void push_event_locked(Item item);
   void spawn_worker_locked();  // caller holds job_mu_
   void worker_main();
   void run_job(Job& job);
@@ -127,8 +149,13 @@ class NativeBackend : public IUiBackend {
   int listener_id_ = 0;
   std::vector<BackendEvent> subs_;
 
-  // UI-facing queue (workers and the event sink -> UI thread).
-  std::deque<Item> queue_;
+  // UI-facing queues (workers and the event sink -> UI thread).
+  //
+  // SEPARATE ON PURPOSE: a result is what the UI is blocked on (a sidebar
+  // refresh, a model list, a panel read) and must never wait behind a turn's
+  // stream of deltas. See the header comment.
+  std::deque<Item> results_;
+  std::deque<Item> events_;
   std::mutex mu_;
 
   // The ONE work queue. Every method goes through it; the pool grows when no

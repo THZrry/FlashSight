@@ -468,6 +468,10 @@ class IDom {
   struct Appearance {
     std::string palette;     // palette name ("default", "slate", ...)
     std::string mode;        // "auto" | "light" | "dark"
+    // A CUSTOM accent from the colour wheel: "#rrggbb". When set it WINS over
+    // the palette class and the theme default - the wheel IS the colour choice,
+    // and the palette table is only a shortcut to a hue.
+    std::string accent;
     // Which stylesheet theme is active (classic | material | modern). Written as
     // `data-style` on the root, so a theme is a pure CSS override and switching
     // one is an attribute flip - no rebuild, no reload.

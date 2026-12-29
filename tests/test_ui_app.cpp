@@ -4651,6 +4651,10 @@ FS_TEST(uiapp_history_pages_backwards) {
   EXPECT_TRUE(d2.find("turn 74") != std::string::npos);
 
   // the last page reports hasMore=false, so no further request is made
+  // (the prepend above armed the scroll guard; a real user scroll can only
+  // happen after the two scheduled ticks have passed)
+  dom.run_scheduled_for_test();
+  dom.run_scheduled_for_test();
   dom.fire_scroll_edges_for_test(true, false);
   EXPECT_EQ(backend.requested_before.size(), size_t(3));
   EXPECT_EQ(app.message_count(), size_t(75));
@@ -7090,13 +7094,16 @@ FS_TEST(uiapp_subagent_attaches_by_call_id) {
            {"task", "A"}, {"parentCallId", "call_a"}});
   const std::vector<comp::ToolBlock>& tools =
       app.state().messages.back().tools;
-  // The row is APPENDED; where it nests is the parent key, resolved by the
-  // renderer. call_a owns sub_a.
-  ASSERT_TRUE(tools.size() == 3u);
+  // complete_step's call row BECOMES the agent row: the model's tool call and
+  // the subagent it started are one thing, and a second row with the same name
+  // read as the tool having been called twice. Its key is what the agent's own
+  // inner rows name as their parent.
+  ASSERT_TRUE(tools.size() == 2u);
   EXPECT_EQ(tools[0].call_id, std::string("call_a"));
+  EXPECT_EQ(tools[0].key, std::string("sub:sub_a"));
+  EXPECT_EQ(tools[0].subagent_id, std::string("sub_a"));
   EXPECT_EQ(tools[1].call_id, std::string("call_b"));
-  EXPECT_EQ(tools[2].key, std::string("sub:sub_a"));
-  EXPECT_EQ(tools[2].parent_call_id, std::string("call_a"));
+  EXPECT_TRUE(tools[1].key.empty());
 }
 
 // A subagent row created BEFORE its parent call row (the parallel pre-pass
@@ -7173,17 +7180,18 @@ FS_TEST(uiapp_fork_inner_tools_share_the_subagent_row_level) {
            {"subagentKind", "complete-step"}});
   const std::vector<comp::ToolBlock>& tools =
       app.state().messages.back().tools;
-  ASSERT_TRUE(tools.size() == 4u);
+  ASSERT_TRUE(tools.size() == 3u);
+  // The complete_step call row IS the agent row now (key sub:sub_p), so the
+  // fork's own tool rows hang off it directly.
   EXPECT_EQ(tools[0].call_id, std::string("call_p"));
-  EXPECT_EQ(tools[1].key, std::string("sub:sub_p"));
-  EXPECT_EQ(tools[1].parent_call_id, std::string("call_p"));
+  EXPECT_EQ(tools[0].key, std::string("sub:sub_p"));
   // The fork's own tool rows name the AGENT row they belong to, and arrive in
   // the order they ran.
-  EXPECT_EQ(tools[2].call_id, std::string("call_t1"));
+  EXPECT_EQ(tools[1].call_id, std::string("call_t1"));
+  EXPECT_EQ(tools[1].parent_key, std::string("sub:sub_p"));
+  EXPECT_EQ(tools[2].call_id, std::string("call_t2"));
   EXPECT_EQ(tools[2].parent_key, std::string("sub:sub_p"));
-  EXPECT_EQ(tools[3].call_id, std::string("call_t2"));
-  EXPECT_EQ(tools[3].parent_key, std::string("sub:sub_p"));
-  EXPECT_TRUE(tools[2].seq < tools[3].seq);
+  EXPECT_TRUE(tools[1].seq < tools[2].seq);
   // The result completes THAT row (by call id) and does not fork a new one.
   app.on_backend_event_for_test(
       "tool.update",
@@ -7193,10 +7201,10 @@ FS_TEST(uiapp_fork_inner_tools_share_the_subagent_row_level) {
            {"subagentKind", "complete-step"}});
   const std::vector<comp::ToolBlock>& after =
       app.state().messages.back().tools;
-  ASSERT_TRUE(after.size() == 4u);
-  EXPECT_FALSE(after[2].running);
-  EXPECT_TRUE(after[2].detail.find("contents") != std::string::npos);
-  EXPECT_TRUE(after[3].running);
+  ASSERT_TRUE(after.size() == 3u);
+  EXPECT_FALSE(after[1].running);
+  EXPECT_TRUE(after[1].detail.find("contents") != std::string::npos);
+  EXPECT_TRUE(after[2].running);
 }
 
 // Detail page: one click on the work fold closes it (the renderer's default and

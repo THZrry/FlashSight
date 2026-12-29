@@ -267,6 +267,44 @@ FS_TEST(read_only_agent_has_no_write_tools) {
   EXPECT_FALSE(has("terminal_spawn"));
 }
 
+// A subagent that ends WITHOUT a report did no work: its checklist item must
+// NOT be ticked.
+//
+// The summary IS the deliverable of a delegation, and the step's todo is ticked
+// when the subagent reports back. An empty result used to be replaced by the
+// placeholder text "subagent finished without a summary" and then treated as a
+// success - so a step whose agent never answered still showed as done. The
+// checklist said "done" while nothing had been done, which is worse than a
+// visible failure: it hides the failure.
+FS_TEST(subagent_without_a_report_does_not_tick_its_todo) {
+  AgentHostDeps deps;
+  // A model that returns NOTHING: no text, no tool calls. `run_subagent` then
+  // asks once more for a report (and gets nothing again), and the run ends with
+  // no deliverable.
+  deps.call_model = [](const ModelCallRequest&, ModelCallResult* out,
+                       const std::function<void(const std::string&)>&) {
+    out->text.clear();
+    return FsResult::success();
+  };
+  AgentHost host(std::move(deps));
+  host.register_builtin_tools(nullptr);
+  // One checklist item, and a step subagent that owns it.
+  FsResult add = host.todo_op("s_empty", Json{{"op", "add"}, {"task", "the step"}});
+  ASSERT_TRUE(add.ok());
+  int todo_id = add.data["id"].get<int>();
+  std::string id;
+  FsResult r = host.subagent_spawn(
+      "s_empty", "complete-step", "do the thing", "", 1, 0, &id,
+      Json{{"step", "the step"}, {"todoId", todo_id}});
+  ASSERT_TRUE(r.ok());
+  host.wait_subagents();
+  // The item is still OPEN: the agent produced nothing.
+  Json items = host.todos_for("s_empty");
+  ASSERT_TRUE(items.is_array());
+  ASSERT_TRUE(items.size() == 1u);
+  EXPECT_FALSE(items[0]["done"].get<bool>());
+}
+
 // The periodic tick must not deadlock with a finishing subagent.
 //
 // `on_timer_tick()` calls reap_subagent_threads(), which JOINS finished subagent

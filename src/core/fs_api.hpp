@@ -550,6 +550,12 @@ class FsApi {
   FsResult server_auth_required();
   // 校验密码，成功则发放会话令牌（前端存起来，后续请求带上）
   FsResult server_login(const std::string& password);
+  // Test hook: push an event through the real fan-out path (the same one every
+  // loop/tool/terminal uses). Tests need it to prove the UI queue's ordering
+  // without a provider round trip.
+  void emit_event_for_test(const std::string& event, const Json& payload) {
+    emit_event(event, payload);
+  }
 };
 
 }  // namespace fs

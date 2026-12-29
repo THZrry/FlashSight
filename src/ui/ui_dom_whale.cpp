@@ -692,6 +692,8 @@ class WhaleDom : public IDom {
                  a.font_size > 0 ? (std::to_string(a.font_size) + "px")
                                  : std::string(),
                  nullptr);
+    // A custom accent from the colour wheel wins over the palette class.
+    set_root_var(root, "--accent", a.accent, nullptr);
   }
 
   // ---- root / identity ----------------------------------------------------
@@ -714,6 +716,24 @@ class WhaleDom : public IDom {
     }
     whaleui_dom_element_t* el = whaleui_dom_event_target(ev);
     if (!el) return std::string();
+    // A hit-tested control (the colour wheel) names itself through data-href
+    // with a `#xy` suffix: the click position inside the element is appended as
+    // `\t<x>\t<y>`, both 0..1. Same wire format as the browser adapters.
+    if (kind == EventKind::kClick) {
+      std::string href = str_of(whaleui_dom_get_attribute(el, "data-href"));
+      if (href.size() > 3 && href.compare(href.size() - 3, 3, "#xy") == 0) {
+        whaleui_dom_rect_t r;
+        r.x = r.y = r.width = r.height = 0;
+        if (whaleui_dom_get_bounding_client_rect(el, &r) &&
+            r.width > 0 && r.height > 0) {
+          double x = (whaleui_dom_event_mouse_x(ev) - r.x) / r.width;
+          double y = (whaleui_dom_event_mouse_y(ev) - r.y) / r.height;
+          char buf[96];
+          std::snprintf(buf, sizeof(buf), "%.4f\t%.4f", x, y);
+          return href.substr(0, href.size() - 3) + "\t" + buf;
+        }
+      }
+    }
     if (is_control(el)) {
       // a checkbox/radio reports its checkedness, not its value attribute
       if (str_of(whaleui_dom_tag_name(el)) == "input") {

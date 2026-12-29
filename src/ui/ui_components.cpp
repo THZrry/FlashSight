@@ -867,16 +867,26 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
         int kind = 0;    // 0 tool, 1 thought, 2 interim, 3 guidance, 4 notice
         size_t idx = 0;  // index into the source vector
       };
+      // `by_key` must be complete BEFORE `by_call` can decide what a top row
+      // is: a row whose parent_key names a key that does not exist is a TOP row
+      // in every way that matters, and refusing to register it in `by_call`
+      // would drop every agent nested under it as well.
       std::map<std::string, size_t> by_key;
       std::map<std::string, size_t> by_call;
       for (size_t i = 0; i < m.tools.size(); ++i) {
         if (!m.tools[i].key.empty()) by_key[m.tools[i].key] = i;
+      }
+      for (size_t i = 0; i < m.tools.size(); ++i) {
         // Only a TOP-LEVEL row can be the call that spawned an agent. Inner
         // rows carry the subagent loop's own call ids, and a provider that
         // omits ids falls back to `call_<start>_<i>` in BOTH loops - so a
         // collision would nest an agent under an unrelated inner tool row.
-        const bool top_row = m.tools[i].parent_key.empty() &&
-                             m.tools[i].parent_call_id.empty();
+        const std::string& pk = m.tools[i].parent_key;
+        const bool parent_key_resolves =
+            !pk.empty() && by_key.find(pk) != by_key.end();
+        const bool top_row =
+            (pk.empty() || !parent_key_resolves) &&
+            m.tools[i].parent_call_id.empty();
         if (top_row && !m.tools[i].call_id.empty()) {
           by_call[m.tools[i].call_id] = i;
         }

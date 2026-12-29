@@ -78,20 +78,47 @@ NativeBackend::~NativeBackend() {
 
 void NativeBackend::push(Item item) {
   std::lock_guard<std::mutex> lk(mu_);
-  queue_.push_back(std::move(item));
-  if (queue_.size() <= kMaxQueuedItems) return;
+  if (!item.is_event) {
+    // Results go to their own queue and are delivered BEFORE any event, so a
+    // sidebar refresh or a model list never waits behind a turn's stream.
+    results_.push_back(std::move(item));
+    return;
+  }
+  push_event_locked(std::move(item));
+}
+
+void NativeBackend::push_event_locked(Item item) {
+  // COALESCE CONSECUTIVE DELTAS. A fast model emits hundreds of these per
+  // second; each one used to be its own queue entry that the UI thread had to
+  // walk (and, before the queue was split, that delayed every result behind
+  // it). Merging the tail turns a burst into one entry with the same text.
+  const bool delta = (item.name == "stream.delta" || item.name == "thinking.delta");
+  if (delta && !events_.empty()) {
+    Item& tail = events_.back();
+    if (tail.is_event && tail.name == item.name &&
+        jsonutil::get<std::string>(tail.payload, "sid", "") ==
+            jsonutil::get<std::string>(item.payload, "sid", "") &&
+        jsonutil::get<bool>(tail.payload, "fromSubagent", false) ==
+            jsonutil::get<bool>(item.payload, "fromSubagent", false)) {
+      tail.payload["text"] = jsonutil::get<std::string>(tail.payload, "text", "") +
+                             jsonutil::get<std::string>(item.payload, "text", "");
+      return;
+    }
+  }
+  events_.push_back(std::move(item));
+  if (events_.size() <= kMaxQueuedItems) return;
   // Over the cap: drop the OLDEST droppable event. Scanning from the front
   // keeps the newest content (what the user will see when the UI recovers) and
   // never drops a lifecycle event. O(n) only while overloaded.
-  for (std::deque<Item>::iterator it = queue_.begin(); it != queue_.end(); ++it) {
+  for (std::deque<Item>::iterator it = events_.begin(); it != events_.end(); ++it) {
     if (it->is_event && droppable_event(it->name)) {
-      queue_.erase(it);
+      events_.erase(it);
       return;
     }
   }
   // A flood of lifecycle events: hard drop the oldest so the queue is bounded
   // no matter what.
-  if (queue_.size() > kMaxQueuedItems + 1024) queue_.pop_front();
+  if (events_.size() > kMaxQueuedItems + 1024) events_.pop_front();
 }
 
 BackendResult NativeBackend::call(const std::string& method, const Json& args) {
@@ -187,26 +214,31 @@ std::function<void()> NativeBackend::subscribe(BackendEvent fn) {
 }
 
 void NativeBackend::poll() {
-  std::deque<Item> batch;
+  std::deque<Item> results;
+  std::deque<Item> events;
   {
     std::lock_guard<std::mutex> lk(mu_);
-    batch.swap(queue_);
+    results.swap(results_);
+    events.swap(events_);
   }
-  for (size_t i = 0; i < batch.size(); ++i) {
-    Item& item = batch[i];
-    if (item.is_event) {
-      for (size_t k = 0; k < subs_.size(); ++k) {
-        if (subs_[k]) subs_[k](item.name, item.payload);
-      }
-      continue;
-    }
-    if (item.done) {
-      BackendResult r;
-      r.ok = item.ok;
-      r.data = item.payload;
-      r.code = item.code;
-      r.message = item.message;
-      item.done(r);
+  // RESULTS FIRST. The UI is blocked on these (a sidebar refresh, a model list,
+  // a panel read); the events are stream content that can afford to wait one
+  // more frame. This is what keeps the session and model lists loading while a
+  // turn is streaming.
+  for (size_t i = 0; i < results.size(); ++i) {
+    Item& item = results[i];
+    if (!item.done) continue;
+    BackendResult r;
+    r.ok = item.ok;
+    r.data = item.payload;
+    r.code = item.code;
+    r.message = item.message;
+    item.done(r);
+  }
+  for (size_t i = 0; i < events.size(); ++i) {
+    Item& item = events[i];
+    for (size_t k = 0; k < subs_.size(); ++k) {
+      if (subs_[k]) subs_[k](item.name, item.payload);
     }
   }
 }

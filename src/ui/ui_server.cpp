@@ -319,40 +319,55 @@ void UiServer::configure(httplib::Server& svr) {
           // line every second keeps idle proxies/browsers from deciding the
           // stream is dead; it also bounds how long stop() waits for this
           // handler to notice its generation is being retired.
-          std::unique_lock<std::mutex> lk(im->mu);
-          im->cv.wait_for(lk, std::chrono::milliseconds(500), [&] {
-            if (gen_stop->load()) return true;
-            for (size_t i = 0; i < im->events.size(); ++i) {
-              if (im->events[i].first > since) return true;
-            }
-            return false;
-          });
-          // This listener is going away (a rebind is swapping it): end the
-          // request now so stop() can join the worker thread. Returning false
-          // stops the chunked stream, which the browser sees as a closed
-          // connection - EventSource reconnects to the NEW listener on its own.
-          // The new listener has a DIFFERENT flag, so it keeps serving.
-          if (gen_stop->load()) return false;
           std::string out;
-          size_t sent = 0;
-          for (size_t i = 0; i < im->events.size() && sent < 256; ++i) {
-            const std::pair<int64_t, std::pair<std::string, Json> >& ev = im->events[i];
-            if (ev.first <= since) continue;
-            Json o = Json::object();
-            o["id"] = ev.first;
-            o["event"] = ev.second.first;
-            o["payload"] = ev.second.second;
-            std::string line;
-            try {
-              line = o.dump();
-            } catch (...) {
-              line = "{\"event\":\"error\",\"payload\":{}}";
+          {
+            std::unique_lock<std::mutex> lk(im->mu);
+            im->cv.wait_for(lk, std::chrono::milliseconds(500), [&] {
+              if (gen_stop->load()) return true;
+              for (size_t i = 0; i < im->events.size(); ++i) {
+                if (im->events[i].first > since) return true;
+              }
+              return false;
+            });
+            // This listener is going away (a rebind is swapping it): end the
+            // request now so stop() can join the worker thread. Returning false
+            // stops the chunked stream, which the browser sees as a closed
+            // connection - EventSource reconnects to the NEW listener on its own.
+            // The new listener has a DIFFERENT flag, so it keeps serving.
+            if (gen_stop->load()) return false;
+            // COPY THE BATCH OUT, THEN SERIALISE OUTSIDE THE LOCK.
+            //
+            // This loop used to dump up to 256 events to JSON while holding
+            // im->mu. Every emit_event() in the process takes that same mutex
+            // (the listener above does), and emit_event itself holds the global
+            // event_mu_ while calling its listeners - so a slow SSE consumer
+            // stalled event delivery for EVERY session, not just this stream.
+            // With a streaming turn that is hundreds of dumps per second under
+            // the lock.
+            std::vector<std::pair<int64_t, std::pair<std::string, Json> > > batch;
+            for (size_t i = 0; i < im->events.size() && batch.size() < 256; ++i) {
+              if (im->events[i].first <= since) continue;
+              batch.push_back(im->events[i]);
+              since = im->events[i].first;
             }
-            out += "data: " + line + "\n\n";
-            since = ev.first;
-            ++sent;
+            // Serialise while still holding the lock? No: swap the copy out and
+            // drop the lock, but keep `since` advanced so a second writer on the
+            // same connection cannot re-send these ids.
+            lk.unlock();
+            for (size_t i = 0; i < batch.size(); ++i) {
+              Json o = Json::object();
+              o["id"] = batch[i].first;
+              o["event"] = batch[i].second.first;
+              o["payload"] = batch[i].second.second;
+              std::string line;
+              try {
+                line = o.dump();
+              } catch (...) {
+                line = "{\"event\":\"error\",\"payload\":{}}";
+              }
+              out += "data: " + line + "\n\n";
+            }
           }
-          lk.unlock();
           if (out.empty()) out = ": keep-alive\n\n";
           return sink.write(out.data(), out.size());
         },

@@ -283,10 +283,22 @@ EM_JS(void, fs_dom_bind, (int node_id, int kind, int hid), {
         // A markdown link: report its TARGET, not the label. The anchor carries
         // data-href and no real href (a real one would navigate the app window
         // away from the session), so the shell needs the value from here.
+        //
+        // data-href is also the coordinate channel for a hit-tested control (the
+        // colour wheel): when the attribute ends in `#xy`, the click position
+        // inside the element is appended as `\t<x>\t<y>`, both 0..1.
         var a = evt.target.closest('[data-href]');
         if (a) {
           v = a.getAttribute('data-href') || "";
           evt.preventDefault();
+          if (v.slice(-3) === '#xy' && a.getBoundingClientRect) {
+            var r = a.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              v = v.slice(0, -3) + "\t" +
+                  ((evt.clientX - r.left) / r.width).toFixed(4) + "\t" +
+                  ((evt.clientY - r.top) / r.height).toFixed(4);
+            }
+          }
         } else if (t === 'INPUT' && el.type === 'checkbox') {
           v = el.checked ? '1' : '0';
         } else {
@@ -1166,13 +1178,15 @@ EM_JS(void, fs_dom_play_animation, (int node_id, const char* cls), {
 EM_JS(void, fs_dom_appearance, (const char* palette, const char* mode,
                                const char* font, const char* mono,
                                int font_size, int code_highlight,
-                               const char* tabs, const char* style), {
+                               const char* tabs, const char* style,
+                               const char* accent), {
   var root = document.documentElement;
   var pal = UTF8ToString(palette);
   var m = UTF8ToString(mode);
   var f = UTF8ToString(font);
   var mo = UTF8ToString(mono);
   var tb = UTF8ToString(tabs);
+  var ac = UTF8ToString(accent);
   if (m === 'auto' || !m) {
     m = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
         ? 'dark' : 'light';
@@ -1189,6 +1203,10 @@ EM_JS(void, fs_dom_appearance, (const char* palette, const char* mode,
   root.setAttribute('data-mode', m);
   var st = UTF8ToString(style);
   root.setAttribute('data-style', st || 'classic');
+  // A custom accent from the colour wheel wins over the palette class: it is
+  // written as an inline --accent on the root, which beats every rule that sets
+  // the variable (the palette class, the theme default).
+  root.style.setProperty('--accent', ac || '');
   // Tab placement is a layout switch driven by CSS (see [data-tabs="left"]).
   if (tb) root.setAttribute('data-tabs', tb); else root.removeAttribute('data-tabs');
   root.style.setProperty('--font-user', f ? ('"' + f + '", var(--font-base)') : '');
@@ -1756,7 +1774,7 @@ class WasmDom : public IDom {
   void set_appearance(const Appearance& a) override {
     fs_dom_appearance(a.palette.c_str(), a.mode.c_str(), a.font.c_str(),
                       a.mono.c_str(), a.font_size, a.code_highlight ? 1 : 0,
-                      a.tabs.c_str(), a.style.c_str());
+                      a.tabs.c_str(), a.style.c_str(), a.accent.c_str());
   }
 
   void set_user_css(const std::string& css) override {

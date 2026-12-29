@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -408,6 +409,35 @@ std::string term_display_name(const TermItem& t) {
 std::string color_css(int32_t rgb) {
   char buf[16];
   std::snprintf(buf, sizeof(buf), "#%06x", static_cast<unsigned>(rgb) & 0xFFFFFF);
+  return std::string(buf);
+}
+
+// HSL -> "#rrggbb". The colour wheel reports a hue and a lightness (the angle
+// and the radius of the click); the accent is then written as a hex literal,
+// which is what --accent expects and what the palette table used to hold.
+std::string hsl_to_hex(int h, int s, int l) {
+  double hh = static_cast<double>((h % 360 + 360) % 360) / 360.0;
+  double ss = static_cast<double>(s < 0 ? 0 : (s > 100 ? 100 : s)) / 100.0;
+  double ll = static_cast<double>(l < 0 ? 0 : (l > 100 ? 100 : l)) / 100.0;
+  double q = ll < 0.5 ? ll * (1.0 + ss) : ll + ss - ll * ss;
+  double p = 2.0 * ll - q;
+  double rgb[3];
+  for (int i = 0; i < 3; ++i) {
+    double t = hh + (i == 0 ? 1.0 / 3.0 : (i == 2 ? -1.0 / 3.0 : 0.0));
+    if (t < 0.0) t += 1.0;
+    if (t > 1.0) t -= 1.0;
+    double v;
+    if (t < 1.0 / 6.0) v = p + (q - p) * 6.0 * t;
+    else if (t < 1.0 / 2.0) v = q;
+    else if (t < 2.0 / 3.0) v = p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    else v = p;
+    rgb[i] = v;
+  }
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "#%02x%02x%02x",
+                static_cast<int>(rgb[0] * 255.0 + 0.5),
+                static_cast<int>(rgb[1] * 255.0 + 0.5),
+                static_cast<int>(rgb[2] * 255.0 + 0.5));
   return std::string(buf);
 }
 
@@ -2095,6 +2125,18 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
           // every other tool result.
         }
       }
+      // The live path renames the call row to `sub:<id>` for the INLINE kinds
+      // (research_step / complete_step) so the agent's inner tool rows - which
+      // name that key as their parent - resolve. A reloaded turn has only
+      // `toolCalls`, so do the same rename here, or the delegation came back as
+      // a childless row.
+      //
+      // subagent_spawn is NOT renamed: the live path keeps its call row and adds
+      // a separate `sub:<id>` child, so renaming would collide with that child.
+      if (!tb.subagent_id.empty() &&
+          (tb.name == "complete_step" || tb.name == "research_step")) {
+        tb.key = "sub:" + tb.subagent_id;
+      }
       if (!tb.name.empty()) m.tools.push_back(tb);
     }
   }
@@ -2634,18 +2676,23 @@ void UiApp::load_older_history() {
   int before = st_.history_start;
   if (before <= 0) return;
   st_.history_loading_older = true;
-  // record the anchor while the layout still reflects the OLD content
-  {
-    VNodePtr h = find_by_key(tree_, "chat-history");
-    if (h && h->dom.valid()) {
-      int sh = dom_.scroll_height(h->dom);
-      int st_top = dom_.scroll_top(h->dom);
-      st_.history_anchor_from_bottom = sh > 0 ? (sh - st_top) : -1;
-    }
-  }
+  // ANCHOR TO A MESSAGE, NOT TO A PIXEL OFFSET.
+  //
+  // The old code read `dom_.scroll_height()` right after render() and set
+  // scrollTop = height - anchor. On the native WebView adapter that read comes
+  // from a MIRROR that is filled asynchronously by the JS scroll listener, so it
+  // still held the height BEFORE the prepend: the assignment put the view back
+  // at the top, which fired another scroll event with at_top still true, which
+  // fetched another page - a loop that pulled the whole history in.
+  //
+  // The message at the top of what is loaded now is the thing the reader is
+  // looking at. Remember its uid, and after the prepend scroll THAT message into
+  // view: the JS side measures the real geometry, so nothing depends on a value
+  // that is a frame behind.
+  int64_t anchor_uid = st_.messages.empty() ? 0 : st_.messages[0].uid;
   call_async("session.turns",
              Json{{"sid", sid}, {"before", before}, {"limit", kHistoryPage}},
-             [this, sid](const BackendResult& r) {
+             [this, sid, anchor_uid](const BackendResult& r) {
     if (!r.ok) {
       update([&](AppState& s) { s.history_loading_older = false; });
       return;
@@ -2661,9 +2708,7 @@ void UiApp::load_older_history() {
     }
     bool has_more = jsonutil::get<bool>(r.data, "hasMore", false);
     SessionView& v = views_.get_or_create(sid);
-    int anchor = -1;
     if (st_.active_tab == sid) {
-      anchor = st_.history_anchor_from_bottom;
       // prepend to the flat copy and to the stashed one, so a tab switch keeps it
       st_.messages.insert(st_.messages.begin(), older.begin(), older.end());
       st_.history_has_more = has_more;
@@ -2675,15 +2720,23 @@ void UiApp::load_older_history() {
       v.history_start = start;
       v.history_loading_older = false;
       render();
-      if (anchor >= 0) {
-        VNodePtr h = find_by_key(tree_, "chat-history");
-        if (h && h->dom.valid()) {
-          int sh = dom_.scroll_height(h->dom);
-          dom_.set_scroll_top(h->dom, sh - anchor);
+      // Put the reader back on the message they were looking at. scroll_into_view
+      // is measured by the JS side, so it is right even though every geometry
+      // read from here is a frame behind.
+      if (anchor_uid != 0) {
+        std::string key = comp::chat_message_key(sid, anchor_uid);
+        VNodePtr msg = find_by_key(tree_, key);
+        if (msg && msg->dom.valid()) {
+          dom_.scroll_into_view(msg->dom);
         }
       }
-      // NOTE: rendering does NOT fire a scroll event, so no further page is
-      // requested here; the next request only comes from a real user scroll.
+      // The scroll event this causes arrives asynchronously; without the guard
+      // it reads as `at_top` (the view is still near the top) and immediately
+      // requests the next page - the "加载了新的滚动条依旧在顶上" loop.
+      restoring_scroll_ = true;
+      dom_.schedule(0, [this]() {
+        dom_.schedule(0, [this]() { restoring_scroll_ = false; });
+      });
     } else {
       // the user moved on: still keep the page, just do not disturb the view
       v.messages.insert(v.messages.begin(), older.begin(), older.end());
@@ -2692,6 +2745,53 @@ void UiApp::load_older_history() {
       v.history_loading_older = false;
     }
   });
+}
+
+// Keep only the newest `kKeepUserTurns` USER turns in memory.
+//
+// A session that runs for hours used to keep every turn it ever loaded - the
+// whole transcript, with every tool output in it. The turns are NOT lost: they
+// are on disk, and scrolling to the top fetches them again through
+// `load_older_history`, which is why `history_start` has to move with the cut.
+//
+// A USER turn is a message with role "user". An auto round is stored as a user
+// turn too, but `turn_to_message` renders it as a system divider, so it is not
+// counted - the agent talking to itself is not something the user asked for.
+void UiApp::release_old_turns(SessionView& v) {
+  if (v.messages.empty()) return;
+  // Walk back to the (kKeepUserTurns + 1)-th user message from the end; that is
+  // the first one to drop. Everything before it goes with it.
+  int seen = 0;
+  size_t cut = v.messages.size();
+  for (size_t i = v.messages.size(); i > 0; --i) {
+    if (v.messages[i - 1].role != "user") continue;
+    ++seen;
+    if (seen > kKeepUserTurns) {
+      cut = i - 1;
+      break;
+    }
+  }
+  if (cut >= v.messages.size()) return;
+  // Never cut a live (not yet persisted) message: its uid is from the live
+  // counter, not the stored index, and dropping it would lose the turn that is
+  // still being written.
+  for (size_t i = 0; i < cut; ++i) {
+    if (v.messages[i].uid >= 1000000000LL) return;
+  }
+  v.messages.erase(v.messages.begin(), v.messages.begin() + static_cast<long>(cut));
+  // `uid` IS the absolute index of the turn in the stored session, so the first
+  // remaining message tells us exactly where the loaded window now starts. Get
+  // this wrong and the next "load older" page asks for a range that was just
+  // dropped - the same turns come back, forever.
+  const int64_t first = v.messages.empty() ? 0 : v.messages[0].uid;
+  v.history_start = static_cast<int>(first);
+  v.history_has_more = v.history_start > 0;
+  v.history_loading_older = false;
+  v.history_anchor_from_bottom = -1;
+  v.hist_anchor_uid = 0;
+  // The VNode cache is keyed by uid and pruned on every render, but the tool
+  // block cache is not: it would hold the dropped rows until its size cap.
+  comp::tool_block_cache_clear();
 }
 
 void UiApp::load_sessions(size_t project_index) {
@@ -5908,6 +6008,19 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // on screen (refresh_loop_state only honours the newest request).
       if (is_active) refresh_loop_state(usage_sid);
     }
+    // The turn is over: drop what is no longer near the end of the conversation.
+    // Doing it here (not on a timer) is what keeps a session that runs for hours
+    // from holding every turn it ever loaded.
+    if (is_active) {
+      release_old_turns(st_);
+    } else if (vp) {
+      release_old_turns(*vp);
+    }
+    if (is_active) {
+      st_.messages.shrink_to_fit();
+    } else if (vp) {
+      vp->messages.shrink_to_fit();
+    }
   } else if (event == "loop.usage") {
     // Per-CALL usage: the side panel's context level / cache / this-turn numbers
     // move as each model round comes back, instead of jumping once at turn end.
@@ -6243,19 +6356,41 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // EVERY SUBAGENT GETS A NESTED ROW UNDER THE CALL THAT STARTED IT.
       //
       // emit_steps workers (`step`), subagent_spawn children and forks all get
-      // one row (indent = parent's indent + 1) carrying their subagent id so
-      // "打开记录" reaches the transcript. Their inner tool rows are inlined by
-      // the tool.start/update path under this row.
+      // one row carrying their subagent id so "打开记录" reaches the transcript.
+      //
+      // research_step / complete_step are the exception: they ARE the main
+      // agent's own work in an isolated context and show INLINE, so the tool
+      // call row the model made is the agent row. A second row with the same
+      // name read as the tool having been called twice.
       const std::string kind = jsonutil::get<std::string>(payload, "kind", "");
       const std::string parent_id = jsonutil::get<std::string>(payload, "parentId", "");
+      const bool inline_kind = (kind == "research" || kind == "complete-step");
       {
         std::vector<comp::ChatMsg>& msgs =
             is_active ? st_.messages : vp->messages;
         comp::ChatMsg& msg =
             ensure_turn_message(msgs, &next_live_uid_, &next_msg_rev_, now_ms());
+        const std::string parent_call =
+            jsonutil::get<std::string>(payload, "parentCallId", "");
         bool exists = false;
         for (size_t k = 0; k < msg.tools.size(); ++k) {
           if (msg.tools[k].key == "sub:" + id) { exists = true; break; }
+        }
+        // The call row is already there: it BECOMES the agent row. Its key is
+        // what the inner tool rows name as their parent, and what stream.delta
+        // looks up, so the inline work lands under the call that started it.
+        if (!exists && inline_kind && !parent_call.empty()) {
+          for (size_t k = 0; k < msg.tools.size(); ++k) {
+            comp::ToolBlock& tb = msg.tools[k];
+            if (tb.call_id != parent_call) continue;
+            tb.key = "sub:" + id;
+            tb.subagent_id = id;
+            tb.running = true;
+            tb.rev = next_msg_rev_++;
+            msg.rev = next_msg_rev_++;
+            exists = true;
+            break;
+          }
         }
         if (!exists) {
           // NESTING IS A PARENT KEY, resolved by the renderer. The spawn names
@@ -6263,8 +6398,6 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
           // the agent row it belongs to (parentId). Whether the parent row has
           // arrived yet no longer matters: the renderer looks it up by key on
           // every render, so the order of events cannot change the tree.
-          const std::string parent_call =
-              jsonutil::get<std::string>(payload, "parentCallId", "");
           comp::ToolBlock child;
           child.key = "sub:" + id;
           // The row is named after the TOOL the model called, not after an
@@ -6492,10 +6625,16 @@ void UiApp::on_backend_event(const std::string& event, const Json& payload) {
   // the sidebar rows). The dot used to be fed only by `session.list`, which was
   // fetched on load and never again - so a project looked idle while its agent
   // worked and its terminal printed. Coalesced in pump(); one refresh per burst.
+  //
+  // `tool.start` is NOT in this list. A tool-heavy turn starts tools every few
+  // hundred milliseconds and a tool starting changes none of the row's fields
+  // (running / loopState / autoRound / terminalCount / lastError) - it only
+  // produced a session.list request per project every 800 ms for the whole turn,
+  // which is a request storm exactly while another session is trying to load.
   if (event == "turn.started" || event == "turn.done" ||
       event == "loop.state" || event == "loop.interrupted" ||
       event == "loop.paused" || event == "auto.next" ||
-      event == "tool.start" || event == "terminal.exit") {
+      event == "terminal.exit") {
     mark_sessions_dirty();
   }
   // A workflow event changes BOTH the sidebar panel and the session dot (a run is
@@ -12637,7 +12776,15 @@ void UiApp::apply_settings(const Json& values) {
 // every cached list.
 void UiApp::apply_appearance() {
   IDom::Appearance a;
-  a.palette = st_.ui_theme;
+  // The colour wheel writes a literal accent ("#rrggbb") into ui.theme. It is
+  // not a palette NAME, so it goes down the accent channel instead of becoming
+  // a `palette-<name>` class that matches nothing.
+  if (!st_.ui_theme.empty() && st_.ui_theme[0] == '#') {
+    a.accent = st_.ui_theme;
+    a.palette = "default";
+  } else {
+    a.palette = st_.ui_theme;
+  }
   a.mode = st_.ui_mode;
   a.style = st_.ui_style;
   a.font = st_.ui_font;
@@ -14648,32 +14795,45 @@ VNodePtr UiApp::build_settings() {
     body.add(comp::section_title(tr("主题")));
     // STYLE first: it is the big choice (classic / material / modern) - a pure
     // CSS override, so switching is an attribute flip and nothing re-renders.
+    //
+    // A vertical list, not a card grid: each row carries a round icon, the name
+    // with its provenance, and one line of what it looks like. The list scrolls
+    // and shows four rows at a time (see .style-list).
     {
       struct StyleRow {
         const char* id;
         const char* label;
         const char* note;
+        const char* icon;
       };
       static const StyleRow kStyles[] = {
-          {"classic", "经典", "紧凑、细边框、小圆角（默认）"},
-          {"material", "Material", "无边框、浮起的面板、大圆角"},
-          {"modern", "Modern", "开放留白、无框、宽阅读栏"},
+          {"modern", "现代", "更贴近 Agent 使用习惯，较为现代的界面风格", "feather"},
+          {"material", "Material Design", "谷歌出品的设计语言", "cube"},
+          {"classic", "经典", "旧风格，接近 VSCode 或 GitHub", "display"},
       };
-      H row = el("div", "style-row");
+      H list = el("div", "style-list");
       for (size_t i = 0; i < sizeof(kStyles) / sizeof(kStyles[0]); ++i) {
         std::string id = kStyles[i].id;
         bool active = st_.ui_style == id;
-        H card = el("div", active ? "style-card active" : "style-card");
-        card.on(EventKind::kClick, [this, id](const std::string&) {
+        H item = el("div", active ? "style-item active" : "style-item");
+        item.on(EventKind::kClick, [this, id](const std::string&) {
           update([&](AppState& s) { s.ui_style = id; });
           set_setting("ui.style", id);
           apply_appearance();
         });
-        card.add(el("div", "style-name").text(tr(kStyles[i].label)));
-        card.add(el("div", "style-note dim").text(tr(kStyles[i].note)));
-        row.add(card);
+        H ic = el("div", "style-icon");
+        ic.add(el("i", std::string("fa fa-") + kStyles[i].icon));
+        item.add(ic);
+        H body_ = el("div", "style-body");
+        H head = el("div", "style-head");
+        head.add(el("span", "style-name").text(tr(kStyles[i].label)));
+        head.add(el("span", "style-from").text(tr("From 内置")));
+        body_.add(head);
+        body_.add(el("div", "style-note dim").text(tr(kStyles[i].note)));
+        item.add(body_);
+        list.add(item);
       }
-      body.add(row);
+      body.add(list);
       // User stylesheets: re-read <data root>/css/*.css right now (hot swap).
       H ucss = el("div", "settings-actions");
       ucss.add(comp::button(tr("重新加载自定义 CSS"), [this](const std::string&) {
@@ -14684,32 +14844,111 @@ VNodePtr UiApp::build_settings() {
       body.add(comp::hint(tr(
           "自定义样式放在数据目录的 css/ 里（任意 *.css，按文件名顺序叠加在内置主题之上）。")));
     }
-    struct PaletteRow {
-      const char* id;
-      const char* label;
-    };
-    static const PaletteRow kPalettes[] = {
-        {"default", "默认蓝"}, {"slate", "石板灰"},
-        {"forest", "森林绿"}, {"plum", "紫罗兰"}, {"amber", "琥珀橙"},
-        {"teal", "青绿"}, {"rose", "玫红"}, {"indigo", "靖蓝"},
-        {"sand", "沙色"}, {"mono", "黑白"}, {"system", "系统配色"},
-    };
-    H swatches = el("div", "palette-row");
-    for (size_t i = 0; i < sizeof(kPalettes) / sizeof(kPalettes[0]); ++i) {
-      std::string id = kPalettes[i].id;
-      bool active = st_.ui_theme == id;
-      H sw = el("div", active ? "palette-swatch active" : "palette-swatch");
-      sw.on(EventKind::kClick, [this, id](const std::string&) {
-        update([&](AppState& s) { s.ui_theme = id; });
-        set_setting("ui.theme", id);
+    // 主题色：极坐标色盘。角度是色相，半径是明度（中心暗、外圈亮）。
+    //
+    // The wheel is painted with CSS gradients (see .color-wheel-inner) - no
+    // canvas, no SVG, so all four DOM adapters draw it the same way. A click
+    // reports its position through the `data-href` channel (the one thing every
+    // adapter already forwards as the click value); the angle and the radius
+    // are then turned into an HSL accent.
+    body.add(comp::section_title(tr("主题色")));
+    {
+      H chooser = el("div", "style-chooser");
+      H wheel = el("div", "color-wheel");
+      wheel.key("color-wheel");
+      wheel.attr("data-href", "wheel#xy");
+      wheel.on(EventKind::kClick, [this](const std::string& v) {
+        // v is "wheel\t<x>\t<y>" in the wheel's own box, 0..1 for both.
+        std::string rest = v;
+        size_t tab = rest.find('\t');
+        if (tab == std::string::npos) return;
+        rest = rest.substr(tab + 1);
+        size_t tab2 = rest.find('\t');
+        if (tab2 == std::string::npos) return;
+        double x = std::atof(rest.substr(0, tab2).c_str());
+        double y = std::atof(rest.substr(tab2 + 1).c_str());
+        // Angle: 0deg at 3 o'clock, increasing clockwise (matches conic-gradient).
+        double ang = std::atan2(y - 0.5, x - 0.5) * 180.0 / 3.14159265358979 + 90.0;
+        while (ang < 0) ang += 360.0;
+        while (ang >= 360.0) ang -= 360.0;
+        double r = std::sqrt((x - 0.5) * (x - 0.5) + (y - 0.5) * (y - 0.5)) * 2.0;
+        if (r > 1.0) r = 1.0;
+        // Lightness follows the radius: the centre is the dark end, the rim the
+        // pure hue. The accent itself stays readable on both modes.
+        int l = static_cast<int>(38.0 + r * 18.0);
+        int h = static_cast<int>(ang);
+        std::string hex = hsl_to_hex(h, 68, l);
+        update([&](AppState& s) { s.ui_theme = hex; });
+        set_setting("ui.theme", hex);
         apply_appearance();
       });
-      H dot = el("span", "palette-dot palette-preview-" + id);
-      sw.add(dot);
-      sw.add(el("span", "palette-name").text(tr(kPalettes[i].label)));
-      swatches.add(sw);
+      wheel.add(el("div", "color-wheel-ring"));
+      wheel.add(el("div", "color-wheel-inner"));
+      // Mark the accent that is in force now. A hex value is placed by its hue
+      // (the angle) and its lightness (the radius); a named palette has no
+      // position on the wheel, so nothing is marked.
+      if (!st_.ui_theme.empty() && st_.ui_theme[0] == '#' &&
+          st_.ui_theme.size() >= 7) {
+        int r = std::strtol(st_.ui_theme.substr(1, 2).c_str(), nullptr, 16);
+        int g = std::strtol(st_.ui_theme.substr(3, 2).c_str(), nullptr, 16);
+        int b = std::strtol(st_.ui_theme.substr(5, 2).c_str(), nullptr, 16);
+        double rr = r / 255.0, gg = g / 255.0, bb = b / 255.0;
+        double mx = std::max(rr, std::max(gg, bb));
+        double mn = std::min(rr, std::min(gg, bb));
+        double l = (mx + mn) / 2.0;
+        double hue = 0.0;
+        if (mx > mn) {
+          double d = mx - mn;
+          if (mx == rr) hue = (gg - bb) / d + (gg < bb ? 6.0 : 0.0);
+          else if (mx == gg) hue = (bb - rr) / d + 2.0;
+          else hue = (rr - gg) / d + 4.0;
+          hue *= 60.0;
+        }
+        double rad = (l - 0.38) / 0.18;
+        if (rad < 0) rad = 0;
+        if (rad > 1) rad = 1;
+        double ang = (hue - 90.0) * 3.14159265358979 / 180.0;
+        double px = 50.0 + std::cos(ang) * rad * 50.0;
+        double py = 50.0 + std::sin(ang) * rad * 50.0;
+        char style[64];
+        std::snprintf(style, sizeof(style), "left:%.2f%%;top:%.2f%%;", px, py);
+        wheel.add(el("div", "color-wheel-dot").attr("style", style));
+      }
+      chooser.add(wheel);
+
+      H panel = el("div", "color-panel");
+      // 跟随系统: hand the accent back to the OS (AccentColor).
+      bool follow = (st_.ui_theme == "system");
+      H frow = el("div", follow ? "color-follow active" : "color-follow");
+      frow.on(EventKind::kClick, [this](const std::string&) {
+        update([&](AppState& s) { s.ui_theme = "system"; });
+        set_setting("ui.theme", "system");
+        apply_appearance();
+      });
+      frow.add(el("div", "color-follow-dot"));
+      frow.add(el("div", "color-follow-label").text(tr("跟随系统")));
+      panel.add(frow);
+      panel.add(el("div", "color-mode-title").text(tr("明暗")));
+      H mrow = el("div", "color-mode-row");
+      static const char* kModes[3] = {"auto", "light", "dark"};
+      static const char* kModeLabels[3] = {"跟随系统", "亮色", "暗色"};
+      for (int k = 0; k < 3; ++k) {
+        std::string mv = kModes[k];
+        bool sel = (st_.ui_mode == mv);
+        H opt = el("button", sel ? "pref-opt sel" : "pref-opt");
+        opt.attr("type", "button");
+        opt.add(el("span", "pref-opt-text").text(tr(kModeLabels[k])));
+        opt.on(EventKind::kClick, [this, mv](const std::string&) {
+          update([&](AppState& s) { s.ui_mode = mv; });
+          set_setting("ui.mode", mv);
+          apply_appearance();
+        });
+        mrow.add(opt);
+      }
+      panel.add(mrow);
+      chooser.add(panel);
+      body.add(chooser);
     }
-    body.add(swatches);
     body.add(comp::field(tr("深浅"), comp::select(
         std::vector<std::string>{tr("跟随系统"), tr("浅色"), tr("深色")},
         st_.ui_mode == "light" ? 1 : st_.ui_mode == "dark" ? 2 : 0,

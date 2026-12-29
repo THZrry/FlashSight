@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -127,9 +128,23 @@ class SessionManager {
   ProjectStore project_store_of(const std::string& sid) const;
 
  private:
-  // 递归锁：公开方法会互相调用（open_session -> load_full_checked -> make_store）。
-  // 保护 sid_pid_、upgrade_tokens_、locks_ 以及经 store 做的文件读写。
+  // The manager lock guards the MAPS ONLY (sid_pid_, upgrade_tokens_, locks_, the
+  // per-session IO mutex table). It is recursive because public methods call each
+  // other (open_session -> load_full_checked -> make_store).
+  //
+  // IT MUST NOT BE HELD ACROSS FILE IO. It used to be: list_sessions held it for
+  // a directory walk plus one head read per session, append_turn held it for a
+  // shard read-modify-write, write_live_snapshot for a runtime.json round trip,
+  // and pid_of for a FULL transcript parse (every shard) - once per session, from
+  // session.list. One session starting a turn therefore serialised every other
+  // session's listing and read behind its own disk work, which is the "其他会话
+  // 和模型列表都加载不出来" report.
   mutable std::recursive_mutex mu_;
+  // Per-session IO serialisation: two appends to the SAME session must not
+  // interleave their read-modify-write, but two different sessions must not wait
+  // for each other either. Guarded by mu_ (the map only).
+  std::shared_ptr<std::mutex> session_io_mu(const std::string& sid) const;
+  mutable std::map<std::string, std::shared_ptr<std::mutex> > session_io_;
   ProjectManager* proj_;
   const Clock* clock_;
   Random* rng_;

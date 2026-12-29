@@ -352,11 +352,24 @@ const char* kGlueJs = R"JS(
     // A markdown link reports its TARGET, not its label. The anchor carries
     // data-href and no real href (a real one would navigate the window away from
     // the session), so the click value has to come from the attribute.
+    //
+    // data-href is also the coordinate channel for a hit-tested control (the
+    // colour wheel): when the attribute ends in `#xy`, the click position inside
+    // the element is appended as `\t<x>\t<y>`, both 0..1.
     if (name === 'click' && evt && evt.target && evt.target.closest) {
       var a = evt.target.closest('[data-href]');
       if (a) {
         evt.preventDefault();
-        return a.getAttribute('data-href') || '';
+        var hv = a.getAttribute('data-href') || '';
+        if (hv.slice(-3) === '#xy' && a.getBoundingClientRect) {
+          var r = a.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            hv = hv.slice(0, -3) + '\t' +
+                 ((evt.clientX - r.left) / r.width).toFixed(4) + '\t' +
+                 ((evt.clientY - r.top) / r.height).toFixed(4);
+          }
+        }
+        return hv;
       }
     }
     var t = el.tagName;
@@ -1068,6 +1081,7 @@ const char* kGlueJs = R"JS(
         var mono = parts[2] || '', size = parseInt(parts[3], 10) || 0;
         var tabs = parts[4] || 'top', hl = parts[5] || '1';
         var style = parts[6] || 'classic';
+        var accent = parts[7] || '';
         if (mode === 'auto' || !mode) {
           mode = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
                  ? 'dark' : 'light';
@@ -1083,6 +1097,8 @@ const char* kGlueJs = R"JS(
         root.setAttribute('data-style', style);
         root.setAttribute('data-tabs', tabs);
         root.setAttribute('data-code-highlight', hl === '1' ? '1' : '0');
+        // A custom accent from the colour wheel wins over the palette class.
+        root.style.setProperty('--accent', accent || '');
         root.style.setProperty('--font-user', font ? ('"' + font + '", var(--font-base)') : '');
         root.style.setProperty('--mono-user', mono ? ('"' + mono + '", var(--mono-base)') : '');
         root.style.setProperty('--font-size-user', size > 0 ? (size + 'px') : '');
@@ -2164,7 +2180,8 @@ class WebViewDom : public IDom {
   void set_appearance(const Appearance& a) override {
     std::string packed = a.mode + "\x1f" + a.font + "\x1f" + a.mono + "\x1f" +
                          std::to_string(a.font_size) + "\x1f" + a.tabs + "\x1f" +
-                         (a.code_highlight ? "1" : "0") + "\x1f" + a.style;
+                         (a.code_highlight ? "1" : "0") + "\x1f" + a.style + "\x1f" +
+                         a.accent;
     call("appearance", 0, 0, a.palette, packed);
   }
 

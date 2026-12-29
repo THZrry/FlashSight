@@ -302,6 +302,16 @@ class AgentHost {
   // The auto-continue round this session is currently on (0 = not in one).
   // The UI uses it for the purple "background" dot and the round divider.
   int auto_round(const std::string& sid) const;
+  // ONE lock, ONE answer for the three live facts `session.list` needs per
+  // session. It used to call is_running / loop_state / auto_round separately,
+  // taking the host lock three times per session per refresh - and the refresh
+  // runs every 800 ms while anything is running.
+  struct LiveStatus {
+    bool running = false;
+    std::string loop_state = "idle";
+    int auto_round = 0;
+  };
+  LiveStatus live_status(const std::string& sid) const;
   // Any session with a turn in flight? Used by the UI's status refresh and by
   // FsApi's turn-thread bookkeeping.
   bool any_running() const;
@@ -451,6 +461,11 @@ class AgentHost {
   // 或建 Loop
   AgentLoop& loop_for(const std::string& sid, bool auto_mode,
                       const std::string& permission = "permissive");
+  // Returns the loop, creating it when missing. THE CREATION RUNS WITHOUT THE
+  // HOST LOCK (it reads the session head from disk), so callers that already
+  // hold the lock must use loop_for instead.
+  AgentLoop* ensure_loop(const std::string& sid, bool auto_mode,
+                         const std::string& permission);
   // The lock every public entry point takes. const so the read-only queries
   // (is_running, loop_state, todo_pending) can take it too.
   std::recursive_mutex& lock() const {

@@ -1,0 +1,4494 @@
+/* FlashSight UI - desktop-native style (NOT Material Design).
+ *
+ * Theming is variable-driven, and the app sets the variables on <html> (see
+ * IDom::set_appearance / fs_dom_appearance):
+ *   * `data-mode` picks light or dark for the CURRENT palette. The app resolves
+ *     "auto" against the OS preference before writing it, so the CSS needs no
+ *     theme media query - only the unset default below does (a page that has
+ *     never been told, e.g. before the app mounts).
+ *   * `palette-<name>` overrides the accent/hue variables of a palette; the
+ *     greys come from the mode, so every palette has a light and a dark face.
+ *   * `--font-user` / `--mono-user` / `--font-size-user` carry the user's font
+ *     choices (empty = the built-in stack).
+ *
+ * Layout: single top tab strip (closable tabs + "+"), home with centered
+ * title buttons, project cards, article-style chat, free side-panel tabs.
+ */
+:root {
+  /* ---- built-in stacks (the user setting layers on top of these) ---- */
+  --font-base: "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei",
+               system-ui, sans-serif;
+  --mono-base: "Cascadia Mono", "JetBrains Mono", Consolas, "Courier New",
+               monospace;
+  --font: var(--font-user, var(--font-base));
+  --mono: var(--mono-user, var(--mono-base));
+  --font-size-base: 13.5px;
+  --font-size: var(--font-size-user, var(--font-size-base));
+
+  --radius: 6px;
+  --radius-sm: 4px;
+  --pop: var(--shadow-2);
+  /* Custom title bar height when the native window is frameless. Must match
+     kTitleBarHeight in src/ui/ui_dom.hpp (the host hit test uses it). */
+  --titlebar-h: 32px;
+  /* Top-tabs mode merges the title bar and the tab strip into one band; its
+     height and the drag handle width must match kTopBarHeight / kDragHandle-
+     Width in src/ui/ui_dom.hpp. */
+  --topbar-h: 32px;
+  --drag-handle-w: 100px;
+}
+
+/* ---- default palette: neutral greys + a single blue accent ---- */
+:root,
+:root[data-mode="light"] {
+  --bg: #f4f5f7;
+  --panel: #fbfbfc;
+  --panel-2: #ffffff;
+  --panel-3: #f0f1f4;
+  --border: #e2e4e9;
+  --border-strong: #c9cdd6;
+  --text: #16181d;
+  --text-dim: #5c6270;
+  --text-faint: #8b909c;
+  --accent: #2f6fed;
+  --accent-hover: #2559c8;
+  --accent-soft: #e8effd;
+  --accent-text: #ffffff;
+  --sel: #d6e4fb;
+  --hover: rgba(16, 18, 24, .05);
+  --active: rgba(16, 18, 24, .09);
+  --code-bg: #f6f8fa;
+  --code-text: #24292f;
+  --titlebar: #eceef2;
+  --warn-bg: #fff5d9;
+  --warn-text: #6a5200;
+  --ok: #12874a;
+  --err: #d13b2f;
+  --shadow-1: 0 1px 2px rgba(16, 18, 24, .06);
+  --shadow-2: 0 4px 14px rgba(16, 18, 24, .10);
+  --focus-ring: 0 0 0 3px var(--accent-soft);
+}
+
+:root[data-mode="dark"] {
+  --bg: #16181c;
+  --panel: #1c1f24;
+  --panel-2: #22262c;
+  --panel-3: #191c21;
+  --border: #2c3038;
+  --border-strong: #3c424c;
+  --text: #e8eaef;
+  --text-dim: #a2a8b4;
+  --text-faint: #767d8a;
+  --accent: #5b9dff;
+  --accent-hover: #7db1ff;
+  --accent-soft: #1b2c47;
+  --accent-text: #0b1523;
+  --sel: #2a4570;
+  --hover: rgba(255, 255, 255, .06);
+  --active: rgba(255, 255, 255, .11);
+  --code-bg: #121418;
+  --code-text: #d6d8de;
+  --titlebar: #1f2227;
+  --warn-bg: #3d3316;
+  --warn-text: #e8d18a;
+  --ok: #4ec97e;
+  --err: #ff7368;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow-2: 0 4px 16px rgba(0, 0, 0, .5);
+  --focus-ring: 0 0 0 3px rgba(91, 157, 255, .18);
+}
+
+/* Before the app tells us anything, follow the OS (this is the only theme
+   media query left: once data-mode is set it always wins). */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mode]) {
+    --bg: #16181c; --panel: #1c1f24; --panel-2: #22262c; --panel-3: #191c21;
+    --border: #2c3038; --border-strong: #3c424c;
+    --text: #e8eaef; --text-dim: #a2a8b4; --text-faint: #767d8a;
+    --accent: #5b9dff; --accent-hover: #7db1ff; --accent-soft: #1b2c47;
+    --accent-text: #0b1523; --sel: #2a4570;
+    --hover: rgba(255, 255, 255, .06); --active: rgba(255, 255, 255, .11);
+    --code-bg: #121418; --titlebar: #1f2227;
+    --warn-bg: #3d3316; --warn-text: #e8d18a; --ok: #4ec97e; --err: #ff7368;
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
+    --shadow-2: 0 4px 16px rgba(0, 0, 0, .5);
+    --focus-ring: 0 0 0 3px rgba(91, 157, 255, .18);
+  }
+}
+
+/* ---- palettes: each overrides the HUE variables only, so it composes with
+   whichever mode is active (light/dark greys stay as they are) ---- */
+:root.palette-slate   { --accent: #5b7a99; --accent-hover: #6d8cad; --accent-soft: #e7edf3; --sel: #d3dfe9; }
+:root.palette-forest  { --accent: #2f8f5b; --accent-hover: #26794c; --accent-soft: #e3f2e9; --sel: #cfe8da; }
+:root.palette-plum    { --accent: #8b4a9c; --accent-hover: #774084; --accent-soft: #f2e7f5; --sel: #e4d2ea; }
+:root.palette-amber   { --accent: #b5761b; --accent-hover: #9a6416; --accent-soft: #fbf0dc; --sel: #f0dfc0; }
+:root[data-mode="dark"].palette-slate  { --accent: #8fb0cc; --accent-hover: #a6c3da; --accent-soft: #24313c; --sel: #2b3d4c; --accent-text: #0d151c; }
+:root[data-mode="dark"].palette-forest { --accent: #5cc98a; --accent-hover: #7ad7a1; --accent-soft: #1c3327; --sel: #234434; --accent-text: #08160e; }
+:root[data-mode="dark"].palette-plum   { --accent: #c48fd4; --accent-hover: #d3a5e0; --accent-soft: #2e2133; --sel: #3d2b45; --accent-text: #170d1a; }
+:root[data-mode="dark"].palette-amber  { --accent: #e0a94f; --accent-hover: #eabb6c; --accent-soft: #332a18; --sel: #453823; --accent-text: #1a1206; }
+
+* { box-sizing: border-box; }
+
+/* ============================ animations ============================
+   Every animation the framework can apply, keyed by INTENT (see the anim
+   registry in ui_vdom.hpp). A part declares what kind of appearance it is and
+   the framework applies the matching class on mount - so coverage is uniform
+   instead of "whoever remembered to add a class".
+
+   All of them are mount-only: a node animates when the diff CREATES it, and a
+   plain re-render reuses the node so nothing replays (that would be noise).
+   prefers-reduced-motion turns the whole block off.
+*/
+@keyframes anim-fade { from { opacity: 0; } to { opacity: 1; } }
+/* Page swaps fade/scale in place. A translateY here read as "the page is
+   sliding up from the bottom", which is not what a tab switch means; the
+   direction is carried by the slide-left/right variants instead. */
+@keyframes anim-view {
+  from { opacity: 0; transform: scale(.996); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes anim-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes anim-list {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes anim-pop {
+  from { opacity: 0; transform: translateY(4px) scale(.98); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes anim-slide-left {
+  from { opacity: 0; transform: translateX(12px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes anim-slide-right {
+  from { opacity: 0; transform: translateX(-12px); }
+  to   { opacity: 1; transform: none; }
+}
+/* The sidebar's own entrance: same direction, NO opacity. A panel that fades in
+   leaves its divider's grab handle (top: 50%) as the only visible thing for the
+   first frames, so the eye sees a lone chip at the vertical middle and then the
+   panel "jumping" into place. The panel is opaque from frame one and only
+   slides. */
+@keyframes anim-panel-left {
+  from { transform: translateX(16px); }
+  to   { transform: none; }
+}
+@keyframes anim-drawer {
+  from { opacity: .4; transform: translateY(14px); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* --- exit: the leaving half of a two-view transition ---
+   The outgoing page/row keeps its own DOM for ~200ms and animates out while the
+   incoming subtree is mounted. Pages are taken out of layout (absolute) so the
+   two can overlap instead of stacking; rows simply fade where they are. */
+@keyframes anim-exit-left {
+  from { opacity: 1; transform: none; }
+  to   { opacity: 0; transform: translateX(-14px); }
+}
+@keyframes anim-exit-right {
+  from { opacity: 1; transform: none; }
+  to   { opacity: 0; transform: translateX(14px); }
+}
+@keyframes anim-exit-fade {
+  from { opacity: 1; transform: none; }
+  to   { opacity: 0; transform: scale(.995); }
+}
+
+.anim-view  { animation: anim-view .2s cubic-bezier(.22,.61,.36,1); }
+.anim-enter { animation: anim-enter .14s cubic-bezier(.22,.61,.36,1); }
+.anim-list  { animation: anim-list .12s cubic-bezier(.22,.61,.36,1); }
+.anim-pop   { animation: anim-pop .14s cubic-bezier(.22,.61,.36,1); }
+.anim-fade  { animation: anim-fade .05s ease-out; }
+.anim-slide-left  { animation: anim-slide-left .22s cubic-bezier(.22,.61,.36,1); }
+.anim-slide-right { animation: anim-slide-right .22s cubic-bezier(.22,.61,.36,1); }
+.anim-drawer { animation: anim-drawer .16s cubic-bezier(.22,.61,.36,1); }
+.anim-exit-left  { animation: anim-exit-left .26s ease-in forwards; }
+.anim-exit-right { animation: anim-exit-right .26s ease-in forwards; }
+.anim-exit-fade  { animation: anim-exit-fade .2s ease-in forwards; }
+
+/* The stagger delay (.2s) is set INLINE by the app on the incoming page, not as
+   a class: it must survive every re-render during the transition and must not
+   leak into the next one. `backwards` is set alongside it so the page stays
+   invisible while it waits (otherwise it would sit fully drawn, then jump back
+   to its start). */
+/* A leaving page must not take part in layout any more (the new page is already
+   there): pin it over the page area for the duration of its animation. */
+.page-exit {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  overflow: hidden;
+}
+/* A leaving row/card stays in flow (removing it from layout would make the list
+   jump under the cursor) but must not eat clicks while it fades. */
+.exiting { pointer-events: none; }
+
+/* --- component entry: things that appear in a list/panel ---
+   These carry the intent in the markup (H::anim / add_anim); the selectors here
+   are the ones whose parts are created by the diff rather than declared, so the
+   animation is attached by class instead of by hand at each call site.
+
+   The list below is "a CARD/ROW rising into place". It is what makes 项目 feel
+   alive: each card lifts 6px and fades in, and the rows of 探索 and 搜索 use the
+   SAME rule so all three lists behave alike. (The home sub-PAGE itself still
+   does the plain fade - these are the cards inside it.) */
+.msg,                     /* a chat message arriving */
+.proj-card,               /* project cards */
+.proj-session,
+.file-row,
+.settings-row,
+.subagent-card,
+.op-row,
+.call-row,
+.term-row,
+.pv-item,
+.pv-tpl,
+.plan-step,
+.td-all-item,
+.explore-sec,             /* 探索: one section card */
+.explore-row,             /* 探索: one capability row */
+.search-row,              /* 搜索: one result */
+.explore-empty { animation: anim-enter .14s cubic-bezier(.22,.61,.36,1); }
+
+/* a list that grows: its rows stagger slightly instead of snapping in */
+.proj-sessions > .proj-session,
+.td-all > .td-all-item { animation: anim-list .12s cubic-bezier(.22,.61,.36,1); }
+
+/* Streamed text mutates in place, so it never re-mounts and never animates -
+   which is what we want (a blinking caret already signals liveness). */
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-view, .anim-enter, .anim-list, .anim-pop, .anim-fade,
+  .anim-slide-left, .anim-slide-right, .anim-drawer,
+  .msg, .proj-card, .proj-session, .file-row, .settings-row,
+  .subagent-card, .op-row, .call-row, .term-row, .pv-item, .pv-tpl,
+  .plan-step, .side-panel, .td-all-item, .ts-lines,
+  .usage-chart, .ub-row, .ub-fill, .ub-val, .bar { animation: none; }
+  .bar { height: var(--grow); }
+  .ub-fill { width: var(--grow); }
+  .anim-exit-left, .anim-exit-right, .anim-exit-fade { animation: none; }
+  .page-exit, .exiting { display: none; }
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  font-family: var(--font);
+  /* the user's font size setting scales the whole UI (it is the root size that
+     every `rem`-free layout still respects through inherited font-size) */
+  font-size: var(--font-size);
+  line-height: 1.55;
+  color: var(--text);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+#fs-root, .window {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;  /* anchor for the modal layer */
+}
+/* 设置/新建：盖在 shell 之上的一层。底下保持挂载，所以关掉时能淡出，
+   而不是整个 window 换一棵树。 */
+.shell { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.modal-layer {
+  position: absolute; inset: 0;
+  z-index: 30;
+  background: var(--bg);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+/* 标签位置=左侧：整窗变成"竖标签栏 + 内容列"。这不是换个外观，是真正的布局
+   切换（标签条从顶部横条变成左侧竖条），所以由 data-tabs 驱动而不是靠宽度。 */
+/* 标签位置=左侧：左侧是**项目导航**，不是竖着的标签条。
+   顶栏模式的标签是一个可以关掉的工作集；左侧栏永远按项目列出全部会话，宽度
+   可拖拽、可最小化，右侧的面板宽度不受它影响（两两划分：导航↔内容、内容↔
+   右侧栏）。 */
+:root[data-tabs="left"] .window { flex-direction: row; }
+.nav-row { flex: 1; display: flex; min-height: 0; min-width: 0; }
+.nav-rail {
+  display: flex; flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+.nav-head {
+  flex: none; display: flex; align-items: center; gap: 4px;
+  height: 40px; padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.nav-title { font-weight: 600; font-size: 12.5px; }
+/* 主页入口：左栏没有标签条，主页必须能从导航进去 */
+.nav-home {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  margin: 6px 6px 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.nav-home:hover { background: var(--hover); color: var(--text); }
+.nav-home.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.nav-home .fa { font-size: 12px; }
+.nav-head .icon-btn { width: 26px; height: 26px; }
+.nav-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 6px 12px; }
+.nav-proj { margin-top: 8px; }
+.nav-proj:first-child { margin-top: 2px; }
+.nav-proj-head {
+  display: flex; align-items: center; gap: 7px;
+  padding: 4px 6px;
+  color: var(--text-dim);
+  font-size: 11.5px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.nav-proj-mono {
+  flex: none; width: 20px; height: 20px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 6px;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 10px; font-weight: 700;
+  text-transform: uppercase;
+}
+.nav-proj-name {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.nav-session.nav-more {
+  color: var(--text-faint);
+  font-size: 11.5px;
+  padding-left: 14px;
+}
+.nav-session.nav-more:hover { color: var(--text); background: var(--hover); }
+/* 项目标题行的两个操作按钮（新建会话 / 打开文件夹）常驻显示，顺序就是
+ * [项目名][+][打开文件夹]：hover 才出现等于「看不见」，而用户要的是每个项目
+ * 都能直接点到自己的文件夹。项目名用 ellipsis 让位，不让按钮把名字挤没。 */
+.nav-proj-add, .nav-proj-reveal { display: inline-flex; flex: none; }
+.nav-proj-head .icon-btn { width: 22px; height: 22px; }
+.nav-proj-head .icon-btn .fa { font-size: 11px; }
+.nav-session {
+  display: flex; align-items: center; gap: 7px;
+  padding: 5px 8px 5px 14px;
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.nav-session:hover { background: var(--hover); color: var(--text); }
+.nav-session.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.nav-session-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nav-dot {
+  flex: none; width: 6px; height: 6px; border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  box-sizing: border-box;
+}
+.nav-dot.done { background: var(--accent); border-color: transparent; }
+.nav-dot.failed { background: var(--err); border-color: transparent; }
+.nav-dot.waiting { background: #d9a400; border-color: transparent; }
+.nav-dot.background { background: #a06cd5; border-color: transparent; }
+.nav-dot.running {
+  border: 1.5px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: spin .7s linear infinite;
+}
+.nav-empty { padding: 3px 8px 3px 30px; color: var(--text-faint); font-size: 12px; }
+.nav-foot {
+  flex: none; display: flex; align-items: center; gap: 4px;
+  padding: 8px; border-top: 1px solid var(--border);
+}
+.nav-foot .btn { flex: 1; }
+.nav-splitter {
+  flex: none; width: 5px;
+  cursor: col-resize;
+  border-right: 1px solid var(--border);
+  transition: background .12s ease;
+}
+.nav-splitter:hover, .nav-splitter:active { background: var(--accent-soft); }
+.nav-mini {
+  flex: none; width: 34px;
+  display: flex; flex-direction: column; align-items: center;
+  gap: 2px;
+  padding-top: 8px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+/* Entries that stay usable when the rail is collapsed: expand (top) and a
+   bottom group of settings / open-project-folder / new-session. The disabled
+   state only lowers opacity - a hidden entry is indistinguishable from a missing
+   one. */
+.nav-mini .icon-btn { flex: none; }
+.nav-mini .icon-btn.disabled { opacity: .38; pointer-events: none; }
+/* THE SPACER: it is what pushes the bottom group to the END of the rail. Without
+   `flex: 1` here the rail is only as tall as its children and everything stacks
+   at the top - which is exactly "全在顶部". */
+.nav-mini-grow { flex: 1; min-height: 0; }
+.nav-mini > .icon-btn { margin: 0; }
+.nav-mini > .icon-btn:last-child { margin-bottom: 8px; }
+.nav-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.nav-main > .page-slot { flex: 1; min-height: 0; }
+:root[data-tabs="left"] .tabs {
+  flex-direction: column;
+  align-items: stretch;
+  width: 190px; height: 100vh;
+  border-bottom: none;
+  border-right: 1px solid var(--border);
+  padding: 8px 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+:root[data-tabs="left"] .tabs .tab {
+  justify-content: flex-start;
+  height: 32px;
+  flex: none;
+}
+:root[data-tabs="left"] .tabs .tab .tab-title {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis;
+}
+:root[data-tabs="left"] .tabs .tab.add {
+  justify-content: center;
+  border: 1px dashed var(--border-strong);
+  margin-top: 4px;
+}
+:root[data-tabs="left"] .page { min-width: 0; }
+
+/* ============================ top tab strip ============================ */
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--topbar-h);
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  padding: 0 8px;
+  flex: none;
+  user-select: none;
+  /* The strip itself does NOT scroll. 主页 (+ its slot) is pinned at the left and
+     only the session tabs between it and the "+" scroll: one flat scrolling
+     container pushed 主页 off-screen once a dozen sessions were open, and there
+     was no way back to it except scrolling. */
+  overflow: hidden;
+}
+/* Pinned slot: never shrinks, never scrolls. */
+.tabs-fixed {
+  display: flex; align-items: center; gap: 2px;
+  flex: none;
+}
+/* Scrollable slot: takes the remaining width and scrolls sideways. The bar is
+   THIN and appears on hover (the VS Code treatment): a dozen session tabs cannot
+   fit, and with the bar hidden there was no way to tell that more existed. */
+.tabs-scroll {
+  display: flex; align-items: center; gap: 2px;
+  flex: 1 1 auto; min-width: 0;
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  padding-bottom: 2px;
+}
+.tabs-scroll:hover { scrollbar-color: var(--border-strong) transparent; }
+.tabs-scroll::-webkit-scrollbar { height: 4px; }
+.tabs-scroll::-webkit-scrollbar-track { background: transparent; }
+.tabs-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 2px; }
+.tabs-scroll:hover::-webkit-scrollbar-thumb { background: var(--border-strong); }
+.tabs .tab { flex: none; }
+.tabs .tab {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 10px 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .12s ease, color .12s ease;
+}
+.tabs .tab:hover { background: var(--hover); color: var(--text); }
+/* Active tab is a filled chip, not a folder tab: a 6px radius and a tinted
+   surface read as "this is the current page" without the GTK tab shape. */
+.tabs .tab.active {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
+.tabs .tab .dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent); flex: none;
+}
+.tabs .tab .tab-close {
+  width: 16px; height: 16px; line-height: 15px; text-align: center;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  font-size: 14px;
+}
+.tabs .tab .tab-close:hover { background: var(--active); color: var(--text); }
+.tabs .tab-badge { font-size: 10px; }
+.tabs .tab.add {
+  padding: 0 10px;
+  font-size: 16px;
+  color: var(--text-dim);
+}
+.tabs .tab.add:hover { background: var(--hover); color: var(--text); }
+.tabs .spacer { flex: 1; }
+
+/* --- tab drag: the dragged tab and its landing spot must be visible --- */
+/* A tab is clickable, not a grab handle: the hand/grab cursor only appeared on
+   hover and made every tab look draggable. Switch to grabbing only while an
+   actual drag is in progress. */
+.tabs .tab { cursor: default; }
+.tabs .tab.dragging { opacity: .35; cursor: grabbing; }
+.tabs .tab.drop-target {
+  box-shadow: inset 2px 0 0 var(--accent), inset -2px 0 0 var(--accent);
+  background: var(--accent-soft);
+}
+/* the floating copy that follows the cursor while dragging */
+.tab-ghost {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  opacity: .9;
+  transform: rotate(-1.5deg) scale(1.02);
+  box-shadow: var(--shadow-2);
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+}
+
+/* ---- 搜索页（主页第三个入口 + 新建页的搜索框）---- */
+.search-page {
+  flex: 1; display: flex; flex-direction: column; align-items: center;
+  gap: 14px; padding: 22px 18px;
+  /* The RESULT list scrolls, not the page: with the page as the scroller the
+     search box scrolled out of view together with the results. */
+  overflow: hidden; min-height: 0;
+}
+.search-box-wrap { width: min(680px, 100%); flex: none; }
+.search-results {
+  width: min(680px, 100%);
+  display: flex; flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  /* auto, not hidden: a query can match more rows than fit, and `hidden`
+     silently cut the list off ("搜索无法滚动"). */
+  overflow: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  overscroll-behavior: contain;
+}
+.search-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  flex: none;
+}
+.search-row:last-child { border-bottom: none; }
+.search-row:hover { background: var(--hover); }
+.search-row-text { min-width: 0; flex: 1 1 auto; }
+/* A content hit needs more room than a title: it shows the match in context. */
+.search-row.content { align-items: flex-start; }
+.search-row-excerpt {
+  font-size: 12px; color: var(--text); margin-top: 3px;
+  /* Two lines then ellipsis: an excerpt exists to prove the match is real, not
+     to replay the paragraph. */
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word;
+}
+.sr-dot-spacer { flex: none; width: 8px; }
+.search-row-title {
+  font-size: 13px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.search-row-sub {
+  font-size: 11.5px; font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.search-row-time { flex: none; font-size: 11.5px; }
+/* the search entry next to the three title tabs */
+.home-search-btn {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px; height: 28px;
+  color: var(--text-dim);
+}
+.home-search-btn:hover { color: var(--text); background: var(--hover); }
+.home-search-btn.active { color: var(--accent); background: var(--accent-soft); }
+
+/* ---- 左栏：搜索框 + 排序 ---- */
+.nav-tools { flex: none; padding: 6px 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.nav-sort { display: flex; gap: 2px; }
+.nav-sort-btn {
+  flex: 1; text-align: center;
+  padding: 3px 0;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.nav-sort-btn:hover { background: var(--hover); color: var(--text); }
+.nav-sort-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+/* ============================ page ============================ */
+.page { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+/* the page slot: the stable frame a page lives in. It exists so a LEAVING page
+   can be pinned inside the content area (see .page-exit) instead of covering the
+   tab strip. It also carries the entrance animation's containing block. */
+.page-slot { flex: 1; display: flex; flex-direction: column; min-height: 0; position: relative; overflow: hidden; }
+.page-slot > .page { flex: 1; min-height: 0; }
+.modal-layer > .page { flex: 1; min-height: 0; }
+
+/* ============================ home ============================ */
+.home-page { background: var(--bg); }
+.home-head {
+  display: flex;
+  justify-content: center;
+  padding: 18px 18px 10px;
+  flex: none;
+  /* the search entry is pinned to the right edge: as a flex sibling it moved
+     with the tab labels' width, so it was never actually right-aligned. */
+  position: relative;
+}
+.title-tabs { display: flex; gap: 28px; }
+.title-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--font);
+  font-size: 15px;
+  padding: 2px 2px 4px;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition: color .12s ease, border-color .12s ease;
+}
+.title-btn:hover { color: var(--text); }
+.title-btn.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.home-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+
+/* ---- 新建标签页（顶层 "+"）---- */
+/* Same content as 主页·项目, so it borrows the same card styles; only the
+   header differs. */
+.new-page { display: flex; flex-direction: column; min-height: 0; }
+.new-head {
+  flex: none;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 18px 26px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.new-title { font-size: 16px; font-weight: 600; }
+.new-acts { display: flex; gap: 8px; margin-top: 8px; }
+.new-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.home-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+/* explore：这台机器上的能力（MCP + Skill），不是一张空白搜索页 */
+.explore {
+  flex: 1; display: flex; flex-direction: column; align-items: center;
+  padding: 28px 20px 20px; min-height: 0; overflow: auto;
+}
+.explore-box { width: 720px; max-width: 94%; flex: none; }
+.explore-title { font-size: 20px; font-weight: 600; margin-bottom: 4px; }
+.explore-sub { color: var(--text-dim); margin-bottom: 14px; }
+.explore-list {
+  width: 720px; max-width: 94%;
+  display: flex; flex-direction: column; gap: 18px;
+  margin-top: 22px;
+}
+.explore-sec {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow: hidden;
+}
+.explore-sec-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  font-weight: 600; font-size: 13px;
+}
+.explore-sec-head .fa { color: var(--text-faint); font-size: 12px; }
+.explore-row {
+  display: flex; align-items: center; gap: 9px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.explore-row:last-child { border-bottom: none; }
+.explore-row:hover { background: var(--hover); }
+.explore-row.off { opacity: .6; }
+.er-name { font-weight: 600; flex: none; }
+.er-slash { font-family: var(--mono); color: var(--accent); font-size: 11.5px; flex: none; }
+.er-desc {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.explore-empty { padding: 10px 12px; color: var(--text-faint); font-size: 12.5px; }
+
+/* project cards.
+   Two layouts, switched by width (container query so it reacts to the card's
+   own width, not just the viewport):
+     * narrow  : identity row on top, session list stacked below (compact)
+     * wide    : info column left ~1/3, session list right ~2/3 (default) */
+.projects { display: flex; flex-direction: column; gap: 14px; padding: 10px 18px 18px; }
+/* The projects page scrolls as a whole; cards must keep their content height
+   instead of being compressed to fit the viewport ("内容多的时候会挤起来"). */
+.projects { flex: none; }
+.proj-card {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr);
+  grid-template-areas: "info sessions";
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  background: var(--panel-2);
+  overflow: hidden;
+  position: relative;
+  transition: border-color .14s ease, box-shadow .14s ease;
+}
+/* A hairline accent on the leading edge instead of a heavy border: it marks the
+   card's identity without turning the page into a table. */
+.proj-card::before {
+  content: "";
+  position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--accent);
+  opacity: .0;
+  transition: opacity .14s ease;
+}
+.proj-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-2); }
+.proj-card:hover::before { opacity: .85; }
+/* The hover treatment above is colour only. A transform or a padding change on
+   :hover made the card jump by a pixel or two under the pointer, which reads as
+   a layout bug rather than feedback. */
+
+.proj-top {
+  grid-area: info;
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 14px 16px 14px 18px;
+  min-width: 0;
+}
+
+/* identity: monogram tile + name/path */
+.proj-id { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.proj-mono {
+  flex: none;
+  width: 34px; height: 34px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700; font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: .02em;
+}
+.proj-idtext { min-width: 0; flex: 1; }
+.proj-name { font-size: 14.5px; font-weight: 600; line-height: 1.35; }
+.proj-path {
+  color: var(--text-faint); font-size: 11.5px; margin-top: 2px;
+  font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* stats: number over label, so the number is the thing you read */
+.proj-stats { display: flex; gap: 26px; }
+.proj-stat { display: flex; align-items: baseline; gap: 6px; line-height: 1.2; }
+.proj-stat .psv { font-size: 15px; font-weight: 600; }
+.proj-stat .psl {
+  font-size: 11px; color: var(--text-faint);
+}
+
+/* actions: one primary button plus a quiet icon group, all on one baseline */
+.proj-actions {
+  display: flex; align-items: center; gap: 4px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+.proj-actions .proj-new { height: 28px; padding: 0 13px; font-size: 12.5px; }
+.proj-actions .icon-btn { width: 26px; height: 26px; }
+
+/* sessions area: the dominant part of the card */
+.proj-right {
+  grid-area: sessions;
+  border-left: 1px solid var(--border);
+  background: var(--panel);
+  display: flex; flex-direction: column;
+  min-height: 108px;
+  min-width: 0;
+}
+.proj-right.open { min-height: 150px; }
+.proj-right-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 9px 16px;
+  cursor: pointer;
+  color: var(--text-dim);
+  flex: none;
+}
+.proj-right-head:hover { background: var(--hover); color: var(--text); }
+.prh-title {
+  font-weight: 600; font-size: 11.5px;
+  text-transform: uppercase; letter-spacing: .05em;
+}
+.prh-count {
+  min-width: 18px; text-align: center; font-size: 11px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  padding: 0 5px; color: var(--text-faint);
+}
+.prh-toggle { font-size: 12px; color: var(--text-faint); }
+.proj-sessions { display: flex; flex-direction: column; }
+.proj-session {
+  display: flex; align-items: center; gap: 8px;
+  /* A row is a fixed height: the hover actions (rename/delete) are 20px icons,
+     and letting them set the row height made the card grow by a few pixels the
+     moment the pointer entered it - the "hover changes the height" glitch. */
+  height: 32px;
+  /* flex: none - inside the scrolling session list a shrinkable row got squashed
+     to a few pixels when the list had many entries ("列表项没有高度会挤压"). */
+  flex: 0 0 32px;
+  min-height: 32px;
+  padding: 0 14px;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+  font-size: 12.5px;
+  box-sizing: border-box;
+}
+.proj-session:hover { background: var(--panel-2); }
+.proj-session.add { color: var(--accent); }
+.proj-session.dim-none { color: var(--text-faint); cursor: default; }
+.proj-session.dim-none:hover { background: transparent; }
+.ps-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Status dot: the colour says what the session is doing right now.
+   blue = finished, red = last turn failed, yellow = waiting for you,
+   spinner = running, hollow = idle. */
+.ps-dot {
+  flex: none; width: 7px; height: 7px; border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  box-sizing: border-box;
+}
+.ps-dot.done { background: var(--accent); border-color: transparent; }
+.ps-dot.failed { background: var(--err); border-color: transparent; }
+.ps-dot.waiting { background: #d9a400; border-color: transparent; }
+/* Purple = background work (live terminal / auto-mode task still running). */
+.ps-dot.background { background: #a06cd5; border-color: transparent; }
+.ps-dot.running {
+  border: none;
+  background: none;
+  width: 9px; height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: spin .7s linear infinite;
+}
+.ps-time { flex: none; font-size: 11.5px; }
+/* Row actions (rename / delete) stay hidden until hover: a column of icon
+   buttons reads as a toolbar and makes every row look dangerous. They are
+   absolutely positioned so appearing cannot change the row's height. */
+.proj-session { position: relative; }
+.ps-acts {
+  display: none; align-items: center; gap: 2px;
+  position: absolute; right: 10px; top: 50%;
+  transform: translateY(-50%);
+  background: var(--panel-2);
+  padding-left: 6px;
+}
+.proj-session:hover .ps-acts { display: inline-flex; }
+.proj-session:hover .ps-time { visibility: hidden; }
+
+/* inline rename: the row becomes an input, keeping its dot so the row does not
+   jump while you type */
+.proj-session.renaming { background: var(--panel-2); cursor: default; }
+.ps-rename-input {
+  flex: 1; min-width: 0;
+  height: 24px;
+  font-size: 12.5px;
+  padding: 0 7px;
+}
+
+/* Two layouts, chosen by the card's own width (container query, so it reacts to
+   the panel, not just the window):
+     * wide  : the session list is simply THERE, given a real height and made
+       scrollable, with no expand/collapse at all. A toggle in wide mode just
+       meant "either empty space on the right, or a card stretched to fit the
+       longest list", which is what we are replacing.
+     * narrow: identity on top, session list stacked below and collapsed by
+       default - an 18-session list would otherwise push the card off screen.
+
+   The wide layout is the DEFAULT and the narrow collapse is scoped to a
+   max-width container query, so the collapse can never win over it by
+   specificity (a min-width query plus a base collapse rule did exactly that). */
+.projects { container-type: inline-size; }
+
+.proj-right .proj-sessions { display: flex; flex: none; }
+
+@container (max-width: 699px) {
+  /* STACKED layout: the header collapses/expands the whole block. The list is
+     complete when open (the card is not capped; only the left rail is). */
+  .proj-right:not(.open) .proj-sessions { display: none; }
+  .proj-right:not(.open) { min-height: 0; }
+  .proj-right.open { min-height: 0; }
+  .proj-right .proj-sessions { max-height: none; overflow: visible; }
+  .proj-right .prh-toggle { display: inline; }
+  .proj-right-head { cursor: pointer; }
+  .proj-right-head:hover { background: var(--hover); color: var(--text); }
+}
+
+@container (min-width: 700px) {
+  /* SIDE-BY-SIDE layout: the project card is the place that shows EVERY
+     session, and the list itself scrolls at ~10 rows. Capping it at 10 and
+     putting an expand row here was the wrong control (that belongs to the left
+     navigation rail). */
+  /* Ten 32px session rows: the fixed slot the user asked for. Everything else
+     scrolls inside this box instead of growing the card. */
+  .proj-right .proj-sessions { max-height: 320px; overflow-y: auto; }
+  .proj-right-head { cursor: default; }
+  .proj-right-head:hover { background: transparent; color: var(--text-dim); }
+  .proj-right .prh-toggle { display: none; }
+  .proj-right { min-height: 0; }
+}
+
+/* narrow window: stack the two halves so the session list keeps full width */
+@media (max-width: 900px) {
+  .proj-card {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "info" "sessions";
+  }
+  .proj-right { border-left: none; border-top: 1px solid var(--border); }
+}
+
+/* usage page */
+.usage-page { flex: 1; display: flex; min-height: 0; }
+.usage-scopes {
+  width: 200px; flex: none;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  overflow: auto;
+  padding: 6px;
+}
+.scope {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+.scope:hover { background: var(--hover); color: var(--text); }
+.scope.sel { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.usage-panel { flex: 1; padding: 14px 16px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
+
+/* range tabs: they actually filter the query (from=now-N days) */
+.usage-ranges { display: flex; gap: 2px; }
+.usage-range {
+  padding: 4px 11px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.usage-range:hover { background: var(--hover); color: var(--text); }
+.usage-range.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+.usage-head {
+  display: flex; flex-wrap: wrap; gap: 18px 28px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.usage-head .kv { flex-direction: column; align-items: flex-start; gap: 2px; }
+.usage-head .kv-v { font-size: 15px; font-weight: 600; }
+/* the four totals enter one after another instead of as one block */
+.usage-head .kv {
+  animation: anim-enter .2s cubic-bezier(.22,.61,.36,1) backwards;
+}
+.usage-head .kv:nth-child(2) { animation-delay: 40ms; }
+.usage-head .kv:nth-child(3) { animation-delay: 80ms; }
+.usage-head .kv:nth-child(4) { animation-delay: 120ms; }
+.scope { animation: anim-list .16s cubic-bezier(.22,.61,.36,1) backwards; }
+.chart-row { display: flex; gap: 14px; }
+.chart {
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  padding: 12px;
+  min-width: 0;
+}
+.chart-title { color: var(--text-dim); font-size: 12px; margin-bottom: 10px; }
+/* ---- 图表：柱状图从底部"长出来"，进度条从左侧铺开 ----
+   Bars/rows animate on MOUNT only (the diff creates them once), so switching the
+   range or scope re-runs the growth - which is what makes the page feel alive
+   instead of a static picture. --grow is the final value; the keyframes walk
+   from 0 to it. */
+@keyframes grow-y { from { height: 0; } to { height: var(--grow); } }
+@keyframes grow-x { from { width: 0; } to { width: var(--grow); } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+.usage-chart {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  padding: 12px;
+  animation: anim-enter .18s cubic-bezier(.22,.61,.36,1);
+}
+.chart-head { display: flex; align-items: center; gap: 8px; }
+.chart-head .chart-title { margin-bottom: 0; }
+.chart-max { font-size: 11.5px; font-family: var(--mono); }
+.chart-total { font-size: 11.5px; font-family: var(--mono); }
+.chart-foot { font-size: 11.5px; margin-top: 6px; }
+.bar-chart {
+  display: flex; align-items: flex-end; gap: 6px;
+  /* Bars grow up to a readable width and the GROUP is centred; the leftover
+     space goes to both ends instead of leaving seven sticks at the left edge of
+     a 1000px plot. The axis below uses the same flex rules, so labels stay
+     under their bars. */
+  justify-content: center;
+  height: 132px;
+  margin-top: 12px;
+  padding-bottom: 1px;
+  border-bottom: 1px solid var(--border);
+}
+.bar {
+  flex: 1 1 0; min-width: 3px;
+  max-width: 72px;
+  height: var(--grow);
+  border-radius: 2px 2px 0 0;
+  background: linear-gradient(180deg, var(--accent), var(--accent-soft));
+  transform-origin: bottom;
+  animation: grow-y .42s cubic-bezier(.22,.61,.36,1) backwards;
+}
+.bar:hover { filter: brightness(1.12); }
+.bar.zero { background: var(--panel-3); }
+.bar-axis {
+  display: flex; gap: 6px;
+  justify-content: center;
+  margin-top: 5px;
+}
+.ba-lab {
+  flex: 1 1 0; min-width: 3px; max-width: 72px;
+  font-size: 10px; font-family: var(--mono);
+  color: var(--text-faint);
+  text-align: center;
+  white-space: nowrap; overflow: hidden;
+}
+.ba-lab.off { color: transparent; }
+/* a bar chart with three bars should not stretch them into slabs */
+.bar-chart .hint { align-self: center; margin: 0 auto; }
+/* by model: proportional bars. A pie could not carry a value next to each slice,
+   and with more than three models it stopped meaning anything. */
+.usage-bymodel { padding: 12px; }
+/* 余额 / 额度: one row per provider. The number is the point, so it is mono and
+   right-aligned; the endpoint sits under it because THAT is what identified the
+   vendor (and what the user would have to fix if the query failed). */
+.usage-balances {
+  display: flex; flex-direction: column; gap: 8px;
+  /* NO horizontal/vertical padding: the cards must line up with the table above
+     (the 12px inset made the whole block look "小一圈"). */
+  padding: 12px 0 0;
+  border-top: 1px solid var(--border);
+}
+.usage-balances .chart-head { margin-bottom: 2px; }
+.bal-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  animation: anim-list .16s cubic-bezier(.22,.61,.36,1) backwards;
+}
+.bal-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.bal-pname {
+  font-size: 12.5px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.bal-off { font-size: 11px; flex: none; }
+.bal-val { text-align: right; }
+.bal-amount { font-family: var(--mono); font-size: 13.5px; font-weight: 600; }
+.bal-amount.bad { color: var(--err); font-size: 12px; font-weight: 500; }
+.bal-amount.dim { color: var(--text-faint); font-size: 12px; font-weight: 500; }
+.bal-ep {
+  grid-column: 1 / -1;
+  font-family: var(--mono); font-size: 10.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.bal-loading { font-size: 12px; }
+.ub-row {
+  display: flex; align-items: center; gap: 10px; padding: 3px 0;
+  animation: anim-list .16s cubic-bezier(.22,.61,.36,1) backwards;
+}
+.ub-name {
+  width: 220px; flex: none;
+  font-size: 12px; font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ub-track {
+  flex: 1; min-width: 0; height: 8px;
+  background: var(--panel-3);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.ub-fill {
+  height: 100%; width: var(--grow);
+  background: var(--accent); border-radius: var(--radius-sm);
+  animation: grow-x .5s cubic-bezier(.22,.61,.36,1) backwards;
+}
+.ub-val { width: 40px; flex: none; text-align: right; font-size: 11.5px;
+  animation: fade-in .4s ease-out backwards; }
+/* Per-model share as a DONUT (the user asked for a pie/ring, not bars). The ring
+   is a conic-gradient on a round div; the hole is a separate circle so the total
+   can sit in the middle without SVG. */
+.donut-wrap { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+.donut-pie { position: relative; width: 132px; height: 132px; flex: none; }
+.donut-ring {
+  width: 100%; height: 100%; border-radius: 50%;
+  animation: donut-in .5s cubic-bezier(.22,.61,.36,1) backwards;
+}
+.donut-hole {
+  position: absolute; inset: 26%;
+  border-radius: 50%;
+  background: var(--panel-2);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 1px;
+}
+.donut-total { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+.donut-label { font-size: 10px; }
+.donut-legend { flex: 1; min-width: 180px; display: flex; flex-direction: column; gap: 4px; }
+.donut-item {
+  display: flex; align-items: center; gap: 8px;
+  animation: anim-list .16s cubic-bezier(.22,.61,.36,1) backwards;
+}
+.donut-swatch { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+.donut-name {
+  flex: 1; min-width: 0; font-size: 12px; font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.donut-val { font-size: 11.5px; flex: none; }
+@keyframes donut-in { from { transform: scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
+table.stat-table { border-collapse: collapse; width: 100%; background: var(--panel-2); }
+table.stat-table th, table.stat-table td {
+  border: 1px solid var(--border); padding: 5px 10px; text-align: left;
+}
+table.stat-table th { background: var(--panel); color: var(--text-dim); font-weight: 600; }
+
+/* ============================ session ============================ */
+.session-page { background: var(--bg); }
+.session-bar {
+  flex: none;
+  display: flex; align-items: center; gap: 14px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.bar-group { display: flex; align-items: center; gap: 6px; }
+.bar-label { color: var(--text-dim); font-size: 12.5px; }
+
+/* session page: top row (center + side) over a collapsible terminal bar */
+.session-page { display: flex; flex-direction: column; min-height: 0; }
+.session-top { flex: 1; display: flex; min-height: 0; }
+.session-mid { flex: 1; display: flex; min-height: 0; min-width: 0; }
+/* center column holds the history and the composer stacked */
+.session-center {
+  flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  position: relative;   /* anchor for the floating plan panel */
+  /* Query container for the reading column: "is there room for a 50% column?"
+     is a question about THIS box, not about the viewport (the side panel can be
+     open, the nav rail can be expanded), so a media query would answer wrong. */
+  container-type: inline-size;
+}
+
+.history {
+  flex: 1; min-width: 0; min-height: 0;
+  /* Vertical only. A WIDE table used to widen the whole transcript and give the
+     page a horizontal scrollbar, which moved the answer column sideways while
+     you were reading it; tables get their own scroll container instead (see
+     .md-table-wrap). Nothing else in the transcript may exceed the column. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 18px 22px;
+  /* NOT `scroll-behavior: smooth`. Programmatic scrollTop assignments (jump to
+     the bottom when a session opens, restore the saved offset on the way back)
+     were animated by it, so the position could not be READ back and a restore
+     fought the animation. Jumping is also what those two cases want. */
+}
+/* conversation column: centered, half the width when there is room.
+   `max-width: 50%` keeps lines readable on a wide window. As soon as 50% would
+   be a squeezed strip (narrow window, side panel open, nav rail expanded) the
+   column switches to nearly the full width.
+   NOTE: this cannot be written as `min-width: calc(100% - 20px)`. In CSS the
+   used width is max(min-width, min(max-width, width)), so a min-width of
+   "100% - 20px" always beats max-width 50% - the column would be full width at
+   EVERY size. The switch is genuinely discontinuous, so it is a container query
+   on .session-center (the box that actually shrinks, unlike the viewport). */
+.history-inner {
+  width: 100%;
+  max-width: 50%;
+  margin: 0 auto;
+  display: flex; flex-direction: column; gap: 26px;
+}
+@container (max-width: 1119px) {
+  .history-inner { max-width: calc(100% - 20px); }
+  /* Same edges as the conversation. The composer is a child of .session-center
+     (which has no side padding) while .history-inner sits inside .history's
+     22px padding, so the two percentages have different bases: subtract the
+     difference. Higher specificity because the base .composer rule comes later. */
+  .session-center .composer { max-width: calc(100% - 64px); }
+  /* The guidance queue sits immediately above the composer: same reading
+     column, same edges. Keeping its 50%-basis rule while the composer widened
+     made the queue wider/narrower than the input whenever the side panel
+     changed the container width. */
+  .session-center .steer-queue { max-width: calc(100% - 64px); }
+}
+
+/* chat messages: user = bubble, assistant = article (no bubble/name).
+   The column width is set by .history-inner, so messages just fill it. */
+.msg { width: 100%; }
+.msg.user { display: flex; flex-direction: column; align-items: flex-end; }
+.msg.user .bubble {
+  max-width: 72%;
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  /* The tail corner is the TOP-right one on a right-aligned bubble: the message
+     reads from the top, so that is where it "points". A square bottom-right
+     corner made every bubble look like it was hanging off the next one. */
+  border-radius: 10px 2px 10px 10px;
+  padding: 8px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg.assistant .article { padding: 0 2px; }
+.msg.system { text-align: center; }
+.msg .sys {
+  color: var(--text-faint);
+  font-size: 12.5px;
+  /* A system line is a DIVIDER (auto-continue round), not chat content: rules on
+     both sides make it read as a boundary between two turns instead of a message. */
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: center;
+  margin: 10px 0;
+}
+.msg .sys .sys-rule {
+  flex: 1 1 auto;
+  max-width: 180px;
+  height: 1px;
+  background: var(--border);
+}
+.msg .sys .sys-text { flex: 0 0 auto; }
+
+/* hover-only meta (time + actions) */
+.msg .meta {
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 4px;
+  min-height: 18px;
+  /* Status/timing chips are chrome, not prose: a drag across the row must not
+     select "12s 14:32" into the transcript copy. */
+  user-select: none;
+}
+/* The row itself stays visible: the end clock and the total duration are facts
+   you want at a glance. Only the ACTIONS (copy / fork / rollback / forget) and
+   the old timestamp hide until hover - a transcript should read as prose, but
+   "how long did this take" should not be a hunt. */
+.msg .meta > * { opacity: 0; transition: opacity .12s ease; }
+.msg .meta .turn-timing,
+.msg .meta .turn-live { opacity: 1; }
+.msg:hover .meta > * { opacity: 1; }
+.msg.user .meta { justify-content: flex-end; }
+/* A finished turn: "1m 20s · 14:32". A live one: spinner + elapsed. */
+.turn-timing, .turn-live {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-family: var(--mono); font-size: 11px;
+  color: var(--text-faint);
+}
+.turn-timing .turn-dur { color: var(--text-dim); }
+.turn-timing .turn-clock::before { content: "·"; margin-right: 5px; opacity: .6; }
+.turn-live { color: var(--accent); }
+.turn-live .fa { font-size: 10px; }
+/* interrupted-task bar: the loop stopped and can be continued from its saved
+   point. It sits at the TOP of the composer so it is next to the input the user
+   would otherwise retype into. */
+.interrupt-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn-text);
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 12.5px;
+}
+.interrupt-bar .fa { font-size: 12px; }
+.interrupt-bar .ib-text { font-weight: 600; white-space: nowrap; flex: none; }
+.interrupt-bar .ib-reason {
+  min-width: 0; font-size: 11.5px;
+  color: var(--warn-text); opacity: .85;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.interrupt-bar .ib-acts { display: flex; align-items: center; gap: 4px; flex: none; }
+.interrupt-bar .ib-acts .btn { height: 24px; padding: 0 8px; font-size: 12px; }
+/* A narrow composer keeps the actions but drops prose: icon-only buttons, so
+   "会话已中断" can never squeeze into two or three lines. */
+@container (max-width: 560px) {
+  .interrupt-bar .ib-text, .interrupt-bar .ib-reason { display: none; }
+  .interrupt-bar .ib-acts .it-label { display: none; }
+  .interrupt-bar .ib-acts .btn { padding-left: 6px; padding-right: 6px; }
+}
+
+/* per-turn actions (fork / rollback / forget). Hidden until the row is hovered:
+   a transcript should read as prose, not as a toolbar. */
+.msg-actions { display: flex; gap: 4px; }
+.msg-actions .mini-btn { padding: 0 6px; font-size: 11px; }
+.msg .time { color: var(--text-faint); font-size: 11.5px; }
+.mini-btn {
+  font-family: var(--font); font-size: 11.5px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.mini-btn:hover { border-color: var(--accent); color: var(--text); }
+
+/* reasoning block: folded by default, quiet enough not to compete with the
+   answer. It sits ABOVE the article text because that is the order it was
+   produced in. */
+.think-block {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+.think-head {
+  display: flex; align-items: center; gap: 7px;
+  padding: 6px 10px;
+  font-size: 12px; color: var(--text-dim);
+  background: var(--panel-2);
+  cursor: pointer;
+}
+.think-head:hover { color: var(--text); }
+.think-caret { color: var(--text-faint); font-size: 10px; }
+.think-head .fa { font-size: 11px; color: var(--text-faint); }
+/* Reasoning is long and can be very long. Showing a capped window (about ten
+   lines, never more than half the viewport) with its own scroll keeps the answer
+   in view while still letting the process be read; the fold above it is the
+   primary control, this is the "open but don't take over" state.
+   `min(10 * 1.55em, 50vh)` states both limits literally: ten lines at the
+   block's own line-height, or half the page, whichever is smaller. */
+.think-body {
+  margin: 0; padding: 9px 12px;
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.55;
+  color: var(--text-dim);
+  white-space: pre-wrap; word-break: break-word;
+  max-height: min(10 * 1.55em, 50vh);
+  overflow: auto;
+}
+
+/* article typography */
+/* The transcript no longer scrolls sideways (`.history` is overflow-x: hidden),
+   so a single unbreakable token - a URL, a hash, a base64 chunk - must WRAP or it
+   is simply cut off. `anywhere` only kicks in when the word cannot fit, so normal
+   text keeps its usual line breaks. */
+.article p.md-p, .article li, .article .md-h, .article blockquote {
+  overflow-wrap: anywhere;
+}
+.article p.md-p { margin: 0 0 10px; }
+.article .md-h { margin: 14px 0 8px; }
+.article h1.md-h { font-size: 18px; }
+.article h2.md-h { font-size: 16px; }
+.article h3.md-h { font-size: 14.5px; }
+.article ul.md-ul, .article ol.md-ol { margin: 0 0 10px; padding-left: 22px; }
+.article li { margin: 2px 0; }
+/* blockquote: a left rule and muted text. `> 注意` is how the model marks a
+   caveat, and without styling it read as an ordinary paragraph. */
+.article blockquote.md-quote {
+  margin: 0 0 10px;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-dim);
+}
+.article blockquote.md-quote p.md-p { margin: 0 0 6px; }
+.article blockquote.md-quote p.md-p:last-child { margin-bottom: 0; }
+/* Callouts: same left rule, plus a labelled header. The colour carries the
+   meaning (tip/warn/note), so a warning cannot be skimmed past as a quote.
+   Tints are literal rgba values rather than color-mix(): the WebKitGTK backend
+   in the webview build is old enough that color-mix is not guaranteed. */
+.article blockquote.callout { padding: 8px 12px; border-radius: 0 4px 4px 0; }
+.article .callout-head {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 600; margin-bottom: 4px;
+}
+.article .callout-head .fa { font-size: 12px; }
+.article blockquote.callout-tip { border-left-color: var(--ok); background: rgba(18, 135, 74, .08); }
+.article blockquote.callout-tip .callout-head { color: var(--ok); }
+.article blockquote.callout-note { border-left-color: var(--accent); background: rgba(40, 110, 220, .08); }
+.article blockquote.callout-note .callout-head { color: var(--accent); }
+.article blockquote.callout-important { border-left-color: var(--accent); background: rgba(40, 110, 220, .12); }
+.article blockquote.callout-important .callout-head { color: var(--accent); }
+.article blockquote.callout-warn,
+.article blockquote.callout-caution { border-left-color: #d08700; background: rgba(208, 135, 0, .10); }
+.article blockquote.callout-warn .callout-head,
+.article blockquote.callout-caution .callout-head { color: #b07400; }
+.article hr.md-hr {
+  border: none; border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+/* tables: a bordered grid with a shaded header. The transcript is where data
+   comparisons happen, and a table rendered as pipes is unreadable. */
+/* A table can be WIDER than the conversation column (many columns, long cells).
+   It must not widen the transcript: the wrapper is the scroll container, so the
+   answer column stays put and only the table scrolls sideways. */
+.md-table-wrap {
+  max-width: 100%;
+  margin: 0 0 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.md-table-wrap:hover { scrollbar-color: var(--border-strong) transparent; }
+.md-table-wrap::-webkit-scrollbar { height: 8px; }
+.md-table-wrap::-webkit-scrollbar-track { background: transparent; }
+.md-table-wrap::-webkit-scrollbar-thumb { background: transparent; border-radius: 4px; }
+.md-table-wrap:hover::-webkit-scrollbar-thumb { background: var(--border-strong); }
+.article table.md-table {
+  border-collapse: collapse;
+  margin: 0;
+  font-size: 12.5px;
+  /* max-content keeps every column at its natural width (so the wrapper can
+     scroll); min-width fills the column when the table is small. */
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+}
+.article table.md-table th,
+.article table.md-table td {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.article table.md-table th {
+  background: var(--hover);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.article table.md-table tbody tr:nth-child(even) td { background: var(--panel-2); }
+/* markdown links: accent + underline on hover. They carry data-href and no real
+   href, so the app decides where they open (browser / side-panel preview). */
+.article a.md-link {
+  color: var(--accent);
+  text-decoration: none;
+  cursor: pointer;
+  border-bottom: 1px solid transparent;
+}
+.article a.md-link:hover { border-bottom-color: var(--accent); }
+.article code.inline {
+  font-family: var(--mono); font-size: 12.5px;
+  background: var(--hover); border: 1px solid var(--border);
+  border-radius: 3px; padding: 0 4px;
+}
+/* ---- code block: language label + line numbers + copy ----
+   A fenced block is an artefact you may want to reference ("line 12") or take
+   away, so it gets a header and a gutter. The numbers are real elements (a CSS
+   counter would number WRAPPED visual lines, which is not what a line is). */
+.code-wrap {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+  margin: 0 0 10px;
+  overflow: hidden;
+}
+.code-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px 4px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.code-lang {
+  font-family: var(--mono); font-size: 11px;
+  color: var(--text-faint);
+  text-transform: lowercase; letter-spacing: .02em;
+}
+.code-copy { padding: 1px 8px; font-size: 11px; }
+.code-body { display: flex; min-width: 0; overflow: auto; }
+.code-lines {
+  flex: none;
+  padding: 10px 8px 10px 10px;
+  text-align: right;
+  font-family: var(--mono); font-size: 12px; line-height: 1.55;
+  color: var(--text-faint);
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  white-space: pre;
+  user-select: none;
+}
+.article pre.code-block {
+  background: transparent; color: var(--code-text);
+  font-family: var(--mono); font-size: 12px; line-height: 1.55;
+  padding: 10px 12px 10px 10px; border-radius: 0;
+  overflow: visible; margin: 0;
+  flex: 1; min-width: 0;
+}
+
+/* ---- syntax highlighting ----
+   One palette for both modes: code blocks sit on a dark surface in light mode
+   too (--code-bg), so a light-mode variant would only be wrong. Colours are
+   picked for contrast on #121418..#1b1d23, and every token class is a plain
+   colour change - no weight or background - so a long block stays calm.
+
+   The ui.codeHighlight setting is honoured HERE, not in the renderer: with the
+   attribute off every token class inherits the block's own colour. That way
+   toggling the setting costs one attribute write instead of re-highlighting
+.hl-kw { color: #c678dd; }              /* keyword / control flow */
+.hl-ty { color: #e5c07b; }              /* built-in type */
+.hl-st { color: #98c379; }              /* string */
+.hl-nu { color: #d19a66; }              /* number */
+.hl-cm { color: #7f848e; font-style: italic; }  /* comment */
+.hl-pp { color: #d19a66; }              /* preprocessor / annotation */
+.hl-fn { color: #61afef; }              /* call site */
+.hl-at { color: #e06c75; }              /* attribute / property / JSON key */
+.hl-tg { color: #e06c75; }              /* tag / CSS selector */
+.hl-me { color: #56b6c2; }              /* markdown marker / diff header */
+.hl-ad { color: #98c379; }              /* diff added */
+.hl-de { color: #e06c75; }              /* diff removed */
+
+/* LIGHT MODE CODE COLOURS.
+   The one-dark palette above was used for BOTH modes on the theory that code
+   blocks always sit on a dark surface. That made light mode's code blocks look
+   like dark holes in a white page ("浅色模式代码没有变成相应的浅色配色").
+   Now --code-bg is light in light mode, so the tokens need their own palette:
+   GitHub-light-ish, chosen for contrast on #f6f8fa. */
+:root[data-mode="light"] .hl-kw { color: #cf222e; }
+:root[data-mode="light"] .hl-ty { color: #953800; }
+:root[data-mode="light"] .hl-st { color: #0a3069; }
+:root[data-mode="light"] .hl-nu { color: #0550ae; }
+:root[data-mode="light"] .hl-cm { color: #6e7781; }
+:root[data-mode="light"] .hl-pp { color: #953800; }
+:root[data-mode="light"] .hl-fn { color: #8250df; }
+:root[data-mode="light"] .hl-at { color: #0550ae; }
+:root[data-mode="light"] .hl-tg { color: #116329; }
+:root[data-mode="light"] .hl-me { color: #0550ae; }
+:root[data-mode="light"] .hl-ad { color: #116329; }
+:root[data-mode="light"] .hl-de { color: #cf222e; }
+/* The setting turns highlighting OFF: every token inherits the block's own
+   colour. Must come AFTER the palettes above or the light-mode rules win. */
+[data-code-highlight="0"] .hl-kw,
+[data-code-highlight="0"] .hl-ty,
+[data-code-highlight="0"] .hl-st,
+[data-code-highlight="0"] .hl-nu,
+[data-code-highlight="0"] .hl-cm,
+[data-code-highlight="0"] .hl-pp,
+[data-code-highlight="0"] .hl-fn,
+[data-code-highlight="0"] .hl-at,
+[data-code-highlight="0"] .hl-tg,
+[data-code-highlight="0"] .hl-me,
+[data-code-highlight="0"] .hl-ad,
+[data-code-highlight="0"] .hl-de { color: inherit; font-style: inherit; }
+.caret {
+  display: inline-block; width: 7px; height: 14px;
+  background: var(--accent);
+  vertical-align: text-bottom;
+  animation: blink 1s steps(1) infinite;
+}
+@keyframes blink { 50% { opacity: 0; } }
+
+/* ---- 工作过程: one folded group per turn (reasoning + tool calls) ---- */
+.work-block {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  margin: 0 0 10px;
+  overflow: hidden;
+}
+.work-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+.work-head:hover { background: var(--hover); color: var(--text); }
+.work-head .fa { font-size: 11px; color: var(--text-faint); }
+.work-block.open .work-head .fa { color: var(--accent); }
+.work-done { font-size: 11px; }
+.work-done.ok { color: var(--ok); }
+.work-done.fail { color: var(--err); }
+.work-dur, .work-time { font-size: 11px; font-family: var(--mono); }
+.work-body {
+  padding: 2px 10px 10px;
+  border-top: 1px solid var(--border);
+  /* NO height cap. Every cap tried (10 lines, 28em, 78vh) made the fold harder to
+     use: a long run always exceeded it, so reading meant scrolling a small inner
+     box inside the page's own scroll. The fold now grows with its content and the
+     page scrolls - which is how the rest of the transcript behaves. */
+  overflow: visible;
+}
+/* An expanded tool body is uncapped, like the rest of the fold: the work log is
+   read top to bottom in the page's own scroll, and an inner window meant a
+   scroll-inside-scroll for every record. The horizontal bar sits at the end of
+   the block; the page scroll reaches it. */
+.work-body .tb-body { max-height: none; }
+/* The model's narration between tool calls (see ChatMsg::interim). It is not the
+   answer, so it is dim and indented rather than a bubble - and it lives HERE,
+   because gluing it onto the answer made the reply look like it repeated itself. */
+.work-note {
+  font-size: 12.5px; line-height: 1.5; color: var(--text-dim);
+  white-space: pre-wrap; word-break: break-word;
+  border-left: 2px solid var(--border-strong);
+  padding: 2px 0 2px 9px; margin: 4px 0;
+}
+/* A subagent's live process text: still process, so it stays out of the answer
+   colour and is a touch dimmer than the main model's narration. */
+.work-note.work-subagent { color: var(--text-faint); border-left-color: var(--border); }
+/* A system note about the work itself (auto-continue reason, interrupt cause,
+   model switch): visible in the transcript instead of a transient toast. */
+.work-note.work-event {
+  display: flex; align-items: baseline; gap: 6px;
+  color: var(--text-faint); border-left-color: var(--border);
+  white-space: normal;
+}
+.work-note.work-event .fa { font-size: 11px; opacity: .8; }
+/* "显示更早的 N 步": a control, not a dead-end note. */
+.work-note.work-more { cursor: pointer; color: var(--accent); }
+.work-note.work-more:hover { text-decoration: underline; }
+/* User guidance injected mid-turn: the user's voice, distinct from the model's
+   narration. */
+.work-guidance {
+  font-size: 12.5px; line-height: 1.5; color: var(--text);
+  white-space: pre-wrap; word-break: break-word;
+  border-left: 2px solid var(--accent);
+  background: rgba(120, 160, 255, 0.10);
+  border-radius: 0 4px 4px 0;
+  padding: 4px 8px; margin: 4px 0;
+}
+.work-label {
+  font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--text-faint);
+  margin: 8px 0 4px;
+}
+.work-body .think-body {
+  margin: 0;
+  /* The reasoning is part of the process, and the process has NO height cap:
+     every inner window made reading a long turn a scroll-inside-a-scroll. The
+     transcript's own scroll moves it now. */
+  max-height: none;
+  overflow: visible;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+/* a nested tool block must not draw a second outer frame */
+.work-body .tool-block { margin-top: 6px; }
+
+/* foldable tool/flow blocks */
+.tool-block {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  margin-top: 8px;
+  overflow: hidden;
+}
+.tb-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 10px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+.tb-head:hover { background: var(--hover); color: var(--text); }
+.tb-ico { font-weight: 700; }
+.tb-ico.ok { color: var(--ok); }
+.tb-ico.err { color: var(--err); }
+/* still executing: no verdict yet, so no check/cross */
+.tb-ico.run { display: inline-flex; align-items: center; }
+.tb-ico.kind { display: inline-flex; align-items: center; color: var(--text-faint); }
+.tb-ico.kind .fa { font-size: 11px; }
+.tool-block.running { border-style: dashed; }
+.tool-block.running .tb-sum { color: var(--text-faint); }
+.tb-name { font-family: var(--mono); }
+.tb-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb-caret { margin-left: auto; color: var(--text-faint); }
+/* A tool block shows TWO sections: the call's arguments (输入) and its result
+   (返回). The label is what tells them apart when both are JSON. */
+.tb-label {
+  padding: 7px 10px 3px;
+  background: var(--code-bg);
+  border-top: 1px solid var(--border);
+  font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase;
+  color: var(--text-faint);
+}
+.tb-body + .tb-label { margin-top: 2px; }
+.tb-body {
+  margin: 0; padding: 8px 10px;
+  background: var(--code-bg); color: var(--code-text);
+  font-family: var(--mono); font-size: 12px;
+  /* No top border when a label sits above it; a lone body keeps one. */
+  border-top: 1px solid var(--border);
+  /* Uncapped vertically: the page scrolls. No `overscroll-behavior: contain`
+     here: with nothing to scroll vertically this body swallowed the wheel - the
+     pointer sat over a tool result and NOTHING moved, neither the block nor the
+     page. A wheel over the process must reach the transcript, the only vertical
+     scroller in the layout. */
+  max-height: none;
+  /* Long single lines (minified JSON, a one-line CSV dump) must be READABLE:
+     wrapping makes a 400-column row meaningless, and `overflow: visible` used to
+     paint them straight out of the box where the block's `overflow: hidden`
+     clipped them - unreadable, unreachable. Horizontal scroll instead, with a
+     thin bar that is dim at rest and clear on hover. */
+  white-space: pre;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.tb-label + .tb-body { border-top: none; }
+/* Prose body (a thinking block) reuses the tool fold but not its code layout:
+   a 200-character sentence must wrap, not hide behind a horizontal scrollbar. */
+.tb-body.tb-prose { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Thin bars on both axes, thumb appearing on hover: a transcript full of tool
+   rows must not read as a stack of rails. */
+/* `scrollbar-gutter: stable` + an always-present (dim) thumb.
+  
+   The thumb used to be `transparent` and only appear on :hover. That made the
+   scrollbar take 8px of layout space the moment the pointer entered, which
+   re-wrapped a `white-space: pre` body, clamped its scrollTop and froze the
+   auto-follow of a RUNNING tool ("hover 后正在运行的工具的滚动进度条会停住").
+   Reserving the gutter and only changing the thumb COLOUR keeps the layout -
+   and therefore the scroll position - identical in both states. */
+.tb-body::-webkit-scrollbar { width: 8px; height: 8px; }
+.tb-body::-webkit-scrollbar-track { background: transparent; }
+.tb-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+.tb-body:hover::-webkit-scrollbar-thumb { background: var(--border-strong); }
+.tb-body { scrollbar-gutter: stable; scrollbar-color: var(--border) transparent; }
+.tb-body:hover { scrollbar-color: var(--border-strong) transparent; }
+
+/* A turn that stopped on an error: the partial answer stays, this says why. */
+.turn-error {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin-top: 8px; padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--err);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--err);
+  font-size: 12px; line-height: 1.5;
+}
+.turn-error .fa { margin-top: 2px; }
+.turn-error .fa { margin-top: 2px; }
+.te-text { word-break: break-word; }
+
+/* A non-error stop reason ("length", "content_filter"): informational, so it
+   must NOT look like the red failure bar above. Muted border, muted text. */
+.turn-stop {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin-top: 8px; padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--text-faint);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text-dim);
+  font-size: 12px; line-height: 1.5;
+}
+.turn-stop .fa { margin-top: 2px; }
+.ts-text { word-break: break-word; }
+
+/* turn summary: unfolded, no border */
+.turn-summary { margin-top: 10px; }
+.ts-label {
+  font-size: 11.5px; color: var(--text-faint);
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.ts-text { color: var(--text-dim); font-size: 12.5px; margin-top: 2px; }
+
+/* side panel: free-form tabs */
+.side-panel {
+  width: 360px; flex: none;
+  border-left: 1px solid var(--border);
+  background: var(--panel);
+  display: flex; flex-direction: column;
+  min-height: 0;
+  position: relative;  /* anchor for the "+" page */
+  overflow: hidden;
+  /* NOTE: no opacity in this animation. A fade made the panel invisible for the
+     first frames while the divider's grab handle (top: 50%) was already on
+     screen - so the eye saw a lone chip at the vertical middle and then the
+     panel "jumping" into place, which is not an entrance at all. The panel is
+     opaque from its first frame and simply slides in from the divider. */
+  animation: anim-panel-left .16s ease-out;
+}
+/* NO transition on .session-center. It is the query container for the reading
+   column (container-type: inline-size, see above), and flex-basis/width are not
+   set inline here (flex: 1 → basis 0%), so the old `transition: flex-basis,
+   width` never animated anything - but if it ever did, @container would flip
+   mid-animation and the column would jump. The panel itself animates in; the
+   center column just takes the remaining space. */
+/* the side-panel toggle lives at the far right of the tab strip: it is a
+   window-level control, not a hairline handle between two content columns */
+.tabbar-side-toggle { margin-left: auto; }
+/* The top/title band stretches its children to the full 32px, but .icon-btn is
+   a fixed 28x26 box; with stretch it sat at the TOP of the band ("视觉有点偏高").
+   Center it against the window buttons instead. */
+.topbar .tabbar-side-toggle,
+.titlebar .tabbar-side-toggle { align-self: center; margin-right: 2px; }
+:root[data-tabs="left"] .tabbar-side-toggle { margin-left: 0; }
+/* drag divider between the chat history and the side panel.
+   When the panel is collapsed the divider stays as a thin handle strip. */
+.side-splitter {
+  flex: none;
+  width: 6px;
+  position: relative;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--border);
+  transition: background .12s ease;
+}
+.side-splitter:hover, .side-splitter:active { background: var(--accent-soft); }
+.side-splitter.collapsed { cursor: default; }
+.side-splitter.collapsed:hover { background: transparent; }
+/* collapse/expand handle riding on the divider */
+.splitter-handle {
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  width: 22px; height: 44px;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text-dim);
+  font-size: 12px;
+  cursor: pointer;
+  z-index: 2;
+}
+.splitter-handle:hover { color: var(--text); border-color: var(--accent); }
+/* whole-window folder drop feedback */
+.drop-hover { outline: 2px dashed var(--accent); outline-offset: -4px; }
+
+/* panel tabs: the same rounded chip language as the top strip (a folder-tab
+   shape here read as a different, older app). They wrap, so many panels stay
+   readable in a narrow column. */
+.panel-tabs {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 3px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  flex: none;
+  /* Dragging a tab must not paint a text selection over the strip: mousedown is
+     preventDefault()ed too, this is the belt-and-braces for touch/engine quirks. */
+  user-select: none;
+}
+.ptab {
+  display: flex; align-items: center; gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease;
+}
+.ptab:hover { color: var(--text); background: var(--hover); }
+.ptab.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.ptab .tab-close {
+  width: 15px; height: 15px; line-height: 14px; text-align: center;
+  border-radius: var(--radius-sm); color: var(--text-faint); font-size: 13px;
+}
+.ptab .tab-close:hover { background: var(--active); color: var(--text); }
+.ptab.add { color: var(--text-dim); }
+.ptab.add:hover { color: var(--text); }
+.side-body {
+  /* Absolute inside .side-content so a leaving panel and an entering panel can
+     overlap for one animation. In normal flow they would each take half the
+     column for ~200ms - which is exactly the "jump" the tab switch showed. */
+  position: absolute; inset: 0;
+  overflow: auto; padding: 10px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+/* the scrolling area of the panel; gives the exiting/entering bodies a common
+   containing block that excludes the tab strip */
+.side-content {
+  flex: 1; min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+.side-actions { display: flex; gap: 8px; margin-top: 4px; }
+
+/* side panel: file tree */
+.files-nav { display: flex; align-items: center; gap: 8px; }
+.files-cwd {
+  flex: 1; min-width: 0; font-family: var(--mono); font-size: 11.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.file-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px; border-radius: var(--radius-sm);
+  cursor: pointer; font-size: 12.5px;
+  transition: background .1s ease;
+}
+.file-row:hover { background: var(--hover); }
+.file-ico { color: var(--text-faint); width: 12px; text-align: center; }
+.file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-size { font-family: var(--mono); font-size: 11px; }
+/* A preview now lives in its OWN panel tab, so it fills the panel instead of
+   being a capped block under the tree. The gutter and the code scroll together
+   (one flex row inside one scroller), so a number never drifts from its line. */
+.file-preview {
+  flex: 1; min-height: 0;
+  display: flex;
+  overflow: auto;
+  background: var(--code-bg);
+}
+.file-preview-lines {
+  flex: none;
+  /* Pinned to the left edge while the code scrolls sideways: the numbers are the
+     map, and scrolling them away defeats the purpose of having a gutter. */
+  position: sticky; left: 0; z-index: 1;
+  padding: 8px 8px 8px 10px;
+  text-align: right;
+  font-family: var(--mono); font-size: 12px; line-height: 1.55;
+  color: var(--text-faint);
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  white-space: pre;
+  user-select: none;
+}
+.file-preview-body {
+  margin: 0; padding: 8px 10px; overflow: visible;
+  /* `flex: 1` fills the panel for a short file; `min-width: max-content` lets the
+     box grow to its LONGEST line so the outer scroller can scroll instead of the
+     text being clipped. */
+  flex: 1; min-width: max-content;
+  background: var(--code-bg); color: var(--code-text);
+  font-family: var(--mono); font-size: 12px; line-height: 1.55;
+  /* NO wrapping. A wrapped line is still ONE numbered line, so wrapping made the
+     gutter drift out of step with the code below the first long line - the number
+     said 12 next to what was really the tail of line 9. Code keeps its shape;
+     long lines scroll sideways (the gutter stays put, see above). */
+  white-space: pre;
+}
+
+/* markdown preview: 渲染 / 源码. The LIT half is not a button - there is nothing
+   to do by clicking the mode you are already in. */
+.preview-modes { display: flex; gap: 4px; }
+.mini-btn.active {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--accent-soft);
+  cursor: default;
+}
+/* An image preview: the picture is the content, so it gets the body area and
+   scales DOWN to the panel's width (a 3000px screenshot must not force the whole
+   sidebar to scroll sideways). */
+.file-preview-media {
+  flex: 1; min-height: 0;
+  display: flex; align-items: flex-start; justify-content: center;
+  overflow: auto; padding: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.file-preview-img {
+  max-width: 100%; height: auto; display: block;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+/* Rendered markdown: prose typography (the .article rules) in the panel body. */
+.file-preview-md {
+  flex: 1; min-height: 0;
+  overflow-y: auto;
+  padding: 4px 4px 12px;
+}
+
+/* side panel: git - branch header, two change groups, diff, commit box */
+.git-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.git-head .fa { color: var(--text-faint); font-size: 11px; }
+.git-branch { font-family: var(--mono); font-weight: 600; }
+.git-ahead { color: var(--ok); font-family: var(--mono); font-size: 11px; }
+.git-behind { color: var(--warn-text); font-family: var(--mono); font-size: 11px; }
+.git-op {
+  padding: 4px 8px; font-size: 11.5px;
+  background: var(--warn-bg); color: var(--warn-text);
+  border-bottom: 1px solid var(--border);
+}
+.git-section { border-bottom: 1px solid var(--border); }
+.git-section-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px;
+  font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--text-faint);
+  background: var(--panel-2);
+}
+.git-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  border-left: 2px solid transparent;
+}
+.git-row:hover { background: var(--hover); }
+.git-row.open { background: var(--sel); border-left-color: var(--accent); }
+.git-row.conflict .git-path { color: var(--err); }
+.git-code {
+  flex: none; width: 14px; text-align: center;
+  font-family: var(--mono); font-size: 11px; font-weight: 700;
+}
+.git-code.staged { color: var(--ok); }
+.git-code.untracked { color: var(--accent); }
+.git-path {
+  flex: 1; min-width: 0;
+  font-family: var(--mono); font-size: 11.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.git-row-acts { display: none; gap: 2px; }
+.git-row:hover .git-row-acts { display: flex; }
+.git-diff-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.git-diff-path {
+  font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.git-diff-side { font-size: 10.5px; }
+.git-diff {
+  margin: 0; padding: 8px 10px;
+  /* The panel body is a scrolling flex column; a diff must not push the commit
+     box off screen, so it gets its own bounded scroller. */
+  max-height: 320px; overflow: auto;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--code-bg); color: var(--code-text);
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.5;
+  white-space: pre;
+}
+.git-commit { padding: 8px; border-top: 1px solid var(--border); }
+.git-commit textarea { min-height: 54px; }
+.git-commit-acts { display: flex; justify-content: flex-end; margin-top: 6px; }
+
+/* git view switch: changes / history / branches */
+.git-views {
+  display: flex; gap: 2px; padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.git-view-btn {
+  padding: 2px 10px; border: none; background: transparent;
+  border-radius: var(--radius-sm);
+  font: inherit; font-size: 12px; color: var(--text-dim);
+  cursor: pointer;
+}
+.git-view-btn:hover { background: var(--hover); color: var(--text); }
+.git-view-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.git-log, .git-branches { display: flex; flex-direction: column; }
+.git-log-row, .git-branch-row {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 4px 8px; font-size: 12px;
+}
+.git-log-row:hover, .git-branch-row:hover { background: var(--hover); }
+.git-hash {
+  font-family: var(--mono); font-size: 11px; color: var(--text-faint);
+  flex: none;
+}
+.git-subject {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.git-log-meta { font-size: 11px; flex: none; }
+.git-branch-mark { width: 12px; color: var(--accent); font-size: 11px; }
+.git-branch-name { font-family: var(--mono); font-size: 11.5px; }
+.git-branch-row.current .git-branch-name { font-weight: 600; color: var(--accent); }
+.git-head-pre {
+  margin: 0; padding: 8px 10px;
+  max-height: 260px; overflow: auto;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--code-bg); color: var(--code-text);
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.5;
+  white-space: pre;
+}
+
+/* side panel: workflows */
+.wf-run {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel-2); margin-bottom: 8px; overflow: hidden;
+}
+/* A proposal is the thing you must ACT on: it gets the accent edge so it reads
+   as "waiting for you", not as another running card. */
+.wf-run.proposed { border-left: 3px solid var(--accent); }
+.wf-dot.wait { background: var(--warn, var(--accent)); animation: blink 1.6s steps(1) infinite; }
+.wf-plan-note {
+  padding: 6px 9px 2px;
+  font-size: 11.5px; color: var(--text-dim);
+}
+.wf-acts {
+  display: flex; gap: 8px; justify-content: flex-end;
+  padding: 6px 8px 8px;
+}
+.wf-run-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; font-size: 12.5px;
+  border-bottom: 1px solid var(--border);
+}
+.wf-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-faint); }
+.wf-dot.ok { background: var(--ok); }
+.wf-dot.err { background: var(--err); }
+.wf-dot.run { background: var(--accent); animation: blink 1.2s steps(1) infinite; }
+.wf-run-name { font-weight: 600; }
+.wf-state { font-size: 11px; text-transform: lowercase; }
+.wf-step {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px; font-size: 12px;
+}
+.wf-step-state { width: 12px; text-align: center; color: var(--text-faint); font-size: 11px; }
+.wf-step.done .wf-step-state { color: var(--ok); }
+.wf-step.failed .wf-step-state { color: var(--err); }
+.wf-step.running .wf-step-state { color: var(--accent); }
+.wf-step.skipped { opacity: .55; }
+.wf-step-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-attempts, .wf-error { font-size: 11px; flex: none; }
+.wf-error { color: var(--err); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-step-acts { display: none; gap: 2px; }
+.wf-step:hover .wf-step-acts { display: flex; }
+.wf-def {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; font-size: 12.5px;
+  border-bottom: 1px solid var(--border);
+}
+.wf-def-name { font-family: var(--mono); font-size: 12px; }
+.wf-def-steps { font-size: 11px; }
+
+/* side panel: 余额 / 额度 rows. One line per provider: name left, number right;
+   a failure gets the reason right-aligned and is allowed to wrap, because
+   "获取失败：HTTP 401" must stay readable in a 300px panel. */
+.side-sep { height: 1px; background: var(--border); margin: 12px 0 10px; }
+.side-section {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase;
+  color: var(--text-faint);
+  margin: 0 0 6px;
+}
+.side-section .icon-btn { width: auto; height: auto; padding: 0 2px; }
+.sb-bal-row {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 8px; padding: 3px 0;
+  font-size: 12px;
+}
+.sb-bal-name {
+  color: var(--text-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sb-bal {
+  flex: none; max-width: 62%;
+  text-align: right;
+  font-family: var(--mono); font-size: 12px; font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sb-bal.bad { color: var(--err); font-weight: 500; font-size: 11.5px; }
+.sb-bal.dim { color: var(--text-faint); font-weight: 500; }
+
+/* side panel: system ops / tool call rows */
+.op-row, .call-row {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 6px 8px; border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+/* A call row is ONE line: icon, name, summary. The list is scanned, not read. */
+.call-row {
+  display: grid;
+  grid-template-columns: 13px minmax(0, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 7px;
+}
+.call-ico { font-size: 11px; font-weight: 700; text-align: center; }
+.call-ico.ok { color: var(--ok); }
+.call-ico.err { color: var(--err); }
+.call-ico.run { color: var(--text-faint); }
+.op-name, .call-name { font-family: var(--mono); font-size: 12px; font-weight: 600; }
+.call-name { white-space: nowrap; }
+.op-detail, .call-args {
+  font-family: var(--mono); font-size: 11px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+.kv { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; }
+.kv-k { color: var(--text-dim); }
+.kv-v { font-family: var(--mono); }
+
+/* subagent cards */
+.subagent-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  padding: 9px 11px;
+  box-shadow: var(--shadow-1);
+  /* See .sap-msg: a card inside the flex-column `.side-body` must not shrink,
+     or a long transcript is clipped instead of making the panel scroll. */
+  flex: none;
+}
+.subagent-card.running { border-color: var(--accent); }
+.sa-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; }
+.sa-status.running { color: var(--accent); }
+.sa-status.done { color: var(--ok); }
+.sa-status.failed { color: var(--danger, #d9534f); }
+.subagent-card.failed { border-color: var(--danger, #d9534f); }
+.sa-running-badge {
+  flex: none; font-size: 10.5px; padding: 0 5px;
+  border-radius: 3px; background: var(--accent-soft); color: var(--accent);
+}
+.sa-running-badge.failed { background: var(--danger-soft, rgba(217,83,79,.12)); color: var(--danger, #d9534f); }
+.sa-kind { font-weight: 600; }
+.sa-id { font-family: var(--mono); font-size: 11.5px; }
+.sa-time { font-size: 11px; font-family: var(--mono); }
+.sa-task { color: var(--text-dim); font-size: 12.5px; margin-top: 5px; }
+/* The overview is a list of AGENTS, not their records: a long task/result must
+   clamp to a few lines or one card fills the whole panel. Full text lives on the
+   detail page (code also cuts the string, this keeps the geometry bounded). */
+.sa-task, .sa-summary-text {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sa-summary-label {
+  display: block; font-size: 10.5px; text-transform: uppercase;
+  letter-spacing: .05em; color: var(--text-faint); margin-top: 7px;
+}
+.sa-summary-text { font-size: 12px; line-height: 1.5; color: var(--text-dim); }
+.sa-actions { display: flex; gap: 6px; margin-top: 8px; }
+/* transcript: the subagent's own conversation, folded (see SubagentRow) */
+.sa-history-toggle {
+  display: flex; align-items: center; gap: 6px;
+  margin-top: 8px; padding-top: 7px;
+  border-top: 1px solid var(--border);
+  font-size: 12px; color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+.sa-history-toggle:hover { color: var(--text); }
+.sa-caret { color: var(--text-faint); font-size: 10px; }
+.sa-history {
+  margin-top: 6px;
+  max-height: 280px; overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  padding: 4px 0;
+}
+.sa-hline {
+  display: flex; gap: 8px;
+  padding: 3px 9px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.sa-hline:last-child { border-bottom: none; }
+.sa-hrole {
+  flex: none; width: 62px;
+  font-family: var(--mono); font-size: 10.5px;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  padding-top: 1px;
+}
+.sa-hbody { min-width: 0; white-space: pre-wrap; word-break: break-word; color: var(--text-dim); }
+.sa-hline.assistant .sa-hbody { color: var(--text); }
+.sa-summary { margin-top: 6px; font-size: 12px; color: var(--text-dim); }
+.sap-live-hint { margin-top: 10px; font-size: 12px; color: var(--text-faint); }
+/* A subagent card OPENS a tab; it must read as clickable. */
+.subagent-card.clickable { cursor: pointer; }
+.subagent-card.clickable:hover { border-color: var(--border-strong); background: var(--hover); }
+/* "打开记录" on a subagent tool row in the work log. */
+.tb-open {
+  flex: none;
+  font-size: 11px; color: var(--accent);
+  border: 1px solid var(--accent); border-radius: 3px;
+  padding: 0 5px; margin-left: 6px;
+  cursor: pointer;
+}
+.tb-open:hover { background: var(--accent-soft); }
+
+/* ---- subagent transcript panel (a SIDE tab, not a page) ----
+   It lives in the sidebar because that is where "what is the agent doing" already
+   is, and because a full-window page could not be closed back to the session. */
+.sap-head { display: flex; align-items: center; gap: 8px; flex: none; padding-bottom: 8px; }
+.sap-title { font-weight: 600; font-size: 14px; }
+.sap-label {
+  display: block; font-size: 10.5px; text-transform: uppercase;
+  letter-spacing: .05em; color: var(--text-faint); margin: 10px 0 3px;
+}
+.sap-task-text, .sap-summary-text {
+  font-size: 13px; line-height: 1.55; white-space: pre-wrap; word-break: break-word;
+  border-left: 2px solid var(--border-strong); padding-left: 9px;
+}
+.sap-meta { font-size: 11.5px; margin-top: 6px; }
+.sap-msg {
+  margin: 7px 0; border: 1px solid var(--border);
+  border-radius: var(--radius-sm); background: var(--panel);
+  overflow: hidden;
+  /* flex: none is REQUIRED, not cosmetic. `.side-body` is a flex column and its
+     children shrink to fit by default; with `overflow: hidden` here the transcript
+     box SHRANK and clipped its content instead of overflowing, so the panel had
+     nothing to scroll and long transcripts were simply cut off ("窗口不能滚动").
+     A scrolling flex column needs non-shrinking children. */
+  flex: none;
+}
+/* Same reason: every block in the subagent panel must keep its natural height so
+   `.side-body` overflows (and therefore scrolls). */
+.sap-head, .sap-task, .sap-summary, .sap-label { flex: none; }
+.sap-msg.user { border-left: 2px solid var(--accent); }
+.sap-msg.assistant { border-left: 2px solid var(--ok, #3fb950); }
+.sap-msg.tool { border-left: 2px solid var(--text-faint); }
+/* Markdown blocks in the subagent record inherit the article styles; give them
+   side padding and let wide tables/code scroll INSIDE the narrow sidebar. */
+.sap-msg > .md-p, .sap-msg > .md-h, .sap-msg > .md-ul, .sap-msg > .md-ol,
+.sap-msg > .md-quote, .sap-msg > .md-code, .sap-msg > .md-table-wrap,
+.sap-msg > .md-table { margin-left: 9px; margin-right: 9px; }
+.sap-msg .md-table-wrap, .sap-msg pre { max-width: 100%; overflow-x: auto; }
+.sap-role {
+  font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--text-faint);
+  padding: 4px 9px; border-bottom: 1px solid var(--border);
+}
+/* The transcript body is shown WHOLE - this panel exists because the sidebar card
+   could not show it. The side panel itself scrolls. */
+.sap-body {
+  margin: 0; padding: 7px 9px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.5;
+  color: var(--text-dim);
+  white-space: pre-wrap; word-break: break-word;
+  /* A very long unbroken token (a path, a hash, a base64 chunk) must WRAP, not
+     stretch the panel: a wider-than-panel line is what made the horizontal
+     scrollbar appear and pushed the vertical one out of reach. */
+  overflow-wrap: anywhere;
+}
+/* The tools a subagent message called. Shown alongside its text (a round can
+   both speak and call tools), dim and monospace so it reads as a side note. */
+.sap-tools {
+  padding: 4px 9px 7px;
+  font-family: var(--mono); font-size: 11.5px;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+/* Live progress of a RUNNING subagent. The panel used to show only "running"
+   and a timer, which says something is happening but not what. */
+.sa-live {
+  margin-top: 6px; padding: 6px 8px;
+  border-left: 2px solid var(--accent);
+  background: var(--panel);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+.sa-live-label {
+  display: block; font-size: 10.5px; text-transform: uppercase;
+  letter-spacing: .05em; color: var(--text-faint); margin-bottom: 2px;
+}
+.sa-live-text {
+  font-size: 12px; line-height: 1.5; color: var(--text-dim);
+  white-space: pre-wrap; word-break: break-word;
+  max-height: 9em; overflow: auto;
+}
+.sa-live-tools {
+  margin-top: 4px; display: flex; flex-direction: column; gap: 2px;
+  font-family: var(--mono); font-size: 11px;
+}
+.sa-live-tool { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.sa-live-dot { color: var(--ok); flex: none; }
+.sa-live-dot.running { color: var(--accent); }
+.sa-live-tool-name { flex: none; color: var(--text); }
+.sa-live-tool-sum {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* Steering is a typed instruction; the box has to look like one. It is a
+   TEXTAREA now: a steer is usually several sentences, and a single-line input
+   only showed the last one. */
+.sa-steer {
+  /* PINNED TO THE BOTTOM of the panel. `.side-body` is a flex column that also
+     scrolls, so `position: sticky` with `bottom: 0` keeps the box where the user
+     expects it (under the transcript, above the panel edge) instead of scrolling
+     away with the content. It is the LAST child of the body, so a follow-up's new
+     messages append ABOVE it. */
+  display: flex; align-items: flex-end; gap: 6px;
+  flex: none;
+  position: sticky; bottom: 0;
+  z-index: 2;
+  margin: 8px -10px -10px;   /* bleed to the panel edges: it is a composer, not a row */
+  padding: 10px 10px 10px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+/* Same shape as the main composer: a bordered box holding the textarea, with the
+   send control beside it. A bare textarea + icon button in the sidebar read as
+   "a stray box floating in the middle" because it had neither the border nor the
+   panel surface the conversation's input has. */
+.sa-steer .text-area {
+  flex: 1 1 auto; min-width: 0; font-size: 12.5px;
+  min-height: 40px; max-height: 160px; resize: none;
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  line-height: 1.5;
+}
+.sa-steer .text-area:focus {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.sa-steer .icon-btn {
+  flex: none;
+  width: 30px; height: 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--panel-2);
+  color: var(--text-dim);
+}
+.sa-steer .icon-btn:hover { color: var(--accent); border-color: var(--accent); }
+
+/* A nested subagent card: indent + a guide line, like a nested markdown list.
+   The line runs down the left edge so a child reads as belonging to the card
+   above it instead of as an unrelated sibling that happens to be indented.
+
+   ONE LINE PER LEVEL, not one line total. A depth-2 child used to get exactly
+   one line at its own left edge, so the tree read as a flat list of indented
+   cards - you could not tell whether it belonged to the card above it or to
+   the one above THAT. `data-level` is the tree depth (1 = child of the
+   session, 2 = grandchild, ...); each extra level adds a line 16px further
+   left, matching the `margin-left: level*16px` the card carries. */
+.subagent-card.nested {
+  position: relative;
+}
+.subagent-card.nested::before {
+  content: "";
+  position: absolute;
+  /* Extend by the .side-body gap (8px) so consecutive nested cards form ONE
+     continuous guide line instead of a dashed one. */
+  left: -9px; top: -8px; bottom: -8px;
+  width: 1px;
+  background: var(--border-strong);
+}
+.subagent-card.nested[data-level="2"]::after,
+.subagent-card.nested[data-level="3"]::after,
+.subagent-card.nested[data-level="4"]::after {
+  content: "";
+  position: absolute;
+  top: -8px; bottom: -8px;
+  width: 1px;
+  background: var(--border-strong);
+  left: -25px;
+}
+
+/* 下一轮备注：侧栏面板里的多行输入。 */
+.side-body .next-note-input {
+  width: 100%; min-height: 120px; max-height: 45vh;
+  resize: vertical; font-size: 12.5px; line-height: 1.5;
+}
+.side-body .next-note-input + .sa-actions { margin-top: 8px; }
+
+/* terminal rows in side panel */
+.term-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.term-row:hover { background: var(--hover); }
+.term-row.sel { background: var(--sel); border-color: var(--border); }
+.term-dot { color: var(--text-faint); font-size: 10px; }
+.term-dot.running { color: var(--ok); }
+.term-name { font-family: var(--mono); }
+
+/* ============================ guidance queue ============================ */
+.steer-queue {
+  flex: none;
+  /* Same width as the composer directly below it. It used to span the whole
+     session pane above a 50%-wide input, which read as an unrelated banner. */
+  width: 100%;
+  max-width: calc(50% - 22px);
+  margin: 0 auto 6px;
+  /* The queue is between the transcript and the composer. Without a cap a long
+     queue grows until it pushes the composer out of the window ("顶出去"). */
+  max-height: min(220px, 32vh);
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.steer-q-head { color: var(--text-dim); padding: 2px 0 4px; }
+.steer-q-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 3px 0;
+  border-top: 1px solid var(--border);
+}
+.steer-q-kind {
+  flex: none;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-dim);
+}
+.steer-q-kind.now { color: var(--accent); }
+.steer-q-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.steer-q-row .text-input { flex: 1; }
+
+/* ============================ composer ============================ */
+.composer {
+  flex: none;
+  position: relative;   /* anchor for the "/" picker overlay */
+  /* Same width as .history-inner, which sits inside .history's 22px side
+     padding: the composer is a child of .session-center, so its percentage
+     basis is 44px wider. Subtracting it keeps the input and the conversation
+     on exactly the same edges at every width. */
+  width: 100%;
+  max-width: calc(50% - 22px);
+  margin: 0 auto 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  padding: 8px 12px;
+  display: flex; flex-direction: column; gap: 8px;
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+.composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+/* ---- ask panel: replaces the composer while the model waits for an answer ----
+   It lives in the composer slot, not in a floating dialog: the question is about
+   the conversation above it, and a modal covered exactly what you needed to read.
+   Options are ROWS with a radio mark - the previous version printed them as one
+   paragraph, so nothing looked clickable. */
+.ask-panel { display: flex; flex-direction: column; gap: 8px; }
+.ask-head {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12.5px; color: var(--text-dim);
+}
+.ask-head .ask-title { font-weight: 600; color: var(--text); }
+.ask-head .ask-counter {
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 11.5px;
+}
+.ask-question {
+  font-size: 13.5px; line-height: 1.55; color: var(--text);
+  white-space: pre-wrap;
+}
+.ask-options { display: flex; flex-direction: column; gap: 4px; }
+.ask-option {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border);
+  background: var(--panel);
+  cursor: pointer;
+  transition: background .1s ease, border-color .1s ease;
+}
+.ask-option:hover { background: var(--hover); border-color: var(--border-strong); }
+.ask-option.selected { border-color: var(--accent); background: var(--accent-soft); }
+.ask-option .ask-radio { color: var(--text-faint); font-size: 11px; line-height: 1; }
+.ask-option.selected .ask-radio { color: var(--accent); }
+.ask-option .ask-option-text { flex: 1 1 auto; font-size: 13px; }
+.ask-option .ask-option-tag {
+  font-size: 11px; color: var(--accent);
+  border: 1px solid var(--accent); border-radius: 3px; padding: 0 4px;
+}
+.ask-option-empty { color: var(--text-faint); font-size: 12.5px; padding: 2px 0; }
+/* The custom row is a PEER of the other options (same shape, same radio), not a
+   separate field below the list: it used to be an extra input appended after the
+   options, which read as a different kind of control. The input only appears
+   once the row is picked, indented so the row and its field read as one thing. */
+.ask-option.custom .ask-option-text { color: var(--text-dim); }
+.ask-option.custom.selected .ask-option-text { color: var(--text); }
+.ask-custom-wrap { padding: 0 0 2px 26px; }
+.ask-custom-wrap input.text-input {
+  width: 100%; box-sizing: border-box;
+  border: 1px solid var(--border);
+  background: var(--panel); border-radius: var(--radius-sm, 4px);
+  padding: 5px 8px; font-size: 13px; color: var(--text);
+}
+.ask-custom-wrap input.text-input:focus { outline: none; border-color: var(--accent); }
+.ask-actions { display: flex; align-items: center; gap: 8px; }
+/* the embedded textarea must not draw its own border/focus ring: the composer
+   box already shows focus, so both lighting up would double the outline */
+.composer textarea.text-area {
+  border: none; background: transparent; resize: none;
+  /* grows with the text, from 3 lines up to 6 (the max-height is 6 lines at
+     this font/line-height); JS-free: field-sizing does it where supported and
+     the min/max keep it sane everywhere else */
+  min-height: 54px; max-height: 132px;
+  field-sizing: content;
+  overflow-y: auto;
+  outline: none; box-shadow: none; padding: 0;
+  font-family: var(--font); font-size: 13.5px; color: var(--text);
+}
+/* A long USER BUBBLE folds to 8 lines (the app decides when: only it knows the
+   line count). The composer keeps growing naturally - clamping the box you are
+   typing in hides your own draft. */
+.bubble.folded {
+  max-height: calc(13.5px * 1.5 * 8 + 16px);
+  overflow-y: auto;
+}
+.bubble-fold-btn {
+  align-self: flex-end;
+  margin-top: 2px;
+  padding: 0 6px;
+  height: 20px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.bubble-fold-btn:hover { color: var(--text); }
+.composer textarea.text-area:focus {
+  outline: none; border-color: transparent; box-shadow: none;
+}
+
+/* ---- attachments: chips ABOVE the input ---- */
+.composer-attach { display: flex; flex-wrap: wrap; gap: 6px; }.att-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  max-width: 220px;
+  padding: 2px 2px 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  font-size: 12px;
+}
+.att-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono); font-size: 11.5px;
+}
+.att-chip .icon-btn { width: 20px; height: 20px; font-size: 11px; }
+
+/* ---- scheduled wake-up: inline row inside the composer ----
+   Deliberately the same visual language as .interrupt-bar (thin, one line,
+   left accent) because both describe the parked task, not a new message. */
+.composer-schedule {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 6px 4px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.composer-schedule .fa { font-size: 11px; opacity: .8; }
+.composer-schedule .text-input {
+  flex: 1 1 auto; min-width: 0;
+  padding: 2px 6px; font-size: 12px;
+}
+.composer-schedule .btn { padding: 2px 10px; font-size: 12px; }
+
+/* ---- 上下文水位：贴边小指示器 ----
+   It hugs the BOTTOM EDGE of the model button (2px, the button's own width), not
+   a full-width bar under the input: the water level describes the model's
+   context, so it belongs to the model control. At low levels it is a faint
+   hairline; only 60%+ starts to colour, 85%+ goes red. */
+.model-btn-wrap { position: relative; display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+/* The percentage next to the model button. The 2px hairline below says "how
+   full"; this says "how full, numerically" - a bar at 1% is indistinguishable
+   from an empty one, and the user reads it as "not computed". */
+.model-ctx-pct {
+  font-family: var(--mono); font-size: 10.5px;
+  color: var(--text-faint);
+  flex: none;
+}
+.model-ctx-pct.warm { color: var(--warn-text); }
+.model-ctx-pct.hot { color: var(--err); }
+.model-level {
+  position: absolute;
+  left: 3px; right: 3px; bottom: -1px;
+  height: 2px;
+  border-radius: 0 0 3px 3px;
+  background: var(--panel-3);
+  overflow: hidden;
+  pointer-events: none;
+}
+.model-level-fill {
+  height: 100%;
+  background: var(--text-faint);
+  opacity: .55;
+  transition: width .3s ease, background .3s ease, opacity .3s ease;
+}
+.model-level-fill.warm { background: #d9a400; opacity: 1; }
+.model-level-fill.hot { background: var(--err); opacity: 1; }
+
+/* toolbar halves: what the message does (left) / what it is sent with (right) */
+.ct-left, .ct-right { display: flex; align-items: center; gap: 4px; min-width: 0; }
+/* The right group is pushed to the far edge by its own margin, NOT by a spacer
+   element: the spacer is the first thing dropped in compact mode, and when it
+   went away the two halves collapsed together (buttons ended up on the left). */
+.ct-left { flex: 1 1 auto; }
+.ct-right { flex: none; margin-left: auto; }
+.composer-tools {
+  display: flex; align-items: center; gap: 6px;
+  /* NEVER wraps. The row has two modes (labelled / icon-only, chosen by the
+     container query below) and both are sized to fit; a wrapping flex container
+     only ever produced accidental second lines - including the spacer, which as
+     a flex-grow item can be pushed onto its own line when the line is judged
+     full, leaving a stray gap under the toolbar. */
+  flex-wrap: nowrap;
+  /* a fixed row height: switching a button between labelled and icon-only must
+     not change the composer's height, or every crossing of the threshold
+     reflows the history above it (that is the twitch while dragging) */
+  min-height: 28px;
+}
+.composer-tools .btn { white-space: nowrap; flex: none; height: 28px; }
+/* selects shrink before anything wraps, so the row stays on one line longer */
+.composer-tools .select { min-width: 0; max-width: 116px; height: 28px; }
+
+.composer-hint { color: var(--text-faint); font-size: 11.5px; }
+
+/* icon + label buttons (comp::icon_text_button). The label collapses to
+   icon-only based on the COMPOSER's own width (container query), not the
+   viewport - the toolbar can be narrow even in a wide window when the side
+   panel is open. */
+.composer { container-type: inline-size; }
+.it-btn { display: inline-flex; align-items: center; gap: 6px; }
+.it-btn .fa { font-size: 13px; line-height: 1; }
+.it-label { white-space: nowrap; }
+/* the auto-mode button is a state, not a command: keep it tinted while on */
+.composer-tools .btn.ghost.on { color: var(--accent); background: var(--accent-soft); }
+
+/* Some buttons read better as a WORD when there is room and as an icon when
+   there is not (发送/挂起 are the obvious ones: an icon alone is ambiguous, a
+   label alone is wide). So the icon is hidden while the label fits. */
+.composer-tools .btn.text-wide .fa { display: none; }
+
+/* Progressive icon-ification, in three steps (the user asked for this order:
+   left side first, then suspend/send, then the selects).
+     >= 700px : everything labelled
+     600..700 : the LEFT half goes icon-only, the right half keeps its words
+                (model / thinking / suspend / send are the ones you actually read)
+     < 600px  : everything icon-only
+   One all-or-nothing breakpoint could not fit: the fully labelled row needs
+   ~657px, so on a 1280px window (composer capped at 50% = 611px content) the
+   labels never appeared even though the left half alone clearly had room. */
+@container (max-width: 665px) {
+  .ct-left .it-btn .it-label { display: none; }
+  .ct-left .it-btn { padding-left: 6px; padding-right: 6px; }
+  .ct-left .it-btn .fa { font-size: 14px; }
+  /* the permission select is the widest thing on the left; truncate it rather
+     than let it push the row over */
+  .ct-left .select { max-width: 88px; }
+}
+
+@container (max-width: 600px) {
+  /* Icon-only mode has to FIT, not just be narrower. At the roomier spacing the
+     row needed 449px inside a 451px container - a 2px margin, which sub-pixel
+     rounding turns into a wrap (the row folded onto a second line right at the
+     boundary, which is exactly the glitch). Tighter gap + padding leaves real
+     slack instead of a coin flip. */
+  .composer-tools { gap: 3px; row-gap: 6px; }
+  .it-btn { padding-left: 5px; padding-right: 5px; }
+  .it-btn .it-label { display: none; }
+  .it-btn .fa { font-size: 14px; }
+  .composer-tools .btn.text-wide .fa { display: inline-block; }
+  /* the selects give up width first (they are the only items whose text can
+     truncate without losing the control's meaning) */
+  .composer-tools .select { max-width: 78px; }
+  .composer-tools .bar-group { min-width: 0; }
+  /* Keep the provider visible even in compact mode: two providers can expose
+     the SAME model id, and hiding the owner made the button look unchanged
+     after switching ("选中了又不改"). The model name may ellipsize; the owner
+     must not disappear. */
+  .model-pick-btn { max-width: 120px; padding: 0 6px; }
+  .composer-tools .btn { padding-left: 7px; padding-right: 7px; }
+  /* The spacer element is hidden here, but the right group still keeps its
+     margin-left:auto (see .ct-right) so it stays pinned to the right edge. */
+  .composer-tools .grow { display: none; }
+  .mpb-prov { max-width: 4.5em; font-size: 10px; }
+}
+
+/* Thinking level: ONE icon button (see the 思考档位 block in ui_app.cpp). The
+   level word collapses to icon-only through the shared .it-label container
+   query, so the row does not grow just because the model supports reasoning -
+   the model button is already the widest thing here. */
+
+/* Inline completion menu (typing "/" or "./" in the composer). Floats above the
+   textarea exactly like the "/" picker, so it never reflows the input while the
+   user is typing. `sel` is the keyboard selection (↑/↓ then Tab/Enter). */
+.complete-menu {
+  position: absolute;
+  left: 0; right: 0; bottom: calc(100% + 6px);
+  z-index: 42;
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--pop);
+  display: flex; flex-direction: column;
+  max-height: 260px; overflow: auto;
+  padding: 4px;
+}
+.complete-item {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 5px 9px; border-radius: var(--radius-sm);
+  font-size: 12.5px; cursor: pointer; white-space: nowrap;
+}
+.complete-item .fa { width: 13px; opacity: .7; }
+.complete-item.sel, .complete-item:hover { background: var(--hover); }
+.complete-name { font-family: var(--mono); }
+.complete-title { color: var(--text-dim); }
+.complete-desc { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
+
+/* "/" skill picker: overlay ABOVE the composer (never reflows the input) */
+.skill-menu-backdrop {
+  position: fixed; inset: 0; z-index: 40;
+}
+.skill-menu {
+  position: absolute;
+  left: 0; right: 0; bottom: calc(100% + 6px);
+  z-index: 41;
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--pop);
+  display: flex; flex-direction: column;
+  max-height: 240px; overflow: auto;
+  padding: 4px;
+  animation: anim-pop .12s ease-out;
+}
+.skill-menu-item {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 6px 10px; border-radius: var(--radius);
+  cursor: pointer; font-size: 12.5px;
+}
+.skill-menu-item:hover { background: var(--hover); }
+.skill-menu-name { font-family: var(--mono); flex: none; }
+.skill-menu-title { flex: none; }
+.skill-menu-desc {
+  min-width: 0; font-size: 11.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* Unified mode picker (手动/半自动/自动): icon left, name + description right. */
+.mode-wrap { position: relative; display: inline-flex; flex: none; }
+.mode-menu {
+  position: absolute;
+  left: 0; bottom: calc(100% + 6px);
+  z-index: 41;
+  min-width: 260px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--pop);
+  padding: 4px;
+  display: flex; flex-direction: column;
+  animation: anim-pop .12s ease-out;
+}
+.mode-menu-item {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 8px 10px; border-radius: var(--radius);
+  cursor: pointer;
+}
+.mode-menu-item:hover { background: var(--hover); }
+.mode-menu-item.sel { background: var(--sel); }
+.mode-menu-item > i { width: 16px; text-align: center; margin-top: 2px; color: var(--text-dim); }
+.mode-menu-item.sel > i { color: var(--accent); }
+.mode-opt-text { min-width: 0; }
+.mode-opt-title { font-size: 12.5px; }
+.mode-opt-desc { font-size: 11px; margin-top: 2px; white-space: normal; }
+
+/* 工作偏好：每轴一块（一行标题 + 一行横向 RadioButton 选项）。
+   弹层基底复用 .mode-menu（边框/圆角/阴影/动画/坐标都在那里），这里只叠加
+   布局。之前 .pref-menu 自己写了一套，于是它和旁边的模式菜单看起来像两个
+   不同产品里的东西。 */
+.pref-menu { min-width: 300px; gap: 2px; }
+.pref-axis { padding: 4px 6px; border-radius: var(--radius); }
+.pref-axis + .pref-axis { border-top: 1px solid var(--border); }
+.pref-axis-title {
+  display: flex; align-items: center; gap: 7px;
+  padding: 4px 4px 6px;
+  font-size: 11.5px; font-weight: 600; color: var(--text-dim);
+  text-transform: uppercase; letter-spacing: .03em;
+}
+.pref-axis-title > i { width: 14px; text-align: center; }
+/* 选项横向排开，不换行：一个轴通常 2-3 项，折行会看不出它们是互斥的。 */
+.pref-opts { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+.pref-opt {
+  display: inline-flex; align-items: center; gap: 6px;
+  flex: 0 0 auto;
+  padding: 5px 10px 5px 8px;
+  border: 1px solid transparent; border-radius: var(--radius);
+  background: transparent; color: var(--text-dim);
+  font-size: 12px; cursor: pointer;
+  white-space: nowrap;
+}
+.pref-opt > i { width: 13px; text-align: center; font-size: 11.5px; }
+.pref-opt:hover { background: var(--hover); color: var(--text); }
+.pref-opt.sel { background: var(--sel); color: var(--text); }
+.pref-opt.sel > i { color: var(--accent); }
+/* RadioButton 的圆点：空心圈，选中时中心填实。 */
+.pref-dot {
+  flex: none; width: 11px; height: 11px; border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  display: inline-flex; align-items: center; justify-content: center;
+  box-sizing: border-box;
+}
+.pref-opt.sel .pref-dot { border-color: var(--accent); }
+.pref-dot-in {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--accent);
+}
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--accent);
+}
+.pref-hint {
+  font-size: 11px; padding: 6px 8px 2px;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+}
+
+/* 思考档位: ONE icon button that owns its own list. The wrapper is the anchor,
+   so the list opens directly ABOVE THE BUTTON - it used to be a child of the
+   composer anchored to the composer's right edge, i.e. over the input box. */
+.think-wrap { position: relative; display: inline-flex; flex: none; }
+.think-menu {
+  position: absolute;
+  right: 0; bottom: calc(100% + 6px);
+  z-index: 41;
+  min-width: 132px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--pop);
+  display: flex; flex-direction: column;
+  padding: 4px;
+  animation: anim-pop .12s ease-out;
+}
+.think-menu-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 9px; border-radius: var(--radius);
+  cursor: pointer; font-size: 12.5px;
+}
+.think-menu-item:hover { background: var(--hover); }
+.think-menu-item.active { background: var(--accent-soft); color: var(--accent); }
+.think-menu-item .fa:first-child { width: 14px; text-align: center; flex: none; }
+.think-menu-item .fa-check { margin-left: auto; font-size: 11px; }
+.think-menu-label { flex: 1; }
+
+/* ============================ terminal bar (bottom) ============================ */
+.terminal-bar {
+  flex: none;
+  background: #17171a;
+  color: #d8d8d8;
+  border-top: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 12px;
+  display: flex; flex-direction: column; min-height: 0;
+  /* collapsed: exactly the title row (the app only sets an inline height while
+     open, and the framework clears dropped inline styles, so a collapsed bar
+     cannot keep the open height) */
+  height: auto;
+  overflow: hidden;
+}
+.terminal-bar.open {
+  box-shadow: 0 -4px 12px rgba(0,0,0,.18);
+  height: auto;   /* overridden by the inline height while open */
+}
+/* top edge: drag to set the drawer height (cursor + a few px of hit area) */
+.td-resize {
+  flex: none; height: 5px; margin-bottom: -2px;
+  cursor: row-resize;
+  background: transparent;
+}
+.td-resize:hover { background: var(--accent-soft); }
+.td-head {
+  flex: none;
+  display: flex; align-items: center; gap: 10px;
+  padding: 5px 10px;
+  background: #202024;
+  user-select: none;
+}
+/* The handler is on the WHOLE row (see build_terminal_drawer): 排序 moved into
+   the filter strip, so nothing in the header needs to opt out of the click any
+   more. The badge must NOT use margin-left:auto - that pushed the running count
+   into the middle of the bar ("数字标签搞到了中间"); it belongs right after the
+   title.
+
+   NO hover tint: a title row that lights up under the cursor reads as a button,
+   and the user explicitly preferred the quiet version. */
+.td-head { cursor: pointer; }
+.td-head-toggle {
+  display: flex; align-items: center; gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.terminal-bar.open .td-head { border-bottom: 1px solid #333; }
+.td-caret { width: 12px; text-align: center; color: #9a9aa2; }
+.td-title { font-weight: 600; }
+.td-head .fa { font-size: 11px; }
+
+/* The filter strip, now a SIBLING of the scrolling list (see
+   build_terminal_drawer). It was `position: sticky` inside `.td-all`, which does
+   not hold inside a flex column scroller - the input scrolled away with the
+   cards. Fixed by layout instead of by sticky. */
+.td-all-wrap {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+}
+.td-search {
+  flex: none;
+  display: flex; align-items: center; gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid #2f2f36;
+  background: #1c1c22;
+}
+.td-search .text-input {
+  /* GROW. A fixed 320px basis made a narrow window squeeze the box to its
+     min-width, which read as "the input collapsed into a sliver". */
+  flex: 1 1 auto; min-width: 120px;
+  background: #101013; color: #d8d8d8;
+  border-color: #333; font-family: var(--mono); font-size: 12px;
+}
+.td-search .text-input:focus { border-color: var(--accent); }
+.td-search .icon-btn {
+  flex: none; width: 24px; height: 24px;
+  color: #8a8a92; font-size: 12px;
+}
+.td-search .icon-btn:hover { color: #fff; background: #33333a; }
+.td-search .icon-btn.on {
+  color: #fff; background: #2f4f6f; border-color: #3d6a94;
+}
+
+/* body: output on the left, vertical tab strip on the right */
+.td-body { flex: 1; display: flex; min-height: 0; }
+.td-left {
+  flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+}
+/* the terminal surface: a real cell grid, not a text box.
+   Font must be an exact integer-ish mono size so ch/em math lines up with the
+   engine's columns; the engine measures the same font via a probe span. */
+.term-screen {
+  flex: 1; min-height: 0; min-width: 0;
+  /* Scrollback: history above the live screen. `overflow: auto` shows the bar
+     only when there is actually something to scroll - a one-line terminal was
+     scrollable because the container forced a min-height, not because it had
+     content. */
+  overflow: auto;
+  padding: 6px 8px;
+  background: #14141a;
+  color: #d8d8d8;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.28;
+  cursor: text;
+  outline: none;
+  /* a terminal's grid must not wrap: a wrapped row would break the column
+     alignment that the whole rendering is built on */
+  white-space: pre;
+}
+.term-screen:focus { box-shadow: inset 0 0 0 1px var(--accent); }
+.ts-lines { display: block; min-width: max-content; }
+.ts-row {
+  position: relative;
+  white-space: pre;
+  height: 1.28em;
+}
+/* Rows do NOT animate individually. The entry animation belongs to the BLOCK
+   (.ts-lines), not to each row: animating rows made a one-line terminal slide
+   its single row up from 4px lower (the "row alignment" wobble), and a screen
+   with 40 rows played 40 animations at once. The grid is text - it should
+   appear as a surface, then stay perfectly still. */
+.ts-lines { animation: anim-fade .12s ease-out; }
+.ts-run { position: absolute; top: 0; white-space: pre; }
+/* the cursor sits inside its row (see build_terminal_drawer): as a sibling of
+   the rows, an `em`-based offset drifts because the row is 1.28em tall while
+   `em` in the offset means the font size */
+.ts-cursor {
+  position: absolute;
+  top: 0; left: 0;
+  width: 1ch; height: 1.28em;
+  background: rgba(255, 255, 255, .55);
+  pointer-events: none;
+  animation: ts-blink 1.05s steps(1) infinite;
+}
+@keyframes ts-blink { 0%, 50% { opacity: 1; } 50.01%, 100% { opacity: 0; } }
+.ts-empty { color: #6a6a72; padding: 4px 2px; }
+
+/* 所有终端 overview: one card per terminal showing its last few lines, each a
+   click target that jumps to that terminal (an overview you cannot navigate
+   from is a dead end). Scrolls, so many terminals stay usable. */
+.td-all {
+  flex: 1; min-height: 0; overflow: auto;
+  padding: 6px 8px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.td-all-item {
+  border: 1px solid #2f2f36;
+  border-radius: var(--radius);
+  background: #1a1a1f;
+  cursor: pointer;
+  overflow: hidden;
+  flex: none;
+}
+.td-all-item:hover { border-color: var(--accent); }
+.td-all-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px;
+  background: #232329;
+  border-bottom: 1px solid #2f2f36;
+  font-size: 12px;
+}
+.td-all-name { color: #d8d8d8; }
+.td-all-out {
+  margin: 0; padding: 6px 8px;
+  max-height: 6.4em;      /* ~5 lines, so a card stays small */
+  overflow: hidden;
+  white-space: pre-wrap;
+  color: #b8b8c0;
+}
+.td-tab-none { cursor: default; color: #7a7a82; }
+/* restore closed tabs: a closed terminal is only hidden, so this is the way back */
+.td-tab-restore { color: #7a8a9a; }
+.td-tab-restore:hover { color: var(--accent); }
+.td-tab-restore .fa { font-size: 11px; }
+.td-tab-rename { padding: 4px 6px; }
+
+/* the side panel's "+" page: every panel kind, each with a one-line reason to
+   exist. A page, not a menu, because the descriptions are the point. */
+.side-add {
+  position: absolute; inset: 0;
+  z-index: 30;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  padding: 12px;
+  overflow: auto;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.side-add-head { font-weight: 600; font-size: 13px; }
+.side-add-grid {
+  display: grid; gap: 8px;
+  grid-template-columns: 1fr;
+}
+.side-add-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  padding: 9px 11px;
+  cursor: pointer;
+  transition: border-color .12s ease, background .12s ease;
+}
+.side-add-card:hover { border-color: var(--accent); background: var(--accent-soft); }
+.side-add-card.open { border-color: var(--border-strong); }
+.side-add-name { font-size: 13px; font-weight: 500; }
+.side-add-desc { color: var(--text-dim); font-size: 12px; margin-top: 2px; }
+.side-add-tag {
+  display: inline-block; margin-top: 5px;
+  font-size: 11px; color: var(--text-faint);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  padding: 0 5px;
+}
+.side-add-acts { display: flex; gap: 8px; margin-top: auto; padding-top: 6px; }
+/* the side panel needs a positioning context for the "+" page */
+.side-panel { position: relative; }
+.td-tab-rename .text-input {
+  width: 100%; background: #101013; color: #d8d8d8;
+  border-color: #333; font-family: var(--mono); font-size: 12px;
+}
+.td-out {
+  flex: 1; min-height: 0;
+  margin: 0; padding: 8px 10px; overflow: auto;
+  white-space: pre-wrap;
+  cursor: text;
+}
+.td-tabs {
+  flex: none; width: 190px;
+  border-left: 1px solid #333;
+  overflow: auto;
+  display: flex; flex-direction: column;
+}
+.td-tab {
+  display: flex; align-items: center; gap: 7px;
+  padding: 5px 9px;
+  cursor: pointer;
+  color: #9a9aa2;
+  border-bottom: 1px solid #262629;
+}
+.td-tab:hover { color: #e8e8ea; background: #232328; }
+.td-tab.active { color: #fff; background: #2f4f6f; }
+.td-tab .fa { font-size: 11px; }
+.td-tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+               white-space: nowrap; }
+.td-tab-add { color: #7a7a82; }
+.td-tab .icon-btn {
+  width: 18px; height: 18px; font-size: 10px; flex: none;
+  color: #9a9aa2;
+}
+.td-tab .icon-btn:hover { color: #fff; background: #3a3a40; }
+.term-dot { font-size: 9px; color: #6a6a72; }
+.term-dot.running { color: #4a4; }
+.td-new {
+  padding: 8px 9px;
+  border-bottom: 1px solid #262629;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.td-new-title { color: #9a9aa2; font-size: 11px; }
+.td-new .text-input, .td-new .select {
+  width: 100%;
+  background: #101013; color: #d8d8d8; border-color: #333;
+  font-family: var(--mono); font-size: 12px;
+}
+.td-new-acts { display: flex; gap: 6px; }
+.td-new-acts .btn { padding: 2px 9px; font-size: 11.5px; }
+.td-head .btn {
+  background: #2a2a30; border-color: #3a3a40; color: #d8d8d8;
+  padding: 2px 9px; font-size: 11.5px;
+}
+.td-head .btn:hover { border-color: #5a5a62; }
+.td-head .icon-btn { color: #9a9aa2; }
+.td-head .badge { background: #2a2a30; color: #9a9aa2; }
+
+/* ============================ settings ============================ */
+/* 设置不是标签页（点开即显示、关掉即销毁），所以它自带标题栏与关闭按钮，
+   内部是"左侧导航 + 右侧内容"两栏。 */
+.settings-page { flex-direction: column; }
+.settings-head {
+  flex: none;
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.settings-head-title { font-size: 15px; font-weight: 600; }
+.settings-cols { flex: 1; display: flex; min-height: 0; }
+.settings-nav {
+  width: 230px; flex: none;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  padding: 10px 8px;
+  overflow: auto;
+}
+.snav-grp {
+  font-weight: 600; font-size: 12px;
+  color: var(--text-faint);
+  margin: 12px 8px 4px;
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.snav-item {
+  display: flex; align-items: center;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  color: var(--text-dim);
+  transition: background .1s ease, color .1s ease;
+}
+.snav-item:hover { background: var(--hover); color: var(--text); }
+.snav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+/* The settings body uses the width it is given (a two-column page that stops at
+   860px leaves the right half of a wide window empty). It is a grid so a flat
+   list of label+control fields packs into two columns instead of stretching one
+   control across the whole window; anything that is wide by nature (section
+   headings, hints, action rows, lists, and the pages that bring their own
+   multi-column layout) spans the full row and is unaffected. */
+/* The settings body lives in its own relative box so a section switch is a
+   real two-view transition: the leaving body is pinned over the incoming one
+   (absolute, inset 0) and fades out while the new one enters. Without it both
+   bodies sat side by side in the flex row and the page jumped. */
+.settings-content { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+/* A leaving section is pinned over the incoming one for its fade-out; in flow
+   both would each take half the column and the page would jump. */
+.settings-content > .exiting { position: absolute; inset: 0; }
+.settings-body {
+  flex: 1; padding: 22px 26px 48px; overflow: auto; max-width: 1180px;
+  height: 100%;
+  /* CENTRED in the space the nav leaves. A form pinned to the left of a wide
+     window left half the screen empty and read as cramped. */
+  margin: 0 auto;
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
+  column-gap: 30px;
+  row-gap: 4px;
+  align-content: start;
+}
+.settings-body > * { grid-column: 1 / -1; }
+/* only the plain label+control rows pair up */
+.settings-body > .field { grid-column: auto; }
+/* 工作偏好：一轴一块，标题单独一行，选项在下面。 */
+.pref-axis { margin-bottom: 16px; }
+.pref-axis-title {
+  font-size: 13px; font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 7px;
+}
+.pref-axis .choice-list { margin-bottom: 0; }
+/* A row of action buttons belongs to the block ABOVE it; without a gap it sat
+   flush against the last control and the page read as one dense column. */
+.settings-actions { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+.settings-body > .section-title { margin-top: 22px; }
+.settings-body > .section-title:first-child { margin-top: 0; }
+.settings-row {
+  display: flex; align-items: center; gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+}
+.sr-name { width: 130px; font-family: var(--mono); }
+.provider-list { margin-bottom: 16px; }
+.hint { color: var(--text-faint); font-size: 12px; line-height: 1.5; }
+
+/* ---- 关于页 ---- */
+.about-intro {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 4px 0 14px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+.about-name { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.about-tag { font-size: 12.5px; }
+.about-link { color: var(--accent); text-decoration: none; }
+.about-link:hover { text-decoration: underline; }
+.about-tp {
+  width: 100%; border-collapse: collapse;
+  font-size: 12.5px;
+}
+.about-tp th {
+  text-align: left; font-weight: 600;
+  color: var(--text-dim);
+  padding: 6px 10px 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.about-tp td {
+  padding: 5px 10px 5px 0;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.about-tp td:first-child { font-family: var(--mono); white-space: nowrap; }
+.about-tp td:nth-child(2) { font-family: var(--mono); white-space: nowrap; }
+.about-tp td:last-child { word-break: break-all; }
+/* 版本信息表：第一列是标签（不是标识符），值里有编译器版本这种长串，
+   按单词折行比 break-all 好读。 */
+.about-kv td:first-child { font-family: inherit; }
+.about-kv td:last-child { white-space: normal; word-break: normal; }
+/* 关于页：居中、左右留白、小标题放大。其余设置页是密集表单，保持紧凑；
+   关于页是介绍页，宽窗口下挤在左边读起来很逼仄。 */
+.settings-body.about-page {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 36px 48px 56px;
+  display: block;
+}
+.about-page .section-title {
+  font-size: 16px;
+  margin: 28px 0 14px;
+  padding-bottom: 9px;
+}
+.about-page > .section-title:first-child { margin-top: 0; }
+.about-page .about-intro { gap: 8px; padding: 6px 0 22px; margin-bottom: 8px; }
+.about-page .about-name { font-size: 28px; }
+.about-page .about-tag { font-size: 14px; line-height: 1.6; }
+.about-page .about-tp { font-size: 13.5px; }
+.about-page .about-tp th { padding: 9px 14px 9px 0; }
+.about-page .about-tp td { padding: 8px 14px 8px 0; }
+/* ---- 外观：调色板选择 + 字号步进 ---- */
+.palette-row {
+  display: flex; flex-wrap: wrap; gap: 10px;
+  margin-bottom: 18px;
+}
+.palette-swatch {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 12px 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  cursor: pointer;
+  font-size: 12.5px;
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+.palette-swatch:hover { border-color: var(--border-strong); }
+.palette-swatch.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  font-weight: 600;
+}
+/* the dot previews the palette's accent, independent of the active theme */
+.palette-dot {
+  width: 15px; height: 15px; flex: none;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12);
+}
+.palette-preview-default { background: #2f6fed; }
+.palette-preview-slate   { background: #5b7a99; }
+.palette-preview-forest  { background: #2f8f5b; }
+.palette-preview-plum    { background: #8b4a9c; }
+.palette-preview-amber   { background: #b5761b; }
+
+/* a value with -/+ buttons: for settings with a sane range and a natural step */
+.stepper { display: flex; align-items: center; gap: 8px; }
+.stepper-value {
+  min-width: 72px; text-align: center;
+  font-family: var(--mono); font-size: 12.5px;
+}
+.stepper .icon-btn {
+  border-color: var(--border-strong);
+  background: var(--panel-2);
+}
+
+/* ---- 供应商：左列表 + 右详情 ---- */
+.pv-two { display: flex; gap: 18px; align-items: flex-start; }
+.pv-list {
+  width: 260px; flex: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow: hidden;
+}
+.pv-list-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 12px; border-bottom: 1px solid var(--border);
+}
+.pv-list-title { font-weight: 600; }
+.pv-empty { padding: 14px 12px; color: var(--text-faint); font-size: 12.5px; }
+.pv-item {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: center;
+  padding: 9px 12px; cursor: pointer;
+  border-bottom: 1px solid var(--border);
+}
+/* The brand mark sits in the gutter and spans the three text rows; a letter is
+   the fallback for a gateway we have no logo for (never an empty square). */
+.pv-item-mark {
+  grid-row: 1 / span 3;
+  width: 22px; height: 22px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text-dim);
+  font-size: 12px; font-weight: 600;
+  overflow: hidden;
+}
+.pv-item:hover { background: var(--hover); }
+.pv-item.active { background: var(--accent-soft); }
+.pv-item-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pv-item-name {
+  font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pv-item-kind { color: var(--text-dim); font-size: 11.5px; margin-top: 2px; font-family: var(--mono); }
+.pv-item-url {
+  color: var(--text-faint); font-size: 11.5px; margin-top: 1px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pv-detail { flex: 1; min-width: 0; }
+
+/* The detail is two panels: the form and the model list. They sit side by side
+   when the detail is wide and stack when it is not - a wrapping flex row does
+   both with no breakpoint, and it is what makes the right half of the page
+   useful instead of empty. */
+.pv-detail-cols { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+.pv-form { flex: 1 1 340px; min-width: 0; }
+/* No card here. The bordered/padded wrapper made this column look "小一圈" next
+   to the form, and other tables in the app have no panel chrome or sub-title. */
+.pv-models-panel { flex: 1 1 380px; min-width: 0; }
+
+/* ---- 模型面板：上=可滚动列表，下=该模型的高级设置 ---- */
+.md-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.md-title { font-weight: 600; }
+/* Only the LIST scrolls. Two scroll regions stacked in one panel would be
+   ambiguous (which one does the wheel target?), so the settings below simply
+   extend the panel. */
+.md-list {
+  display: flex; flex-direction: column; gap: 1px;
+  max-height: 300px; overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+}
+.md-row {
+  display: flex; align-items: center; gap: 7px;
+  padding: 5px 6px; border-radius: var(--radius-sm);
+  cursor: pointer; min-width: 0;
+}
+.md-row:hover { background: var(--hover); }
+.md-row.active { background: var(--accent-soft); }
+.md-row .grow { flex: 1; }
+/* Enable dot: a model is switched on/off without opening it, so it has to be
+   clickable on its own and must not look like the row's own selection. */
+.md-en {
+  flex: none; width: 9px; height: 9px; border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: transparent; cursor: pointer;
+}
+.md-en.on { background: var(--ok, #2ea043); border-color: transparent; }
+.md-en:hover { box-shadow: 0 0 0 3px var(--hover); }
+.md-name { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.md-id {
+  font-family: var(--mono); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.md-caps { display: inline-flex; gap: 5px; color: var(--text-faint); font-size: 10px; }
+
+/* ---- 模型面板：批量操作 + 能力网格 + 来源标记 ---- */
+.md-bulk {
+  display: flex; align-items: center; gap: 4px;
+  padding: 4px 2px 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+.md-bulk .btn { height: 24px; padding: 0 8px; font-size: 12px; }
+.md-src { font-size: 11px; color: var(--text-faint); }
+.md-src.warn { color: var(--warn-text); background: var(--warn-bg);
+  padding: 1px 6px; border-radius: var(--radius-sm); }
+/* Capability switches: two per row. Five full-width rows made the panel
+   needlessly tall (it is already the taller of the two columns). */
+.md-cap-grid {
+  display: grid; grid-template-columns: 1fr 1fr;
+  gap: 2px 14px;
+}
+.md-cap {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 2px;
+  min-width: 0;
+}
+.md-cap .fa { color: var(--text-faint); width: 14px; text-align: center; }
+.md-cap-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+
+/* ---- MCP / Skill 卡片 ---- */
+.mcp-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.mcp-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 10px 12px;
+}
+.mcp-card.off { opacity: .62; }
+.mcp-card-top { display: flex; align-items: center; gap: 8px; }
+.mcp-card-name { font-weight: 600; }
+.mcp-card-path {
+  font-family: var(--mono); font-size: 11.5px; color: var(--text-dim);
+  margin-top: 3px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mcp-card-desc { font-size: 12.5px; color: var(--text-dim); margin-top: 4px; }
+.mcp-card-acts { display: flex; gap: 6px; margin-top: 6px; }
+
+/* ---- 长期记忆：便签（模型自己写的提醒，不是用户维护的 KV 表）---- */
+.note-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 9px 12px;
+  margin-bottom: 8px;
+}
+.note-top { display: flex; align-items: center; gap: 8px; }
+.note-title { font-weight: 600; }
+.note-body { font-size: 12.5px; color: var(--text-dim); margin-top: 4px;
+  white-space: pre-wrap; }
+
+/* ---- 选择列表（权限 / 自动模式 / 代理 / shell）：图标 + 标题 + 说明 ---- */
+.choice-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.choice {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  cursor: pointer;
+  transition: border-color .12s ease, background .12s ease;
+}
+.choice:hover { border-color: var(--border-strong); }
+.choice.active { border-color: var(--accent); background: var(--accent-soft); }
+.choice > .fa { color: var(--text-dim); width: 16px; text-align: center; }
+.choice.active > .fa { color: var(--accent); }
+.choice-body { flex: 1; min-width: 0; }
+.choice-title { font-size: 13px; }
+.choice-desc { font-size: 11.5px; color: var(--text-faint); margin-top: 1px; }
+.choice-mark { color: var(--accent); font-size: 11px; }
+.md-tag {
+  flex: none; font-size: 10px; color: var(--text-dim);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 0 4px;
+}
+/* Row actions stay hidden until hover: a list of 40 models must not read as 80
+   buttons. */
+.md-acts { display: none; gap: 2px; flex: none; }
+.md-row:hover .md-acts, .md-row.active .md-acts { display: inline-flex; }
+.md-adv {
+  margin-top: 14px; padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.md-adv-title { font-weight: 600; margin-bottom: 10px; }
+
+/* ---- 会话输入框：模型选择按钮 ---- */
+.model-pick-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; max-width: 180px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text); font: inherit; font-size: 12px;
+  cursor: pointer;
+}
+.model-pick-btn:hover { border-color: var(--border-strong); }
+.mpb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono); }
+/* The provider the model belongs to: dim and non-mono so "DeepSeek · deepseek-chat"
+   reads as owner + model instead of one long identifier. The provider is what
+   actually routes the request, so it must be visible without opening the picker. */
+.mpb-prov {
+  color: var(--text-faint); font-size: 11px;
+  max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: none;
+}
+.mpb-prov + .mpb-name { flex: 0 1 auto; }
+.mpb-caret { color: var(--text-faint); font-size: 10px; }
+/* A settings field that holds a model: the button plus an optional "clear"
+   button (clearing means "inherit", which is a real choice, not an empty value). */
+.model-field { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.model-field .model-pick-btn { max-width: 100%; }
+.model-field { position: relative; }
+
+/* ---- 模型选择器（锚在输入框上方的弹出层：左供应商 / 右模型）---- */
+/* It is anchored to the composer, not centered on the screen: it opens from the
+   model button, so it has to come out of it. Sits ABOVE the composer like the
+   "/" menu, and never reflows the input. */
+.picker-backdrop { position: fixed; inset: 0; z-index: 40; }
+/* Anchored to whatever opened it. The composer's button sits at the right end of
+   a narrow row, so its popup grows leftwards; a settings field is at the left of
+   a wide page, so its popup grows rightwards. */
+.model-picker {
+  position: absolute; z-index: 41;
+  right: 0; bottom: calc(100% + 8px);
+  /* Big enough to actually read: the row shows the model id AND its provider, and
+     the settings column on the right carries several fields. 720x460 clipped
+     names and made the list scroll before it showed anything ("大小太小显示不全"). */
+  width: min(980px, 94vw);
+  height: min(620px, 72vh);
+  display: flex; flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--pop);
+  overflow: hidden;
+}
+/* Placement is measured by the DOM adapter (place_popup): when there is no room
+   above the anchor it sets top and removes bottom, so the list opens downward
+   instead of being clipped at the top of the window. */
+.model-picker.below { bottom: auto; }
+.model-field .model-picker { right: auto; left: 0; }
+.mp-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; border-bottom: 1px solid var(--border);
+}
+.mp-title { font-weight: 600; }
+.mp-cols { flex: 1; display: flex; min-height: 0; }
+.mp-providers {
+  width: 220px; flex: none; overflow: auto;
+  border-right: 1px solid var(--border);
+  padding: 6px;
+}
+.mp-prov {
+  padding: 7px 9px; border-radius: var(--radius-sm);
+  cursor: pointer; min-width: 0;
+}
+.mp-prov:hover { background: var(--hover); }
+.mp-prov.active { background: var(--accent-soft); }
+.mp-prov-name {
+  font-weight: 600; font-size: 12.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mp-prov-kind { font-size: 11px; margin-top: 1px; }
+.mp-models {
+  flex: 1; min-width: 0; display: flex; flex-direction: column;
+  padding: 8px 10px; overflow: hidden;
+}
+.mp-list { flex: 1; overflow: auto; margin-top: 8px; }
+.mp-group {
+  position: sticky; top: 0;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .06em;
+  color: var(--text-faint); text-transform: uppercase;
+  background: var(--panel);
+  padding: 4px 6px;
+}
+.mp-model {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px; border-radius: var(--radius-sm);
+  cursor: pointer; min-width: 0;
+}
+.mp-model:hover { background: var(--hover); }
+.mp-model.active { background: var(--accent-soft); }
+.mp-model .fa-check { color: var(--accent); font-size: 11px; }
+.mp-model-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.mp-model-id {
+  font-family: var(--mono); font-size: 12.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mp-ctx { font-size: 11px; flex: none; }
+.pv-model-list { display: flex; flex-direction: column; gap: 1px; margin-top: 10px; }
+.pv-model-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 6px; border-radius: var(--radius-sm);
+  font-family: var(--mono); font-size: 12px;
+}
+.pv-model-row:nth-child(odd) { background: var(--panel-2); }
+.pv-model-row .fa { color: var(--text-faint); font-size: 10px; }
+.pv-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Template grid: auto-fill means a wider window shows MORE templates per row
+   rather than stretching the same two across the page. */
+.pv-templates {
+  display: grid; gap: 8px; margin: 10px 0;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+.pv-tpl {
+  display: flex; align-items: flex-start; gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: border-color .12s ease, background .12s ease;
+}
+.pv-tpl:hover { border-color: var(--accent); background: var(--accent-soft); }
+/* The mark is a letter in a tinted square, drawn with CSS only: no network, no
+   image assets, and it still gives each template a scannable shape. */
+.pv-tpl-mark {
+  flex: none;
+  width: 28px; height: 28px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-sm);
+  font-weight: 700; font-size: 14px;
+  background: var(--accent-soft); color: var(--accent);
+  text-transform: uppercase;
+}
+/* A brand mark is an icon, not a letter: no tinted box, and it needs room to
+   read at 18px. */
+.pv-tpl-mark.brand {
+  background: transparent; color: inherit;
+  width: 28px; height: 28px;
+}
+.pv-tpl-mark.brand .mi { width: 22px; height: 22px; }
+.pv-tpl-body { min-width: 0; }
+.pv-tpl-name { font-weight: 600; }
+.pv-tpl-desc { color: var(--text-dim); font-size: 12.5px; margin-top: 3px; }
+.pv-tpl-url {
+  color: var(--text-faint); font-size: 11.5px; margin-top: 3px;
+  font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* Subscription plans and API templates are the SAME kind of choice: one card
+   grid, one visual language. The plan card adds a 套餐 badge and a text action
+   on the right instead of introducing a second card design. */
+.pv-plan .pv-tpl-body { flex: 1; }
+.pv-tpl-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pv-tpl-name .badge { flex: none; }
+.pv-plan-acts {
+  flex: none; margin-left: auto;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
+}
+.pv-plan-act { color: var(--accent); font-size: 11.5px; white-space: nowrap; }
+.pv-plan-act.alt { color: var(--text-dim); text-decoration: underline; }
+.pv-plan-act.alt:hover { color: var(--accent); }
+.pv-header-add { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.pv-header-add .text-input { flex: 1; min-width: 0; }
+/* 请求体覆盖：标题在上、输入框在下。JSON 需要宽度，左右排会把它挤成一条缝。 */
+.pv-body-field { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+.pv-body-label { font-size: 12.5px; color: var(--text-dim); }
+.pv-body-field .text-area { width: 100%; min-height: 96px; font-family: var(--mono); font-size: 12px; }
+.pv-status {
+  margin-top: 12px; padding: 8px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel); font-size: 12.5px; color: var(--text-dim);
+}
+.pv-models-head { margin-top: 14px; }
+.pv-models-title { font-weight: 600; font-size: 13px; }
+.pv-models { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.pv-model {
+  font-family: var(--mono); font-size: 11.5px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 1px 7px; background: var(--panel);
+}
+/* provider form: back link + collapsible 高级 section */
+.pv-back { margin-bottom: 10px; }
+.pv-advanced {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  margin-top: 12px;
+  overflow: hidden;
+}
+.pv-adv-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; cursor: pointer;
+  font-size: 12.5px; color: var(--text-dim);
+}
+.pv-adv-head:hover { background: var(--hover); color: var(--text); }
+.pv-adv-caret { width: 12px; text-align: center; }
+.pv-adv-body { padding: 4px 12px 12px; border-top: 1px solid var(--border); }
+
+/* ============================ controls ============================
+   A desktop control set, not a GTK form. The differences that matter:
+     * flat fills + a hairline border (gradients and bevels read as "1990s")
+     * one accent, used sparingly: focus rings and the primary action
+     * a 6px radius and a real shadow on raised surfaces
+     * hover/active change the SURFACE, never the text weight or size (that
+       makes a button jump under the cursor)
+*/
+.btn {
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: var(--shadow-1);
+  transition: background .12s ease, border-color .12s ease, box-shadow .12s ease;
+}
+.btn:hover { background: var(--panel-3); border-color: var(--text-faint); }
+.btn:active { background: var(--active); box-shadow: none; }
+.btn:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  box-shadow: none;
+}
+.btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--text-dim);
+}
+.btn.ghost:hover { background: var(--hover); color: var(--text); border-color: transparent; }
+.btn.danger { background: var(--err); border-color: var(--err); color: #fff; box-shadow: none; }
+.btn.danger:hover { filter: brightness(1.08); }
+.btn:disabled { opacity: .45; cursor: default; box-shadow: none; }
+.icon-btn {
+  font-family: var(--font);
+  width: 28px; height: 26px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 13px;
+  flex: none;
+  transition: background .12s ease, color .12s ease;
+}
+.icon-btn:hover { background: var(--hover); color: var(--text); }
+.icon-btn:active { background: var(--active); }
+/* Font Awesome glyph inside an icon button: same box, no baseline drift */
+.icon-btn .fa { font-size: 12px; line-height: 1; }
+
+/* ---- frameless custom title bar (webview on Windows / GTK) ----
+ * Height and the three button widths MUST match kTitleBarHeight /
+ * kTitleBarButtonsWidth in src/ui/ui_dom.hpp: the host hit test (WM_NCHITTEST
+ * on Windows, a GTK drag gesture elsewhere) treats the top strip as a window
+ * drag area and leaves exactly the rightmost 3*36 px to the page. */
+.titlebar {
+  flex: none;
+  height: var(--titlebar-h);
+  display: flex;
+  align-items: stretch;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.titlebar-drag {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  cursor: default;
+}
+.titlebar-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  letter-spacing: .02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.titlebar .titlebar-btn,
+.topbar .titlebar-btn {
+  width: 36px;
+  height: var(--titlebar-h);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+}
+.titlebar .titlebar-btn:hover,
+.topbar .titlebar-btn:hover { background: var(--hover); color: var(--text); }
+.titlebar .titlebar-btn.close:hover,
+.topbar .titlebar-btn.close:hover { background: #c42b1c; color: #fff; }
+/* Settings / plan modals are full-window layers, but they must not cover the
+ * custom title bar: the window buttons have to stay reachable while a modal
+ * page is open. (The chrome lives inside .shell, above this layer.) */
+.window[data-frameless="left"] > .modal-layer { top: var(--titlebar-h); }
+.window[data-frameless="top"] > .modal-layer { top: var(--topbar-h); }
+
+/* Top-tabs mode: title bar + tab strip in ONE band. The drag handle is a fixed
+ * left segment (kDragHandleWidth); the tabs, side toggle and window buttons stay
+ * interactive, so the host's drag hit test only covers the handle. */
+.topbar {
+  flex: none;
+  height: var(--topbar-h);
+  display: flex;
+  align-items: stretch;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.topbar .titlebar-drag {
+  flex: none;
+  width: var(--drag-handle-w);
+  padding: 0 12px;
+  border-right: 1px solid var(--border);
+}
+.topbar .tabs {
+  /* Content-sized, so the blank area after the tabs belongs to the new drag
+     fill rather than being swallowed by the tab strip. */
+  flex: 0 1 auto;
+  height: 100%;
+  min-width: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+/* Dragging this empty part of the merged band moves the window; dragging a tab
+   still reorders the tab (the fill never overlaps a tab). */
+.topbar-drag-fill {
+  flex: 1 1 0;
+  min-width: 12px;
+  cursor: default;
+}
+.topbar .titlebar-btn { height: var(--topbar-h); }
+
+/* Settings chrome: the settings page has no header row of its own. The back
+ * arrow and the section label live here, with the rest of the band draggable. */
+.topbar.settings-chrome .titlebar-drag {
+  flex: 1 1 auto;
+  width: auto;
+  border-right: 0;
+}
+.settings-chrome .chrome-back { border-right: 1px solid var(--border); }
+
+input.text-input, input.search-input, select.select, textarea.text-area {
+  font-family: var(--font);
+  font-size: 13px;
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text);
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+input.text-input:hover, select.select:hover, textarea.text-area:hover {
+  border-color: var(--text-faint);
+}
+input.text-input:focus, input.search-input:focus, select.select:focus, textarea.text-area:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+input.text-input::placeholder, textarea.text-area::placeholder { color: var(--text-faint); }
+/* a native select with a little breathing room and its own chevron */
+select.select {
+  padding-right: 26px;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-dim) 50%),
+                    linear-gradient(135deg, var(--text-dim) 50%, transparent 50%);
+  background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+label.checkbox { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+.toggle-wrap { display: inline-flex; align-items: center; gap: 8px; }
+/* a switch, not a pill badge: square-ish track, clear on/off states */
+.toggle {
+  position: relative;
+  width: 34px; height: 19px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--panel-3);
+  cursor: pointer;
+  padding: 0;
+  transition: background .15s ease, border-color .15s ease;
+}
+.toggle .knob {
+  position: absolute; top: 2px; left: 2px;
+  width: 13px; height: 13px;
+  border-radius: 3px;
+  background: var(--text-faint);
+  transition: left .15s ease, background .15s ease;
+}
+.toggle.on { background: var(--accent); border-color: var(--accent); }
+.toggle.on .knob { left: 17px; background: #fff; }
+.toggle-label { font-size: 12.5px; color: var(--text-dim); }
+
+.search-box {
+  display: flex; align-items: center; gap: 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  padding: 0 10px;
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+.search-box:hover { border-color: var(--text-faint); }
+.search-box:focus-within { border-color: var(--accent); box-shadow: var(--focus-ring); }
+.search-ico { color: var(--text-faint); }
+.search-box .search-input { border: none; background: transparent; flex: 1; padding: 6px 0; }
+.search-box .search-input:focus { box-shadow: none; }
+
+.field { display: flex; align-items: center; gap: 14px; margin-bottom: 13px; flex-wrap: wrap; }
+.field > label { width: 118px; flex: none; color: var(--text-dim); }
+.field .ctl { flex: 1; min-width: 0; display: flex; }
+.field .ctl > * { flex: 1; }
+/* A hint wraps onto its own line under the control. Left inline it competes
+   with the control for the row and, in a narrow column, wins outright - the
+   control collapses to zero width and the hint is drawn over it. */
+.field .hint {
+  flex: 1 1 100%; margin-left: 132px;
+  color: var(--text-faint); font-size: 12px;
+}
+/* A standalone explanatory / status line inside a settings section (not tied to
+   one field): the Web-service page uses it for "currently listening on …" and
+   for a failed rebind. */
+.settings-note {
+  font-size: 12px; color: var(--text-dim);
+  margin: 4px 0 12px;
+}
+.settings-note.dim { color: var(--text-faint); }
+.settings-note.err { color: var(--err); }
+/* The short paragraph at the top of a section. */
+.field-hint {
+  font-size: 12px; color: var(--text-faint);
+  margin: -2px 0 12px; line-height: 1.5;
+}
+
+.section-title {
+  font-size: 13px; font-weight: 600;
+  margin: 0 0 14px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+}
+
+.badge {
+  display: inline-block; min-width: 18px; text-align: center; font-size: 11px;
+  padding: 0 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--panel-3); color: var(--text-dim);
+}
+.spinner {
+  display: inline-block; width: 14px; height: 14px;
+  border: 2px solid var(--border-strong); border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.progress {
+  height: 8px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel); overflow: hidden;
+}
+.progress-bar { height: 100%; background: var(--accent); transition: width .2s ease; }
+.empty-state {
+  padding: 28px 20px; text-align: center; color: var(--text-dim);
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+}
+.empty-hint { font-size: 13px; }
+
+.row { display: flex; align-items: center; gap: 8px; }
+.grow { flex: 1; }
+.dim { color: var(--text-dim); }
+.dot-sep { color: var(--text-faint); }
+
+/* ============================ overlays ============================ */
+/* ---- password gate (remote access) ----
+   Plain HTML drawn before the wasm UI mounts: it has to be able to block the
+   page before any app code runs, and it is the first thing a remote user sees. */
+.auth-gate {
+  position: fixed; inset: 0;
+  z-index: 9999;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--bg);
+}
+.auth-gate[hidden] { display: none; }
+.auth-box {
+  display: flex; flex-direction: column; gap: 10px;
+  min-width: 260px;
+  padding: 22px 24px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--pop);
+}
+.auth-title { font-size: 16px; font-weight: 600; }
+.auth-sub { font-size: 12.5px; color: var(--text-dim); }
+.auth-input {
+  font-family: var(--font); font-size: 13px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  outline: none;
+}
+.auth-input:focus { border-color: var(--accent); box-shadow: var(--focus-ring); }
+.auth-btn {
+  font-family: var(--font); font-size: 13px;
+  padding: 7px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+.auth-btn:disabled { opacity: .6; cursor: default; }
+.auth-error { font-size: 12px; color: var(--err); }
+
+.overlay-layer { position: fixed; inset: 0; pointer-events: none; }
+
+/* ---- right-click menu ----
+   The browser's own menu is suppressed by the DOM adapters; this replaces it
+   with only the actions that actually apply to what was clicked. Position comes
+   from the pointer (inline left/top), so the menu appears where the click was,
+   not under some control. */
+/* No backdrop: the menu closes on an outside press (bind_outside_click), which
+   leaves the press itself intact so right-clicking another target opens ITS
+   menu. A full-screen overlay would eat that second right-click. */
+.ctx-menu {
+  position: fixed;
+  z-index: 61;
+  min-width: 168px; max-width: 260px;
+  padding: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--pop);
+  pointer-events: auto;
+  display: flex; flex-direction: column;
+  animation: anim-pop .1s ease-out;
+  /* The menu itself must never become part of a selection: pressing an item is
+     a press outside the copied text, and a drag across the labels would leave a
+     stray selection behind after the menu closes. */
+  user-select: none;
+}
+.ctx-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px; color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ctx-item .fa { width: 13px; font-size: 11.5px; opacity: .75; }
+.ctx-item:hover { background: var(--hover); }
+.ctx-item.danger { color: var(--err); }
+.ctx-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+.modal-back {
+  position: fixed; inset: 0;
+  background: rgba(0, 0, 0, .35);
+  display: flex; align-items: center; justify-content: center;
+  pointer-events: auto;
+}
+.modal-box {
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: var(--pop);
+  padding: 16px 18px;
+  min-width: 360px; max-width: 560px;
+}
+.modal-title { font-weight: 600; font-size: 14px; margin-bottom: 10px; }
+.modal-body { margin-bottom: 14px; }
+.modal-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.toast {
+  position: fixed; left: 50%; bottom: 28px;
+  transform: translateX(-50%);
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--pop);
+  padding: 7px 16px;
+  font-size: 12.5px;
+  pointer-events: auto;
+}
+.menu {
+  position: absolute;
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--pop);
+  min-width: 150px;
+  pointer-events: auto;
+}
+.menu-item { padding: 6px 12px; cursor: pointer; font-size: 13px; }
+.menu-item:hover { background: var(--sel); }
+
+/* The agent's checklist: the ONLY floating progress panel. The plan is a
+   document (.flashsight/plans/<sid>.md), so there is no plan float any more. */
+.todo-float {
+  position: absolute;
+  right: 14px; top: 14px;
+  width: 250px; max-height: 55%;
+  overflow: auto;
+  z-index: 5;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  box-shadow: var(--pop);
+  padding: 10px 12px;
+}
+.todo-progress { font-family: var(--mono); font-size: 11px; }
+.plan-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.plan-head .plan-title { flex: 1; margin-bottom: 0; }
+.plan-head .icon-btn { width: 20px; height: 20px; font-size: 12px; }
+.plan-empty { font-size: 12.5px; }
+.plan-title { font-weight: 600; font-size: 12.5px; color: var(--text-dim); margin-bottom: 6px; }
+.plan-step { display: flex; gap: 8px; padding: 3px 0; font-size: 13px; align-items: center; }
+.plan-text { flex: 1; min-width: 0; }
+/* Status marker: the checklist exists to show PROGRESS, so the state has to be
+   visible at a glance, not only by reading the text.
+
+   The marker sits at the TOP-LEFT of the row (`align-items: flex-start` on the
+   row, a small line-height offset on the icon) because a two-line task put a
+   vertically-centred check next to the second line, which read as belonging to
+   that line. The app already colour-codes done items, so the text keeps normal
+   decoration - a strikethrough on top of the dim colour was just noise. */
+.plan-step { align-items: flex-start; }
+.plan-status {
+  width: 16px; flex: none; text-align: center;
+  font-size: 11px; line-height: 1.55;
+  color: var(--text-faint);
+}
+.plan-step.st-done .plan-status { color: var(--ok, #3fb950); }
+.plan-step.st-done .plan-text { color: var(--text-dim); }
+
+/* scrollbars (desktop-ish, subtle) */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 6px;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--text-faint); background-clip: padding-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ============================ coding plans ============================
+   The connection cards are the first thing on the New page. They follow the
+   project-card language (panel surface, hairline accent, colour-only hover)
+   but are narrower: a plan is an identity + quotas + two actions. */
+.plan-section { flex: none; margin: 18px 18px 2px; display: flex; flex-direction: column; gap: 12px; }
+.plan-section-head { display: flex; align-items: flex-start; gap: 10px; padding: 0 2px; }
+.plan-title-box { min-width: 0; }
+.plan-section-title { font-size: 15px; font-weight: 600; line-height: 1.35; }
+.plan-section-sub { font-size: 12px; margin-top: 2px; }
+.plan-section-sub.dim { max-width: 720px; }
+.plan-loading { font-size: 11.5px; align-self: center; }
+.plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 12px;
+}
+.plan-tile {
+  position: relative;
+  display: flex; flex-direction: column; gap: 9px;
+  padding: 13px 15px 12px 17px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  background: var(--panel-2);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color .14s ease, box-shadow .14s ease;
+}
+/* A connected plan is a wide SUMMARY card: identity on the left, quota bars in
+   the middle, reset/actions on the right. Keeping it out of the 3-up catalog
+   row also stops "connected" from stretching every unconnected card to its
+   height (a wall of empty space). */
+.plan-tile.connected {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(0, 2.2fr) auto;
+  grid-template-areas:
+    "head bars reset"
+    "plan bars foot";
+  align-items: center;
+  gap: 8px 24px;
+  padding: 15px 18px 14px 20px;
+}
+.plan-tile::before {
+  content: "";
+  position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity .14s ease;
+}
+.plan-tile:hover { border-color: var(--border-strong); box-shadow: var(--shadow-2); }
+.plan-tile:hover::before { opacity: .55; }
+.plan-tile.connected {
+  cursor: default;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+}
+.plan-tile.connected::before { opacity: .9; }
+.plan-tile-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.plan-tile-top > .badge, .plan-tile-top > .plan-off { margin-left: auto; flex: none; }
+.plan-tile.connected .plan-tile-top { grid-area: head; align-self: end; }
+.plan-tile.connected .plan-plan-line { grid-area: plan; align-self: start; }
+.plan-tile.connected .plan-bars {
+  grid-area: bars;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 9px 20px;
+}
+.plan-tile.connected > .plan-quota-note { grid-area: bars; }
+.plan-tile.connected .plan-reset { grid-area: reset; align-self: start; }
+.plan-tile.connected .plan-tile-foot { grid-area: foot; align-self: end; }
+.plan-mark {
+  flex: none;
+  width: 34px; height: 34px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700; font-size: 13px;
+}
+.plan-tile-names { min-width: 0; flex: 1; }
+.plan-tile-name {
+  font-size: 14px; font-weight: 600; line-height: 1.3;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plan-tile-kind { font-size: 11.5px; margin-top: 1px; }
+.plan-off { font-size: 11.5px; flex: none; }
+.plan-tile-hint { font-size: 11.5px; line-height: 1.45; min-height: 32px; }
+.plan-tile-foot { display: flex; gap: 6px; justify-content: flex-end; align-items: center; margin-top: auto; padding-top: 2px; }
+@media (max-width: 980px) {
+  .plan-tile.connected {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "head" "plan" "bars" "reset" "foot";
+    gap: 9px;
+  }
+  .plan-tile.connected .plan-tile-foot { justify-content: flex-start; }
+}
+.plan-plan-line { display: flex; align-items: baseline; gap: 6px; font-size: 12px; min-width: 0; }
+.plan-plan-line .plan-label { font-size: 11px; flex: none; }
+.plan-plan-line .plan-value {
+  font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plan-bars { display: flex; flex-direction: column; gap: 7px; }
+.pq { display: flex; flex-direction: column; gap: 3px; }
+.pq-line { display: flex; align-items: baseline; gap: 6px; font-size: 11px; min-width: 0; }
+.pq-key { color: var(--text-dim); flex: none; }
+.pq-val { font-family: var(--mono); flex: none; }
+.pq-reset { margin-left: auto; font-size: 10.5px; white-space: nowrap; }
+.pq-track {
+  height: 5px; border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.pq-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2, var(--accent)));
+  transition: width .35s ease;
+}
+.pq-fill.empty { background: var(--err, #d15b5b); }
+.plan-quota-note { font-size: 11px; line-height: 1.45; }
+.plan-reset {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+.plan-reset-badge { font-size: 11.5px; color: var(--warn, #d9a441); flex: 1; }
+.plan-empty {
+  font-size: 12px;
+  padding: 18px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  grid-column: 1 / -1;
+}
+.plan-modal {
+  width: min(560px, 92vw);
+  margin: 18vh auto 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  box-shadow: var(--pop);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.plan-modal-title { font-size: 14px; color: var(--text); }
+.plan-url { width: 100%; font-family: var(--mono); font-size: 11.5px; }
+.plan-status { font-size: 12px; }
+.plan-status.err { color: var(--err, #d15b5b); }
+.plan-modal-acts { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+
+/* Container queries are the right tool for the project card, transcript and
+   composer (their width changes with the side panel / rail), but older
+   WebKitGTK and Firefox do not implement them. Fall back to viewport
+   breakpoints so the UI still has a usable narrow layout instead of leaving
+   the wide layout stuck on a small screen. Modern engines take @container. */
+@supports not (container-type: inline-size) {
+  @media (max-width: 900px) {
+    .proj-right:not(.open) .proj-sessions { display: none; }
+    .proj-right .prh-toggle { display: inline; }
+    .proj-right-head { cursor: pointer; }
+    .proj-right-head:hover { background: var(--hover); color: var(--text); }
+    .proj-right .proj-sessions { max-height: none; overflow: visible; }
+    .history-inner { max-width: calc(100% - 20px); }
+    .session-center .composer { max-width: calc(100% - 64px); }
+    .session-center .steer-queue { max-width: calc(100% - 64px); }
+  }
+  @media (max-width: 760px) {
+    .ct-left .it-btn .it-label { display: none; }
+    .ct-left .it-btn { padding-left: 6px; padding-right: 6px; }
+  }
+  @media (max-width: 700px) {
+    .composer-tools { gap: 3px; row-gap: 6px; }
+    .it-btn { padding-left: 5px; padding-right: 5px; }
+    .it-btn .it-label { display: none; }
+    .composer-tools .select { max-width: 78px; }
+    .model-pick-btn { max-width: 120px; padding: 0 6px; }
+    .interrupt-bar .ib-text, .interrupt-bar .ib-reason { display: none; }
+  }
+}

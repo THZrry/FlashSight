@@ -1421,15 +1421,20 @@ FsResult FsApi::session_list(const std::string& pid) {
     if (!m.is_object()) continue;
     std::string sid = jsonutil::get<std::string>(m, "sid", "");
     if (sid.empty()) continue;
-    m["running"] = agent_host_ && agent_host_->is_running(sid);
+    // ONE host-lock round trip for the three live facts. This used to be three
+    // separate calls per session, and this list is refreshed every 800 ms while
+    // anything runs - three lock acquisitions per session per refresh, against a
+    // lock a running turn also takes.
+    AgentHost::LiveStatus live;
+    if (agent_host_) live = agent_host_->live_status(sid);
+    m["running"] = live.running;
     // "busy" is not enough for the status dot: the UI distinguishes running,
     // waiting-for-approval, failed and done. Loop state is live; lastError is
     // filled by list_sessions, which already reads each full.json.
-    m["loopState"] = agent_host_ ? agent_host_->loop_state(sid) : "idle";
+    m["loopState"] = live.loop_state;
     // An auto-continue round is background work: the session must show the
     // purple dot even when no user message triggered it.
-    int auto_round = agent_host_ ? agent_host_->auto_round(sid) : 0;
-    if (auto_round > 0) m["autoRound"] = auto_round;
+    if (live.auto_round > 0) m["autoRound"] = live.auto_round;
     // Background activity: a terminal that is still running (and that the user
     // has NOT closed the tab for) means work can still appear in this session
     // even though no turn is in flight. The status dot uses this to show a

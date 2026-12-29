@@ -3282,68 +3282,122 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .about-page .about-tp { font-size: 13.5px; }
 .about-page .about-tp th { padding: 9px 14px 9px 0; }
 .about-page .about-tp td { padding: 8px 14px 8px 0; }
-/* ---- 外观：调色板选择 + 字号步进 ---- */
-/* ---- 外观：风格（classic/material/modern）+ 调色板 + 字号步进 ---- */
-.style-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 10px;
-  margin-bottom: 12px;
+/* ---- 外观：风格列表（可滚动，最多显示 4 项）---- */
+.style-list {
+  display: flex; flex-direction: column;
+  gap: 8px;
+  max-height: 268px;
+  overflow-y: auto;
+  margin-bottom: 14px;
+  padding-right: 4px;
 }
-.style-card {
-  padding: 12px 14px;
+.style-item {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 14px;
   border: var(--border-w, 1px) solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-2);
   cursor: pointer;
   transition: border-color .12s ease, box-shadow .12s ease;
 }
-.style-card:hover { border-color: var(--border-strong); }
-.style-card.active {
+.style-item:hover { border-color: var(--border-strong); }
+.style-item.active {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
-.style-name { font-weight: 600; font-size: 13px; margin-bottom: 3px; }
-.style-note { font-size: 12px; line-height: 1.45; }
-.palette-row {
-  display: flex; flex-wrap: wrap; gap: 10px;
+/* the icon is a round thumbnail; a style defines its own glyph in CSS */
+.style-icon {
+  flex: none; width: 34px; height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--panel-3);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 15px; color: var(--text-dim);
+}
+.style-body { min-width: 0; flex: 1; }
+.style-head { display: flex; align-items: baseline; gap: 8px; }
+.style-name { font-weight: 600; font-size: 13.5px; }
+.style-from { font-size: 11.5px; color: var(--text-faint); }
+.style-note { font-size: 12px; line-height: 1.45; margin-top: 2px; }
+
+/* ---- 外观：极坐标色盘 ----
+   The wheel is pure CSS: a conic gradient for the hue around the circle and a
+   radial gradient that darkens toward the centre (the design: "朝外的扩展是
+   从暗色变亮"). No canvas/SVG node is needed, so it renders identically on
+   all four DOM adapters. */
+.style-chooser {
+  display: flex; align-items: flex-start; gap: 22px;
   margin-bottom: 18px;
 }
-.palette-swatch {
-  display: flex; align-items: center; gap: 8px;
-  padding: 7px 12px 7px 9px;
-  border: var(--border-w, 1px) solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel-2);
-  cursor: pointer;
-  font-size: 12.5px;
-  transition: border-color .12s ease, box-shadow .12s ease;
-}
-.palette-swatch:hover { border-color: var(--border-strong); }
-.palette-swatch.active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-  font-weight: 600;
-}
-/* the dot previews the palette's accent. It reads the SAME literal the live
-   accent does (--accent-* in tokens.css), so the two can never disagree and
-   the dot follows the mode (light/dark) on its own. */
-.palette-dot {
-  width: 15px; height: 15px; flex: none;
+.color-wheel {
+  position: relative;
+  flex: none;
+  width: 210px; height: 210px;
   border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12);
+  cursor: pointer;
 }
-.palette-preview-default { background: var(--accent-default); }
-.palette-preview-slate   { background: var(--accent-slate); }
-.palette-preview-forest  { background: var(--accent-forest); }
-.palette-preview-plum    { background: var(--accent-plum); }
-.palette-preview-amber   { background: var(--accent-amber); }
-.palette-preview-teal    { background: var(--accent-teal); }
-.palette-preview-rose    { background: var(--accent-rose); }
-.palette-preview-indigo  { background: var(--accent-indigo); }
-.palette-preview-sand    { background: var(--accent-sand); }
-.palette-preview-mono    { background: var(--accent-mono); }
-.palette-preview-system  { background: var(--accent-system); }
+.color-wheel-inner {
+  position: absolute; inset: 26px;
+  border-radius: 50%;
+  background:
+    /* the radius is LIGHTNESS: dark in the middle, the pure hue at the rim
+       ("朝外的扩展是从暗色变亮"). */
+    radial-gradient(circle at 50% 50%,
+      rgba(0, 0, 0, .82) 0%,
+      rgba(0, 0, 0, .55) 34%,
+      rgba(0, 0, 0, .18) 62%,
+      rgba(0, 0, 0, 0) 78%),
+    conic-gradient(from 0deg,
+      #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+}
+.color-wheel-inner::after {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+/* the outer ring holds the presets, one segment each */
+.color-wheel-ring {
+  position: absolute; inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg,
+    #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+  -webkit-mask: radial-gradient(circle at 50% 50%,
+    transparent 0 74%, #000 74% 100%);
+  mask: radial-gradient(circle at 50% 50%,
+    transparent 0 74%, #000 74% 100%);
+}
+.color-wheel-dot {
+  position: absolute;
+  width: 14px; height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  border: 2px solid var(--panel-2);
+  box-shadow: 0 0 0 1px var(--border-strong);
+  pointer-events: none;
+}
+.color-panel { flex: 1; min-width: 0; }
+.color-follow {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 0;
+  cursor: pointer;
+}
+.color-follow-dot {
+  flex: none; width: 26px; height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--panel-3);
+}
+.color-follow.active .color-follow-dot {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.color-follow-label { font-size: 13px; }
+.color-mode-title {
+  font-size: 15px; font-weight: 600;
+  margin: 14px 0 8px;
+}
+.color-mode-row { display: flex; align-items: center; gap: 14px; }
 
 /* a value with -/+ buttons: for settings with a sane range and a natural step */
 .stepper { display: flex; align-items: center; gap: 8px; }

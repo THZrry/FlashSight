@@ -438,14 +438,24 @@ ContextInput AgentHost::seed_for(const std::string& owner) {
   return ContextInput();
 }
 
-AgentLoop& AgentHost::loop_for(const std::string& sid, bool auto_mode,
-                               const std::string& permission) {
-  auto it = loops_.find(sid);
-  if (it != loops_.end()) {
-    it->second->set_permission(permission);
-    it->second->set_auto_mode(auto_mode);
-    return *it->second;
+AgentLoop* AgentHost::ensure_loop(const std::string& sid, bool auto_mode,
+                                  const std::string& permission) {
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    auto it = loops_.find(sid);
+    if (it != loops_.end()) return it->second.get();
   }
+  // MISS: build the loop with NO host lock held.
+  //
+  // Construction reads the session head from disk (load_head) and the project
+  // settings, then wires a dozen lambdas. It used to run under the host lock,
+  // so the FIRST send of a session blocked is_running / loop_state / auto_round
+  // - which is what `session.list` enrichment calls per session - for a disk
+  // read plus the construction. That is the "一个会话正在启动，其他会话列表加载
+  // 不出来" window.
+  //
+  // `loops_` is only ever inserted into, never erased, so a pointer to a loop
+  // stays valid for the life of the host.
   AgentLoop::Options opts;
   opts.sid = sid;
   opts.permission = permission;
@@ -650,9 +660,22 @@ AgentLoop& AgentHost::loop_for(const std::string& sid, bool auto_mode,
     return tools_.invoke(ctx, name, args);
   };
   loop->runtime_state = [this, sid]() { return collect_runtime(sid); };
-  AgentLoop& ref = *loop;
-  loops_[sid] = std::move(loop);
+  AgentLoop* ref = loop.get();
+  {
+    std::lock_guard<std::recursive_mutex> host_lock(lock());
+    auto again = loops_.find(sid);
+    if (again != loops_.end()) return again->second.get();  // lost the race
+    loops_[sid] = std::move(loop);
+  }
   return ref;
+}
+
+AgentLoop& AgentHost::loop_for(const std::string& sid, bool auto_mode,
+                               const std::string& permission) {
+  AgentLoop* loop = ensure_loop(sid, auto_mode, permission);
+  loop->set_permission(permission);
+  loop->set_auto_mode(auto_mode);
+  return *loop;
 }
 
 // ---------------------------------------------------------------------------
@@ -1473,6 +1496,10 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       std::map<int, std::string> sub_of;   // todo id -> subagent id
       std::set<int> launched;
       std::vector<Json> results;
+      // The MODEL's call that asked for this graph: every worker is a child of
+      // that one tool row in the work log. It was dropped here, so the workers
+      // had no parentCallId and emit_steps never nested anything.
+      const std::string call_id = jsonutil::get<std::string>(args, "callId", "");
       auto launch_ready = [&](bool first_only) -> int {
         std::vector<int> wave;
         for (size_t i = 0; i < items.size(); ++i) {
@@ -1502,7 +1529,8 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
           // panel showed "research" for work that edits files.
           FsResult sr = subagent_spawn(
               sid, "step", task, std::string(), 1, timeout, &sub_id,
-              Json{{"step", task}, {"todoId", todo_id}}, "emitSteps");
+              Json{{"step", task}, {"todoId", todo_id}, {"callId", call_id}},
+              "emitSteps");
           if (!sr.ok()) {
             results.push_back(Json{{"todoId", todo_id},
                                    {"status", "failed"},
@@ -1534,7 +1562,7 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
       {
         std::lock_guard<std::mutex> lk(step_driver_mu_);
         step_drivers_.push_back(std::thread([this, items, task_of, timeout,
-                                            sid, launched, sub_of]() mutable {
+                                            sid, launched, sub_of, call_id]() mutable {
           for (;;) {
             if (shutting_down_.load()) return;
             bool any_running = false;
@@ -1576,7 +1604,8 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
                 std::string sub_id;
                 FsResult sr = subagent_spawn(
                     sid, "step", task, std::string(), 1, timeout, &sub_id,
-                    Json{{"step", task}, {"todoId", todo_id}}, "emitSteps");
+                    Json{{"step", task}, {"todoId", todo_id}, {"callId", call_id}},
+                    "emitSteps");
                 if (!sr.ok()) { launched.insert(todo_id); continue; }
                 {
                   std::lock_guard<std::recursive_mutex> host_lock(lock());
@@ -2004,9 +2033,11 @@ FsResult AgentHost::send(const std::string& sid, const std::string& text,
   // Declared OUTSIDE the lock block: the claim is released when THIS function
   // returns, not when the lock scope ends. See TurnClaim at the top of the file.
   TurnClaim claim;
+  // Creating the loop reads the session head from disk; it must not happen
+  // under the host lock (see ensure_loop).
+  loop = ensure_loop(sid, auto_mode, permission);
   {
     std::lock_guard<std::recursive_mutex> host_lock(lock());
-    loop = &loop_for(sid, auto_mode, permission);
     was_parked = loop->parked();
     if (!model.empty()) loop->set_model(model);
     // Always set it (empty clears): switching from a provider-qualified pick to a
@@ -2526,6 +2557,12 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     const SubagentRecord* self = subagents_.find(id);
     if (self) parent_agent = self->parent_sid;
   }
+  // A TOP-LEVEL spawn's parent_sid is the SESSION, not an agent. The UI turns
+  // parentId into the key `sub:<id>`, and there is no such row for a session -
+  // so the row was marked nested against a key that never resolves, which also
+  // disqualified it from `by_call` and dropped every agent nested under it.
+  // Agent ids are minted as `sub_<n>` (subagent.cpp:117), session ids as `s_`.
+  if (parent_agent.rfind("sub_", 0) != 0) parent_agent.clear();
   // Emitted WITHOUT the host lock: deps_.event is the UI/event sink, and
   // delivering it under the lock made every spawn hold the mutex across an
   // arbitrary callback.
@@ -2615,16 +2652,29 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     // network problem) from "the code did not compile". The error code and
     // message are therefore part of the summary, not just of the record.
     std::string summary;
+    // A run that finished WITHOUT A SUMMARY produced nothing for the parent:
+    // the summary IS the deliverable of a delegation. It used to be replaced by
+    // the placeholder text below and then treated as a success, so a subagent
+    // that never answered still ticked its checklist item - the todo said done
+    // while nothing had been done. An empty result is a failure.
+    bool empty_result = false;
     if (rr.ok()) {
       summary = jsonutil::get<std::string>(out, "summary", "");
-      if (summary.empty()) summary = "subagent finished without a summary";
+      // `noReport` is set by the runner when the agent finished without a final
+      // report: such a run produced nothing for the parent, and the checklist
+      // item it was asked to do must NOT be ticked.
+      if (jsonutil::get<bool>(out, "noReport", false)) empty_result = true;
+      if (summary.empty()) {
+        empty_result = true;
+        summary = "subagent finished without a summary";
+      }
     } else {
       std::string why = rr.message.empty() ? std::string("unknown error") : rr.message;
       summary = "子代理失败（错误码 " + std::to_string(static_cast<int>(rr.code)) +
                 "）：" + why +
                 "\n这是这一步的结果，主代理需要知道它没有完成。";
     }
-    const bool failed = !rr.ok();
+    const bool failed = !rr.ok() || empty_result;
     Json full = out.contains("full") ? out["full"] : Json::object();
     // The completion path mutates host state (subagent records, the step map) and
     // runs a todo_op, all of which the UI thread reads concurrently. Doing it
@@ -3028,6 +3078,11 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
     // work was not done" and redoes it. Say what actually happened instead.
     summary = "subagent ended without a final report; its work transcript is in "
               "the record";
+    // ...but the caller must still KNOW there was no report: a delegation whose
+    // deliverable is its summary produced nothing, and the checklist item it
+    // was asked to do must not be ticked. The text above is a message for the
+    // parent, not evidence that work happened.
+    if (out) (*out)["noReport"] = true;
   }
   Json full = Json::object();
   full["transcript"] = loop.last_messages();
@@ -3101,7 +3156,9 @@ FsResult AgentHost::subagent_follow_up(const std::string& id, const std::string&
   seed.sid = route;
   emit("subagent.started", Json{{"sid", route}, {"id", id}, {"kind", kind},
                                 {"task", text}, {"followUp", true},
-                                {"parentId", parent}});
+                                {"parentId",
+                                 parent.rfind("sub_", 0) == 0 ? parent
+                                                              : std::string()}});
 
   Json req = Json::object();
   req["id"] = id;
@@ -3180,7 +3237,9 @@ FsResult AgentHost::subagent_follow_up(const std::string& id, const std::string&
   notify_subagent_waiters();
   emit("subagent.done", Json{{"sid", route}, {"id", id}, {"kind", kind},
                              {"summary", summary}, {"followUp", true},
-                             {"parentId", parent}});
+                             {"parentId",
+                              parent.rfind("sub_", 0) == 0 ? parent
+                                                           : std::string()}});
   if (!rr.ok()) return rr;
   return FsResult::success(Json{{"id", id}, {"summary", summary}});
 }
@@ -3335,6 +3394,23 @@ int AgentHost::auto_round(const std::string& sid) const {  std::lock_guard<std::
   auto it = loops_.find(sid);
   if (it == loops_.end() || !it->second) return 0;
   return it->second->auto_round();
+}
+
+AgentHost::LiveStatus AgentHost::live_status(const std::string& sid) const {
+  LiveStatus st;
+  std::lock_guard<std::recursive_mutex> host_lock(lock());
+  auto it = loops_.find(sid);
+  if (it == loops_.end() || !it->second) return st;
+  AgentLoop* loop = it->second.get();
+  st.running = loop->turn_active();
+  st.auto_round = loop->auto_round();
+  // Same precedence as loop_state(): a suspend request and a parked turn both
+  // report "suspended" regardless of state_, and a loop with no turn in flight
+  // reports "idle" whatever state_ was left at.
+  if (loop->suspend_requested() || loop->parked()) st.loop_state = "suspended";
+  else if (!st.running) st.loop_state = "idle";
+  else st.loop_state = loop_state_str(loop->state());
+  return st;
 }
 
 bool AgentHost::any_running() const {

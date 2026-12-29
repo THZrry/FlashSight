@@ -43,10 +43,14 @@ bool SessionManager::valid_sid(const std::string& sid) const {
 }
 
 ProjectStore SessionManager::project_store_of(const std::string& sid) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
-  auto it = sid_pid_.find(sid);
-  if (it != sid_pid_.end()) {
-    Json j = proj_->registry().get(it->second);
+  std::string pid;
+  {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    auto it = sid_pid_.find(sid);
+    if (it != sid_pid_.end()) pid = it->second;
+  }
+  if (!pid.empty()) {
+    Json j = proj_->registry().get(pid);
     if (j.is_object() && j.contains("path") && j["path"].is_string()) {
       return ProjectStore::of(std::string(j["path"].get<std::string>()));
     }
@@ -54,6 +58,11 @@ ProjectStore SessionManager::project_store_of(const std::string& sid) const {
   // Not in the in-memory map (server restart, or a session this process never
   // opened): search the project registry for the one holding this sid. Without
   // this, session.get/send on an older session fails with "not found".
+  //
+  // THE SCAN RUNS OUTSIDE mu_. It is one directory stat per project, and it used
+  // to run under the manager lock: the first lookup of a session after a restart
+  // (exactly when a session is being opened) stalled every other session's
+  // listing and every model read behind it.
   Json all = proj_->registry().list();
   if (all.is_array()) {
     for (size_t i = 0; i < all.size(); ++i) {
@@ -62,6 +71,7 @@ ProjectStore SessionManager::project_store_of(const std::string& sid) const {
       ProjectStore ps = ProjectStore::of(ghc::filesystem::path(path));
       SessionFileStore store(ps);
       if (store.full_exists(sid)) {
+        std::lock_guard<std::recursive_mutex> lk(mu_);
         sid_pid_[sid] = jsonutil::get<std::string>(all[i], "pid", "");
         return ps;
       }
@@ -71,8 +81,14 @@ ProjectStore SessionManager::project_store_of(const std::string& sid) const {
   return ProjectStore::of(ghc::filesystem::path());
 }
 
-SessionFileStore SessionManager::make_store(const std::string& sid) const {
+std::shared_ptr<std::mutex> SessionManager::session_io_mu(const std::string& sid) const {
   std::lock_guard<std::recursive_mutex> lk(mu_);
+  std::shared_ptr<std::mutex>& m = session_io_[sid];
+  if (!m) m = std::make_shared<std::mutex>();
+  return m;
+}
+
+SessionFileStore SessionManager::make_store(const std::string& sid) const {
   return SessionFileStore(project_store_of(sid));
 }
 
@@ -108,7 +124,9 @@ FsResult SessionManager::load_head(const std::string& sid, Json* out) const {
 }
 
 FsResult SessionManager::new_session(const std::string& pid, const std::string& cwd) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
+  // NO LOCK ACROSS THE CREATION: gen_sid_for stats the project directory and
+  // store.create() makes directories and writes the first full.json. Both are
+  // disk IO; only the sid->pid registration below needs mu_.
   Json p = proj_->registry().get(pid);
   if (!p.is_object() || !p.contains("path") || !p["path"].is_string()) {
     return FsResult::error(ErrCode::kNotFound, "project not found: " + pid);
@@ -159,20 +177,30 @@ FsResult SessionManager::new_session(const std::string& pid, const std::string& 
   Json ss = default_session_settings(defaults);
   ProjectStore ps = ProjectStore::of(ghc::filesystem::path(path));
   SessionFileStore store(ps);
+  // The directory creation and the first full.json write run OUTSIDE mu_: they
+  // are disk IO, and holding the manager lock across them made every other
+  // session's listing and read wait for this one's filesystem.
   FsResult r = store.create(sid, meta, ss);
   if (!r.ok()) return r;
-  sid_pid_[sid] = pid;
+  {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    sid_pid_[sid] = pid;
+  }
   proj_->registry().set_last_session(path, sid);
   return FsResult::success(Json{{"sid", sid}, {"pid", pid}, {"cwd", meta["cwd"]}});
 }
 
 FsResult SessionManager::open_session(const std::string& sid) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
+  // The transcript parse (every shard) runs OUTSIDE mu_. Only the sid->pid
+  // registration and the lastSession write are locked.
   Json full;
   FsResult r = load_full_checked(sid, &full);
   if (!r.ok()) return r;
   std::string pid = jsonutil::get<std::string>(full["meta"], "pid", "");
-  sid_pid_[sid] = pid;
+  {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    sid_pid_[sid] = pid;
+  }
   std::string path;
   Json p = proj_->registry().get(pid);
   if (p.is_object() && p.contains("path") && p["path"].is_string()) {
@@ -183,7 +211,6 @@ FsResult SessionManager::open_session(const std::string& sid) {
 }
 
 FsResult SessionManager::get_session(const std::string& sid) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   Json full;
   FsResult r = load_full_checked(sid, &full);
   if (!r.ok()) return r;
@@ -191,13 +218,19 @@ FsResult SessionManager::get_session(const std::string& sid) const {
 }
 
 FsResult SessionManager::list_sessions(const std::string& pid) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
+  // NO LOCK ACROSS THE DIRECTORY WALK OR THE HEAD READS.
+  //
+  // This used to run entirely under mu_: a directory scan plus one full.json
+  // read+parse per session. With 30 sessions in a project, listing it held the
+  // manager lock for the whole walk, so every other session's append_turn,
+  // load_head and the model list queued behind it - and the walk is exactly what
+  // runs when a session is being opened (the sidebar refresh).
   Json p = proj_->registry().get(pid);
   if (!p.is_object() || !p.contains("path") || !p["path"].is_string()) {
     return FsResult::error(ErrCode::kNotFound, "project not found: " + pid);
   }
-  ghc::filesystem::path sessions =
-      ProjectStore::of(ghc::filesystem::path(p["path"].get<std::string>())).sessions_dir;
+  ghc::filesystem::path project_path(p["path"].get<std::string>());
+  ghc::filesystem::path sessions = ProjectStore::of(project_path).sessions_dir;
   std::vector<std::string> sids;
   std::error_code ec;
   if (ghc::filesystem::exists(sessions, ec)) {
@@ -213,8 +246,7 @@ FsResult SessionManager::list_sessions(const std::string& pid) const {
   // Read through the project store directly: make_store(sid) resolves via the
   // in-memory sid->pid map, which is empty after a restart (and for sessions
   // this process never opened), so those sessions would silently disappear.
-  SessionFileStore store(
-      ProjectStore::of(ghc::filesystem::path(p["path"].get<std::string>())));
+  SessionFileStore store(ProjectStore::of(project_path));
   Json arr = Json::array();
   for (auto& sid : sids) {
     // META ONLY. `load_full` parses the entire transcript (with the sharded
@@ -226,6 +258,14 @@ FsResult SessionManager::list_sessions(const std::string& pid) const {
     Json meta;
     FsResult rr = store.load_head(sid, &j);
     if (!rr.ok()) continue;
+    // Remember sid->pid while we already know it. Without this the caller's
+    // per-session enrichment (full_mtime_ms -> pid_of) misses the map and parses
+    // the WHOLE transcript of every listed session just to read meta.pid - a
+    // sidebar refresh after a restart did that once per session.
+    {
+      std::lock_guard<std::recursive_mutex> lk(mu_);
+      sid_pid_[sid] = pid;
+    }
     if (j.contains("meta")) meta = j["meta"];
     // A session's last turn may have failed; the project card shows that as a
     // red status dot. head.json carries the error of the last turn for exactly
@@ -241,7 +281,10 @@ FsResult SessionManager::list_sessions(const std::string& pid) const {
 
 FsResult SessionManager::search(const std::string& query, int max_per_session,
                                 int max_sessions) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
+  // NO LOCK ACROSS THE WALK. This scans every project's session directory and
+  // reads every head plus every matching shard: holding mu_ for that froze the
+  // whole manager (session.list, append_turn, load_head) for the duration of a
+  // search. Nothing here mutates manager state.
   if (query.empty()) return FsResult::success(Json::array());
   if (max_per_session <= 0) max_per_session = 3;
   if (max_sessions <= 0) max_sessions = 40;
@@ -297,7 +340,21 @@ FsResult SessionManager::search(const std::string& query, int max_per_session,
       Json meta = head.contains("meta") ? head["meta"] : Json::object();
       std::string title = jsonutil::get<std::string>(meta, "title", "");
       bool title_match = ilower(title).find(lower) != std::string::npos;
-      int64_t updated = full_mtime_ms(sid);
+      int64_t updated = 0;
+      {
+        // mtime straight from the project store: full_mtime_ms() resolves the
+        // sid through pid_of(), which parses the transcript - inside a search
+        // loop that is a full parse per session on top of the head read.
+        ghc::filesystem::path fj = ProjectStore::of(ghc::filesystem::path(ppath)).full_json(sid);
+        std::error_code mec;
+        if (ghc::filesystem::exists(fj, mec)) {
+          auto ft = ghc::filesystem::last_write_time(fj, mec);
+          if (!mec) {
+            updated = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          ft.time_since_epoch()).count();
+          }
+        }
+      }
       auto push = [&](const char* kind, int64_t turn, const std::string& ex) {
         Json row = Json::object();
         row["sid"] = sid;
@@ -331,10 +388,11 @@ FsResult SessionManager::search(const std::string& query, int max_per_session,
 }
 
 FsResult SessionManager::mark_seen(const std::string& sid, int64_t ms) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (sid.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty sid");
   if (ms <= 0) ms = clock_->now_ms();
   SessionFileStore store = make_store(sid);
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
   if (!store.mark_seen(sid, ms)) {
     return FsResult::error(ErrCode::kIo, "cannot record seen marker");
   }
@@ -345,16 +403,20 @@ FsResult SessionManager::close_session(const std::string& sid) {
   std::lock_guard<std::recursive_mutex> lk(mu_);
   locks_.release_all_for(sid);
   sid_pid_.erase(sid);
+  session_io_.erase(sid);
   return FsResult::success();
 }
 
 FsResult SessionManager::delete_session(const std::string& sid) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (sid.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty sid");
   // Release the lock first: a leftover lock entry would make a future session
   // with the same id look occupied.
-  locks_.release_all_for(sid);
-  sid_pid_.erase(sid);
+  {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    locks_.release_all_for(sid);
+    sid_pid_.erase(sid);
+    session_io_.erase(sid);
+  }
   // Resolve the store from the sid's own project rather than the in-memory map,
   // which is empty for a session this process never opened.
   Json full;
@@ -371,13 +433,24 @@ FsResult SessionManager::delete_session(const std::string& sid) {
 }
 
 FsResult SessionManager::append_turn(const std::string& sid, const Json& turn) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
+  // THE APPEND RUNS OUTSIDE mu_.
+  //
+  // It is a shard read-modify-write plus a head write. Holding the manager lock
+  // across it meant every other session's listing, read and append waited for
+  // this session's disk work - and a turn appends twice (the user turn and the
+  // answer), so during a turn the manager lock was busy for that whole time.
+  //
+  // Serialisation is per SESSION (session_io_mu): two appends to the same
+  // session must not interleave, two different sessions must not block each
+  // other.
+  SessionFileStore store = make_store(sid);
   // Existence check only: full_exists() is one stat. load_full_checked parsed
   // the whole transcript (every shard) just to throw the result away.
-  SessionFileStore store = make_store(sid);
   if (!store.full_exists(sid)) {
     return FsResult::error(ErrCode::kNotFound, "session not found: " + sid);
   }
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
   // Stamp every turn with when it was written. The UI shows "finished at /
   // took 1m 20s" per turn, and that is only knowable if the time is stored with
   // the turn - recomputing it from file mtimes gives one number per session.
@@ -415,35 +488,44 @@ FsResult SessionManager::append_turn(const std::string& sid, const Json& turn) {
 
 FsResult SessionManager::append_system_op(const std::string& sid, const std::string& op,
                                           const Json& detail) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   Json e = Json::object();
   e["t"] = clock_ ? clock_->now_ms() : WallClock().now_ms();
   e["op"] = op;
   e["detail"] = detail;
-  FsResult r = load_full_checked(sid, nullptr);
-  if (!r.ok()) return r;
-  return make_store(sid).append_system_op(sid, e);
+  SessionFileStore store = make_store(sid);
+  if (!store.full_exists(sid)) {
+    return FsResult::error(ErrCode::kNotFound, "session not found: " + sid);
+  }
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
+  return store.append_system_op(sid, e);
 }
 
 void SessionManager::write_live_snapshot(const std::string& sid, const Json& live) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (!valid_sid(sid)) return;
   // runtime.json is the "cache, safe to delete" file, which is the right home for
   // an in-flight turn. It merges rather than replaces so the runtime cache's other
   // fields survive.
+  //
+  // Called every ~2 s while a turn streams. It used to hold mu_ across a
+  // read-modify-write of runtime.json, so a streaming turn kept the manager lock
+  // busy in 2-second pulses.
+  SessionFileStore store = make_store(sid);
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
   Json runtime;
-  if (!make_store(sid).read_runtime(sid, &runtime).ok() || !runtime.is_object()) {
+  if (!store.read_runtime(sid, &runtime).ok() || !runtime.is_object()) {
     runtime = Json::object();
   }
   runtime["live"] = live;
-  make_store(sid).write_runtime(sid, runtime);
+  store.write_runtime(sid, runtime);
 }
 
 Json SessionManager::read_live_snapshot(const std::string& sid) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (!valid_sid(sid)) return Json::object();
+  SessionFileStore store = make_store(sid);
   Json runtime;
-  if (!make_store(sid).read_runtime(sid, &runtime).ok()) return Json::object();
+  if (!store.read_runtime(sid, &runtime).ok()) return Json::object();
   if (!runtime.is_object() || !runtime.contains("live")) return Json::object();
   return runtime["live"];
 }
@@ -455,7 +537,6 @@ Json SessionManager::read_live_snapshot(const std::string& sid) const {
 void SessionManager::write_subagent_record(const std::string& sid,
                                            const std::string& id,
                                            const Json& record) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (!valid_sid(sid) || id.empty()) return;
   std::string pid = pid_of(sid);
   if (pid.empty()) return;
@@ -481,7 +562,6 @@ void SessionManager::write_subagent_record(const std::string& sid,
 
 Json SessionManager::read_subagent_record(const std::string& sid,
                                           const std::string& id) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (!valid_sid(sid) || id.empty()) return Json::object();
   std::string pid = pid_of(sid);
   if (pid.empty()) return Json::object();
@@ -517,7 +597,10 @@ FsResult SessionManager::update_session_settings(const std::string& sid,
   // HEAD ONLY. sessionSettings are not part of the transcript; loading every
   // shard and calling save_full here rewrote the ENTIRE history on every send
   // (model/provider/thinking/permission are all set per turn).
-  return make_store(sid).update_head(sid, [&](Json* full) {
+  SessionFileStore store = make_store(sid);
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
+  return store.update_head(sid, [&](Json* full) {
     if (!full->contains("sessionSettings") || !(*full)["sessionSettings"].is_object()) {
       (*full)["sessionSettings"] = Json::object();
     }
@@ -530,9 +613,11 @@ FsResult SessionManager::update_session_settings(const std::string& sid,
 // 重命名会话：title 存在 meta 里（不是 sessionSettings —— 它是身份的一部分，
 // 不是模型调用的参数），列表页读的就是它。
 FsResult SessionManager::rename_session(const std::string& sid, const std::string& title) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (sid.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty sid");
-  FsResult r = make_store(sid).update_head(sid, [&](Json* full) {
+  SessionFileStore store = make_store(sid);
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
+  FsResult r = store.update_head(sid, [&](Json* full) {
     if (!full->contains("meta") || !(*full)["meta"].is_object()) {
       (*full)["meta"] = Json::object();
     }
@@ -548,16 +633,17 @@ FsResult SessionManager::rename_session(const std::string& sid, const std::strin
 // destroys trust in an editor.
 FsResult SessionManager::rename_session_by_user(const std::string& sid,
                                                 const std::string& title) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   FsResult r = rename_session(sid, title);
   if (!r.ok()) return r;
   return set_meta_flag(sid, Json{{"titleUser", true}});
 }
 
 FsResult SessionManager::set_meta_flag(const std::string& sid, const Json& fields) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (sid.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty sid");
-  return make_store(sid).update_head(sid, [&](Json* full) {
+  SessionFileStore store = make_store(sid);
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
+  return store.update_head(sid, [&](Json* full) {
     if (!full->contains("meta") || !(*full)["meta"].is_object()) {
       (*full)["meta"] = Json::object();
     }
@@ -568,20 +654,16 @@ FsResult SessionManager::set_meta_flag(const std::string& sid, const Json& field
 }
 
 FsResult SessionManager::set_model(const std::string& sid, const std::string& model) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   return update_session_settings(sid, Json{{"model", model}});
 }
 FsResult SessionManager::set_provider(const std::string& sid,
                                       const std::string& provider) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   return update_session_settings(sid, Json{{"provider", provider}});
 }
 FsResult SessionManager::set_thinking(const std::string& sid, const std::string& thinking) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   return update_session_settings(sid, Json{{"thinking", thinking}});
 }
 FsResult SessionManager::set_permission(const std::string& sid, const std::string& perm) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   FilePerm fp;
   if (!file_perm_from_str(perm, &fp)) {
     return FsResult::error(ErrCode::kInvalidArg, "bad filePerm: " + perm);
@@ -591,7 +673,6 @@ FsResult SessionManager::set_permission(const std::string& sid, const std::strin
   return r;
 }
 FsResult SessionManager::set_auto_mode(const std::string& sid, bool auto_mode) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   FsResult r = update_session_settings(sid, Json{{"autoMode", auto_mode}});
   if (r.ok()) remember_last_session_choice(sid);
   return r;
@@ -602,9 +683,12 @@ FsResult SessionManager::set_auto_mode(const std::string& sid, bool auto_mode) {
 // 显式默认时读它。写 settings 失败不影响会话本身（这只是给下一次用的提示）。
 void SessionManager::remember_last_session_choice(const std::string& sid) {
   if (!proj_->settings()) return;
-  Json full;
-  if (!load_full(sid, &full).ok()) return;
-  Json ss = full.value("sessionSettings", Json::object());
+  // HEAD ONLY: autoMode/filePerm live in sessionSettings, not in the turns. This
+  // used to call load_full, which parsed every shard to read two booleans - and
+  // it runs on every permission / auto-mode toggle.
+  Json head;
+  if (!load_head(sid, &head).ok()) return;
+  Json ss = head.value("sessionSettings", Json::object());
   if (ss.contains("autoMode")) {
     proj_->settings()->set_global("session.last.autoMode", ss["autoMode"]);
   }
@@ -614,7 +698,6 @@ void SessionManager::remember_last_session_choice(const std::string& sid) {
   proj_->settings()->save_global();
 }
 FsResult SessionManager::set_enter_send(const std::string& sid, const std::string& enter_send) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   enter_send_from_str(enter_send, EnterSend::kEnter);
   return update_session_settings(sid, Json{{"enterSend", enter_send}});
 }
@@ -631,33 +714,50 @@ std::string SessionManager::request_permission_change_token(const std::string& s
 FsResult SessionManager::set_permission_confirm(const std::string& sid,
                                                 const std::string& perm,
                                                 const std::string& token) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
-  auto it = upgrade_tokens_.find(sid);
-  if (it == upgrade_tokens_.end() || it->second != token) {
-    return FsResult::error(ErrCode::kConfirmRequired, "confirm token mismatch");
+  {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    auto it = upgrade_tokens_.find(sid);
+    if (it == upgrade_tokens_.end() || it->second != token) {
+      return FsResult::error(ErrCode::kConfirmRequired, "confirm token mismatch");
+    }
+    upgrade_tokens_.erase(it);
   }
-  upgrade_tokens_.erase(it);
   return set_permission(sid, perm);
 }
 
 FsResult SessionManager::refresh_config(const std::string& sid) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
+  SessionFileStore store = make_store(sid);
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
   Json head;
-  FsResult r = make_store(sid).load_head(sid, &head);
-  if (!r.ok()) return r;
-  const int64_t ver = jsonutil::get_int(head, "configVersion", 0) + 1;
-  r = make_store(sid).update_head(sid, [ver](Json* full) {
-    (*full)["configVersion"] = ver;
-    (*full)["continuousFailures"] = 0;
-  });
+  FsResult r;
+  int64_t ver = 0;
+  {
+    std::lock_guard<std::mutex> ilk(*io);
+    r = store.load_head(sid, &head);
+    if (!r.ok()) return r;
+    ver = jsonutil::get_int(head, "configVersion", 0) + 1;
+    r = store.update_head(sid, [ver](Json* full) {
+      (*full)["configVersion"] = ver;
+      (*full)["continuousFailures"] = 0;
+    });
+  }
   if (!r.ok()) return r;
   return append_system_op(sid, "refreshConfig", Json{{"configVersion", ver}});
 }
 FsResult SessionManager::rollback(const std::string& sid, const std::string& turn_id,
                                   std::vector<std::string>* reverse_errors) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
+  // NO LOCK ACROSS THE FULL PARSE / PATCH REVERSAL / TRIM.
+  //
+  // These are the heaviest operations in the manager (whole transcript in, patch
+  // reversal on disk, whole transcript out). They are user-initiated and rare,
+  // but holding mu_ across them blocked every other session's listing and read
+  // for the duration; session_io_mu keeps two operations on the SAME session
+  // from interleaving without touching the other sessions.
+  SessionFileStore store = make_store(sid);
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
   Json full;
-  FsResult r = load_full_checked(sid, &full);
+  FsResult r = store.load_full(sid, &full);
   if (!r.ok()) return r;
   if (!full.contains("turns") || !full["turns"].is_array()) {
     return FsResult::error(ErrCode::kNotFound, "no turns");
@@ -677,7 +777,7 @@ FsResult SessionManager::rollback(const std::string& sid, const std::string& tur
     std::string tid = jsonutil::get<std::string>(full["turns"][i], "turnId", "");
     if (tid.empty()) continue;
     Json patch;
-    FsResult pr = make_store(sid).read_patch(sid, tid, &patch);
+    FsResult pr = store.read_patch(sid, tid, &patch);
     if (!pr.ok()) {
       if (reverse_errors) reverse_errors->push_back("missing patch: " + tid);
       continue;
@@ -687,7 +787,7 @@ FsResult SessionManager::rollback(const std::string& sid, const std::string& tur
   }
   // 回滚语义（session-history.md §5）：删除该 turn 及之后 turns
   size_t keep = (size_t)idx;
-  FsResult tr = make_store(sid).trim_turns(sid, keep);
+  FsResult tr = store.trim_turns(sid, keep);
   if (!tr.ok()) return tr;
   return FsResult::success(
       Json{{"rolledBack", true},
@@ -696,9 +796,11 @@ FsResult SessionManager::rollback(const std::string& sid, const std::string& tur
 
 FsResult SessionManager::trim_history(const std::string& sid,
                                       const std::string& turn_id) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
+  SessionFileStore store = make_store(sid);
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
   Json full;
-  FsResult r = load_full_checked(sid, &full);
+  FsResult r = store.load_full(sid, &full);
   if (!r.ok()) return r;
   if (!full.contains("turns") || !full["turns"].is_array()) {
     return FsResult::error(ErrCode::kNotFound, "no turns");
@@ -712,13 +814,15 @@ FsResult SessionManager::trim_history(const std::string& sid,
     }
   }
   if (idx < 0) return FsResult::error(ErrCode::kNotFound, "turn not found: " + turn_id);
-  return make_store(sid).trim_turns(sid, static_cast<size_t>(idx));
+  return store.trim_turns(sid, static_cast<size_t>(idx));
 }
 
 FsResult SessionManager::fork(const std::string& sid, const std::string& turn_id) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
+  SessionFileStore store = make_store(sid);
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
   Json full;
-  FsResult r = load_full_checked(sid, &full);
+  FsResult r = store.load_full(sid, &full);
   if (!r.ok()) return r;
   if (!full.contains("turns") || !full["turns"].is_array()) {
     return FsResult::error(ErrCode::kNotFound, "no turns");
@@ -729,7 +833,8 @@ FsResult SessionManager::fork(const std::string& sid, const std::string& turn_id
         jsonutil::get<std::string>(full["turns"][i], "turnId", "") == turn_id) idx = i;
   }
   if (idx < 0) return FsResult::error(ErrCode::kNotFound, "turn not found: " + turn_id);
-  std::string new_sid = gen_sid_for(pid_of(sid));
+  std::string pid = pid_of(sid);
+  std::string new_sid = gen_sid_for(pid);
   Json new_full = full;
   new_full["meta"]["sid"] = new_sid;
   new_full["meta"]["createdAt"] = clock_ ? clock_->now_ms() : WallClock().now_ms();
@@ -754,14 +859,19 @@ FsResult SessionManager::fork(const std::string& sid, const std::string& turn_id
   // make_store(new_sid) cannot resolve it yet (it is not registered).
   bool ok = SessionFileStore(project_store_of(sid)).save_full(new_sid, new_full, &err);
   if (!ok) return FsResult::error(ErrCode::kIo, err);
-  sid_pid_[new_sid] = pid_of(sid);
+  {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    sid_pid_[new_sid] = pid;
+  }
   return FsResult::success(Json{{"sid", new_sid}});
 }
 
 FsResult SessionManager::forget(const std::string& sid, const std::string& scope) {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
+  SessionFileStore store = make_store(sid);
+  std::shared_ptr<std::mutex> io = session_io_mu(sid);
+  std::lock_guard<std::mutex> ilk(*io);
   Json full;
-  FsResult r = load_full_checked(sid, &full);
+  FsResult r = store.load_full(sid, &full);
   if (!r.ok()) return r;
   if (scope == "all") {
     for (auto& t : full["turns"]) {
@@ -779,23 +889,35 @@ FsResult SessionManager::forget(const std::string& sid, const std::string& scope
   }
   std::string err;
   // The marked turns live in the shards, so this must go through the store.
-  bool ok = make_store(sid).save_full(sid, full, &err);
+  bool ok = store.save_full(sid, full, &err);
   return ok ? FsResult::success() : FsResult::error(ErrCode::kIo, err);
 }
 
 std::string SessionManager::pid_of(const std::string& sid) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
-  auto it = sid_pid_.find(sid);
-  if (it != sid_pid_.end()) return it->second;
-  Json full;
-  if (load_full_checked(sid, &full).ok() && full.contains("meta")) {
-    return jsonutil::get<std::string>(full["meta"], "pid", "");
+  {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    auto it = sid_pid_.find(sid);
+    if (it != sid_pid_.end()) return it->second;
   }
-  return "";
+  // THE PARSE RUNS OUTSIDE mu_.
+  //
+  // The miss path parses the whole transcript (every shard) to read meta.pid,
+  // and this is called once per session from `session.list` enrichment (via
+  // full_mtime_ms) - so a sidebar refresh after a restart held the manager lock
+  // across N full transcript parses.
+  Json full;
+  std::string pid;
+  if (load_full_checked(sid, &full).ok() && full.contains("meta")) {
+    pid = jsonutil::get<std::string>(full["meta"], "pid", "");
+  }
+  if (!pid.empty()) {
+    std::lock_guard<std::recursive_mutex> lk(mu_);
+    sid_pid_[sid] = pid;
+  }
+  return pid;
 }
 
 int64_t SessionManager::full_mtime_ms(const std::string& sid) const {
-  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::string pid = pid_of(sid);
   if (pid.empty()) return 0;
   Json p = proj_->registry().get(pid);

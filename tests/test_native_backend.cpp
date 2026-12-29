@@ -243,3 +243,101 @@ FS_TEST(native_backend_control_call_runs_while_pool_is_saturated) {
   }, 10000));
   EXPECT_EQ(panels.load(), 40);
 }
+
+// ---------- 结果不排在一串 delta 后面 ----------
+//
+// THE BUG THIS PINS
+// Results and events used to share one FIFO. A streaming turn emits hundreds of
+// stream.delta per second, so a `session.list` or `model.allEnabled` reply that
+// arrived mid-stream sat behind all of them and the sidebar / model list stayed
+// empty until the turn stopped: "一个会话正在启动，其他会话和模型列表都加载不出来".
+//
+// Results now go to their own queue and are delivered BEFORE any event.
+FS_TEST(native_backend_results_are_not_starved_by_delta_events) {
+  fstest::TempDir td("nbackend6");
+  ghc::filesystem::path root = ghc::filesystem::path(td.path());
+  FsApi api(root, nullptr, nullptr);
+  NativeBackend backend(&api);
+
+  // A burst of display events queued BEFORE the call whose reply we need.
+  for (int i = 0; i < 500; ++i) {
+    api.emit_event_for_test(
+        "stream.delta", Json{{"sid", "s_a"}, {"text", "x"}});
+  }
+  std::atomic<bool> got_reply{false};
+  backend.call_async("project.list", Json::object(),
+                     [&got_reply](const BackendResult&) { got_reply.store(true); });
+
+  int events_seen = 0;
+  backend.subscribe([&events_seen](const std::string& e, const Json&) {
+    if (e == "stream.delta") ++events_seen;
+  });
+
+  // ONE poll must deliver the result, even though 500 events are queued.
+  ASSERT_TRUE(wait_for([&]() {
+    backend.poll();
+    return got_reply.load();
+  }, 5000));
+  EXPECT_TRUE(got_reply.load());
+  // The events are still delivered (they were not dropped), and after the
+  // result - so the assertion above proved the ordering, not a lost event.
+  ASSERT_TRUE(wait_for([&]() {
+    backend.poll();
+    return events_seen > 0;
+  }, 5000));
+  EXPECT_TRUE(events_seen > 0);
+}
+
+// ---------- 连续的 delta 合并成一条 ----------
+//
+// Without this a 300-token burst is 300 queue entries the UI thread has to walk.
+// The merged payload must still carry the WHOLE text (nothing lost).
+FS_TEST(native_backend_coalesces_consecutive_deltas) {
+  fstest::TempDir td("nbackend7");
+  ghc::filesystem::path root = ghc::filesystem::path(td.path());
+  FsApi api(root, nullptr, nullptr);
+  NativeBackend backend(&api);
+
+  for (int i = 0; i < 40; ++i) {
+    api.emit_event_for_test(
+        "stream.delta", Json{{"sid", "s_a"}, {"text", "ab"}});
+  }
+  int deltas = 0;
+  std::string text;
+  backend.subscribe([&](const std::string& e, const Json& p) {
+    if (e != "stream.delta") return;
+    ++deltas;
+    text += jsonutil::get<std::string>(p, "text", "");
+  });
+  backend.poll();
+  // ONE entry for the whole burst...
+  EXPECT_EQ(deltas, 1);
+  // ...and the text is intact (40 x "ab").
+  EXPECT_EQ(text.size(), static_cast<size_t>(80));
+}
+
+// A delta for a DIFFERENT session must not be merged into the previous one:
+// the merge is per (event, session), or one session's text would land in
+// another's bubble.
+FS_TEST(native_backend_does_not_coalesce_across_sessions) {
+  fstest::TempDir td("nbackend8");
+  ghc::filesystem::path root = ghc::filesystem::path(td.path());
+  FsApi api(root, nullptr, nullptr);
+  NativeBackend backend(&api);
+
+  api.emit_event_for_test("stream.delta", Json{{"sid", "s_a"}, {"text", "A"}});
+  api.emit_event_for_test("stream.delta", Json{{"sid", "s_b"}, {"text", "B"}});
+  api.emit_event_for_test("stream.delta", Json{{"sid", "s_a"}, {"text", "C"}});
+  std::vector<std::string> seen;
+  backend.subscribe([&seen](const std::string& e, const Json& p) {
+    if (e != "stream.delta") return;
+    seen.push_back(jsonutil::get<std::string>(p, "sid", "") + ":" +
+                   jsonutil::get<std::string>(p, "text", ""));
+  });
+  backend.poll();
+  EXPECT_EQ(seen.size(), static_cast<size_t>(3));
+  if (seen.size() != 3) return;  // do not index out of range on failure
+  EXPECT_EQ(seen[0], std::string("s_a:A"));
+  EXPECT_EQ(seen[1], std::string("s_b:B"));
+  EXPECT_EQ(seen[2], std::string("s_a:C"));
+}

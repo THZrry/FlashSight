@@ -15,6 +15,25 @@
   --bubble-radius: 10px;
   --pad-row: 8px 12px;
   --gap-section: 22px;
+  /* CLASSIC IS THE NEUTRAL ONE. tokens.css defaults the accent ratios to
+     Material's tonal language (--mix-line 24%, --mix-line-strong 42%), which
+     turned every hairline into a blue rule - 142 of them - and the whole app
+     read as "改得面目全非". A hairline here stays grey; the accent is reserved
+     for the things that ARE the accent (active tab, buttons, focus).
+     The other ratios stay low for the same reason: classic is quiet greys
+     with a little of the colour scheme in them, not a tinted surface. */
+  --mix-bg: 3%;
+  --mix-panel: 1%;
+  --mix-panel-2: 0%;
+  --mix-panel-3: 3%;
+  --mix-code-bg: 6%;
+  --mix-line: 0%;
+  --mix-line-strong: 10%;
+  --mix-titlebar: 3%;
+  --mix-accent-soft: 12%;
+  --mix-sel: 22%;
+  --mix-hover: 0%;
+  --mix-active: 0%;
 }
 
 :root[data-mode="dark"],
