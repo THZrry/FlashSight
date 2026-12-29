@@ -36,61 +36,40 @@
    It used to sit here in `:where(...)` (0,0,0), which lost to the 0,2,0 mode
    block in tokens.css - Material's purple never applied at all. */
 
-/* ---- Material light: accent-tinted canvas, tonal containers ----
-   Surfaces are derived from the accent; TEXT and CODE colours are NOT set here.
-   They belong to tokens.css (the mode owns the neutral scale, the palette
-   re-tints it), so a theme cannot leave the app with two disagreeing text
-   colours - which is what made Material's code and reasoning text look off. */
-:root[data-style="material"],
-:root[data-style="material"][data-mode="light"] {
-  --bg: color-mix(in srgb, var(--accent) 8%, #f6f4f9);
-  --panel: color-mix(in srgb, var(--accent) 5%, #fdfbff);
-  --panel-2: color-mix(in srgb, var(--accent) 3%, #ffffff);
-  --panel-3: color-mix(in srgb, var(--accent) 10%, #f3f0f7);
-  --border: color-mix(in srgb, var(--accent) 16%, #e6e2ec);
-  --border-strong: color-mix(in srgb, var(--accent) 28%, #d9d3e3);
-  /* The BASE tokens, not --text itself: tokens.css derives the live value from
-     these + the palette, so a palette can still re-tint the text. Literals on
-     purpose - the accent is applied ONCE, by that derivation layer; a mix that
-     referenced --accent here as well would tint the text twice. */
-  --text-base: #1d1b20;
-  --text-dim-base: #49454f;
-  --text-faint-base: #6b6572;
-  --accent-soft: color-mix(in srgb, var(--accent) 16%, #ffffff);
-  --sel: color-mix(in srgb, var(--accent) 22%, #ffffff);
-  --hover: color-mix(in srgb, var(--accent) 8%, transparent);
-  --active: color-mix(in srgb, var(--accent) 14%, transparent);
-  --titlebar: color-mix(in srgb, var(--accent) 10%, #f3f0f7);
-  /* The BASE, not --code-bg: tokens.css derives --code-bg from this and the
-     palette, so Material keeps its tonal ground when a palette is picked.
-     Deeper than --bg on purpose: at 9% the code ground landed on the same
-     value as the page (#e9e5ee vs #ece9f0), so inline code and the JSON body
-     had no ground of their own and read as plain text with a stray border. */
-  --code-bg-base: color-mix(in srgb, var(--accent) 10%, #e9e5f0);
-  /* --code-text-base is NOT set here: tokens.css owns the code text colour
-     (#24292f light / #d6d8de dark). Setting it to #1d1b20 made code text
-     identical to body text, which is the "Material 代码文字颜色不行" report. */
+/* ---- Material: tonal surfaces from the accent ----
+   MD3's containers are tonal steps of the accent on the neutral ramp. That is
+   now expressed as RATIOS (see tokens.css) instead of literals: this file has
+   no colour of its own, so any accent produces a coherent Material palette.
+   Ratios are higher than classic's because MD3's surfaces are visibly tinted. */
+:root[data-style="material"] {
+  --mix-bg: 10%;
+  --mix-panel: 6%;
+  --mix-panel-2: 3%;
+  --mix-panel-3: 12%;
+  --mix-code-bg: 16%;
+  --mix-line: 30%;
+  --mix-line-strong: 48%;
+  --mix-titlebar: 10%;
+  --mix-accent-soft: 16%;
+  --mix-sel: 22%;
+  --mix-hover: 10%;
+  --mix-active: 18%;
 }
 
-/* ---- Material dark: deep accent-tinted surfaces ---- */
+/* Material dark: the same ratios, but a dark surface needs the accent to read
+   as a lift rather than a hole, so the container steps go up a little. */
 :root[data-style="material"][data-mode="dark"] {
-  --bg: color-mix(in srgb, var(--accent) 5%, #131217);
-  --panel: color-mix(in srgb, var(--accent) 6%, #1c1b20);
-  --panel-2: color-mix(in srgb, var(--accent) 8%, #211f26);
-  --panel-3: color-mix(in srgb, var(--accent) 12%, #2b2930);
-  --border: color-mix(in srgb, var(--accent) 18%, #3a3742);
-  --border-strong: color-mix(in srgb, var(--accent) 30%, #49454f);
-  --text-base: #e6e0e9;
-  --text-dim-base: #cac4d0;
-  --text-faint-base: #a09aa6;
-  --accent-soft: color-mix(in srgb, var(--accent) 30%, #1c1b20);
-  --sel: color-mix(in srgb, var(--accent) 38%, #1c1b20);
-  --hover: color-mix(in srgb, var(--accent) 12%, transparent);
-  --active: color-mix(in srgb, var(--accent) 20%, transparent);
-  --titlebar: color-mix(in srgb, var(--accent) 8%, #1c1b20);
-  --code-bg-base: color-mix(in srgb, var(--accent) 10%, #2b2930);
-  /* --code-text-base: tokens.css owns it (#d6d8de on dark). Setting it to
-     #e6e0e9 made code text identical to body text. */
+  --mix-bg: 8%;
+  --mix-panel: 8%;
+  --mix-panel-2: 10%;
+  --mix-panel-3: 14%;
+  --mix-code-bg: 14%;
+  --mix-line: 34%;
+  --mix-line-strong: 52%;
+  --mix-accent-soft: 30%;
+  --mix-sel: 38%;
+  --mix-hover: 12%;
+  --mix-active: 20%;
   --shadow-1: 0 1px 3px rgba(0, 0, 0, .5), 0 1px 2px rgba(0, 0, 0, .35);
   --shadow-2: 0 4px 10px rgba(0, 0, 0, .55), 0 1px 4px rgba(0, 0, 0, .4);
 }

@@ -183,26 +183,98 @@ FS_TEST(css_palette_rules_out_specify_the_theme) {
     }
     pos += 9;
   }
-  EXPECT_TRUE(seen >= 20);  // 11 palettes x light + dark
+  EXPECT_TRUE(seen >= 11);  // 11 palettes (the dark face is a --accent-* value)
 }
 
 // A palette also re-tints text / code text / syntax from its accent, so
 // switching palette changes more than the buttons.
+//
+// The derivation is now ONE block at 0,1,0 (not a per-palette tint rule):
+// every colour role is color-mix(accent, ramp step). A palette only sets
+// --accent, so this block is what makes the whole page follow it.
 FS_TEST(css_palette_tints_text_and_code) {
   std::string tok = strip_comments(css("tokens.css"));
   if (tok.empty()) return;
-  size_t at = tok.find("[class*=\"palette-\"]");
+  size_t at = tok.find("--bg: color-mix(");
   ASSERT_TRUE(at != std::string::npos);
+  size_t open = tok.rfind('{', at);
+  ASSERT_TRUE(open != std::string::npos);
   size_t end = tok.find('}', at);
   ASSERT_TRUE(end != std::string::npos);
-  std::string body = tok.substr(at, end - at);
-  EXPECT_TRUE(body.find("--text:") != std::string::npos);
-  EXPECT_TRUE(body.find("--text-dim:") != std::string::npos);
-  EXPECT_TRUE(body.find("--code-text:") != std::string::npos);
-  EXPECT_TRUE(body.find("--hl-kw:") != std::string::npos);
+  std::string body = tok.substr(open, end - open);
+  static const char* kDerived[] = {"--text:", "--text-dim:", "--text-faint:",
+                                    "--code-text:", "--code-bg:",
+                                    "--bg:", "--border:", "--hl-kw:"};
+  for (size_t i = 0; i < sizeof(kDerived) / sizeof(kDerived[0]); ++i) {
+    EXPECT_TRUE(body.find(kDerived[i]) != std::string::npos);
+  }
   EXPECT_TRUE(body.find("color-mix(") != std::string::npos);
-  // --code-bg is a SURFACE: the theme owns it, so the tint must not touch it.
-  EXPECT_TRUE(body.find("--code-bg:") == std::string::npos);
+  EXPECT_TRUE(body.find("var(--accent)") != std::string::npos);
+}
+
+// Every colour role is derived from --accent + a ramp step. No palette may
+// carry a hand-picked colour of its own: that table (11 x 2 x 5 literals) is
+// what only moved the buttons and left text/code on the neutral scale.
+FS_TEST(css_palettes_only_set_the_accent) {
+  std::string tok = strip_comments(css("tokens.css"));
+  if (tok.empty()) return;
+  size_t pos = 0;
+  int seen = 0;
+  while ((pos = tok.find(".palette-", pos)) != std::string::npos) {
+    size_t open = tok.find('{', pos);
+    ASSERT_TRUE(open != std::string::npos);
+    size_t close = tok.find('}', open);
+    ASSERT_TRUE(close != std::string::npos);
+    std::string body = tok.substr(open, close - open);
+    // Exactly ONE declaration, and it is --accent. (The value may be a
+    // var(--accent-*) reference, so count declarations, not occurrences.)
+    size_t d = body.find("--");
+    ASSERT_TRUE(d != std::string::npos);
+    EXPECT_TRUE(body.compare(d, 9, "--accent:") == 0);
+    int decls = 0;
+    size_t p = 0;
+    while (p < body.size()) {
+      size_t semi = body.find(';', p);
+      if (semi == std::string::npos) break;
+      std::string decl = body.substr(p, semi - p);
+      // The first chunk still carries the block's opening brace.
+      size_t ns = decl.find_first_not_of(" \t\n\r{");
+      if (ns != std::string::npos && decl.compare(ns, 2, "--") == 0) ++decls;
+      p = semi + 1;
+    }
+    EXPECT_EQ(decls, 1);
+    ++seen;
+    pos = close;
+  }
+  // 11 palettes. The dark face is not a second rule any more: it is the
+  // --accent-* value the rule points at, which the mode block swaps.
+  EXPECT_TRUE(seen >= 11);
+}
+
+// A theme sets RATIOS, never colours. A hex literal in a theme is what left
+// Material with a lavender page under a blue accent ("蓝色主题色得到的结果是
+// 紫色") and Modern with surfaces that ignored the colour scheme.
+FS_TEST(css_themes_only_set_ratios) {
+  static const char* kThemes[] = {"theme-material.css", "theme-modern.css"};
+  for (size_t t = 0; t < sizeof(kThemes) / sizeof(kThemes[0]); ++t) {
+    std::string s = strip_comments(css(kThemes[t]));
+    if (s.empty()) continue;
+    // No hex colour literal anywhere in a theme file.
+    EXPECT_TRUE(s.find('#') == std::string::npos);
+    // The colour knobs it does set are --mix-* percentages.
+    size_t pos = 0;
+    int mixes = 0;
+    while ((pos = s.find("--mix-", pos)) != std::string::npos) {
+      size_t colon = s.find(':', pos);
+      ASSERT_TRUE(colon != std::string::npos);
+      size_t semi = s.find(';', colon);
+      ASSERT_TRUE(semi != std::string::npos);
+      EXPECT_TRUE(s.find('%', colon) < semi);
+      ++mixes;
+      pos = semi;
+    }
+    EXPECT_TRUE(mixes >= 8);
+  }
 }
 
 // Every token a theme or base.css reads is defined somewhere.
@@ -278,17 +350,16 @@ FS_TEST(css_material_does_not_style_the_nav_row_container) {
 FS_TEST(css_modern_hover_is_not_accent_tinted) {
   std::string mod = strip_comments(css("theme-modern.css"));
   if (mod.empty()) return;
-  size_t pos = 0;
-  int seen = 0;
-  while ((pos = mod.find("--hover:", pos)) != std::string::npos) {
-    size_t end = mod.find(';', pos);
-    ASSERT_TRUE(end != std::string::npos);
-    std::string value = mod.substr(pos, end - pos);
-    EXPECT_TRUE(value.find("var(--accent)") == std::string::npos);
-    ++seen;
-    pos = end;
-  }
-  EXPECT_TRUE(seen >= 2);  // light + dark
+  // The wash itself is derived in tokens.css; what a style owns is the RATIO.
+  // Modern must keep it at zero so no accent is mixed into --hover at all.
+  size_t mix = mod.find("--mix-hover:");
+  ASSERT_TRUE(mix != std::string::npos);
+  size_t mix_end = mod.find(';', mix);
+  ASSERT_TRUE(mix_end != std::string::npos);
+  std::string ratio = mod.substr(mix, mix_end - mix);
+  EXPECT_TRUE(ratio.find("0%") != std::string::npos);
+  // ...and it must not set --hover itself (tokens.css owns the colour).
+  EXPECT_TRUE(mod.find("--hover:") == std::string::npos);
   // The process heads have no background at rest, so hover must not add one.
   size_t at = mod.find(".think-head:hover");
   ASSERT_TRUE(at != std::string::npos);
@@ -298,15 +369,16 @@ FS_TEST(css_modern_hover_is_not_accent_tinted) {
   EXPECT_TRUE(body.find("background") == std::string::npos);
 }
 
-// Material's code ground must differ from the page ground, and code text must
-// not be the body text colour: at equal values inline code and the JSON body
-// read as plain text with a stray border, which is the "Material 代码文字颜色
-// 不行" report. The --code-text-base override is gone; tokens.css owns it.
+// Material's code ground must differ from the page ground: at equal values
+// inline code and the JSON body read as plain text with a stray border, which
+// is the "Material 代码文字颜色不行" report. The theme no longer sets a code
+// colour at all - it raises the ratio, and tokens.css derives the ground.
 FS_TEST(css_material_code_has_its_own_ground_and_text) {
   std::string mat = strip_comments(css("theme-material.css"));
   if (mat.empty()) return;
   EXPECT_TRUE(mat.find("--code-text-base") == std::string::npos);
-  EXPECT_TRUE(mat.find("--code-bg-base:") != std::string::npos);
+  // Higher than the default 14%: the code ground has to be visibly inset.
+  EXPECT_TRUE(mat.find("--mix-code-bg:") != std::string::npos);
   // The header strip and the gutter share the block's ground - one surface per
   // card, not two backgrounds with a border between them.
   size_t at = mat.find(".code-head,");
@@ -316,4 +388,19 @@ FS_TEST(css_material_code_has_its_own_ground_and_text) {
   std::string body = mat.substr(at, body_end - at);
   EXPECT_TRUE(body.find("background: var(--code-bg)") != std::string::npos);
   EXPECT_TRUE(body.find("var(--panel-3)") == std::string::npos);
+}
+
+// Modern renders process as TEXT, so the process body IS most of the screen.
+// Forcing --text-dim on it is what made the page read as dark grey on black
+// ("Modern 文字对比度太低几乎看不清"). The heads stay dim for hierarchy.
+FS_TEST(css_modern_process_body_is_body_text) {
+  std::string mod = strip_comments(css("theme-modern.css"));
+  if (mod.empty()) return;
+  size_t at = mod.find(".think-body,");
+  ASSERT_TRUE(at != std::string::npos);
+  size_t body_end = mod.find('}', at);
+  ASSERT_TRUE(body_end != std::string::npos);
+  std::string body = mod.substr(at, body_end - at);
+  EXPECT_TRUE(body.find("color: var(--text)") != std::string::npos);
+  EXPECT_TRUE(body.find("color: var(--text-dim)") == std::string::npos);
 }

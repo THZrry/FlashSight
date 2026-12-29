@@ -39,46 +39,38 @@
    It used to sit here in `:where(...)` (0,0,0), which lost to the 0,2,0 mode
    block in tokens.css - Modern's blue never applied at all. */
 
-/* Modern light: near-white canvas, no panel tint. TEXT and CODE colours are
-   NOT set here: tokens.css owns them (mode = neutral scale, palette = tint), so
-   a theme cannot end up with text colours that disagree with the palette. */
-:root[data-style="modern"],
-:root[data-style="modern"][data-mode="light"] {
-  --bg: #fafafa;
-  --panel: #ffffff;
-  --panel-2: #ffffff;
-  --panel-3: color-mix(in srgb, var(--accent) 6%, #f4f4f6);
-  --border: #e6e7eb;
-  --border-strong: #d4d6dc;
-  --accent-soft: color-mix(in srgb, var(--accent) 12%, #ffffff);
-  --sel: color-mix(in srgb, var(--accent) 18%, #ffffff);
+/* ---- Modern: the accent marks ONE thing, the rest is neutral ----
+   Expressed as RATIOS, like Material: the surfaces keep the neutral ramp
+   (mix 0) and only the interactive states carry the accent. That is the whole
+   difference from Material, and it is now a number, not a second palette. */
+:root[data-style="modern"] {
+  --mix-bg: 0%;
+  --mix-panel: 0%;
+  --mix-panel-2: 0%;
+  --mix-panel-3: 6%;
+  --mix-code-bg: 4%;
+  --mix-line: 0%;
+  --mix-line-strong: 0%;
+  --mix-titlebar: 0%;
+  --mix-accent-soft: 12%;
+  --mix-sel: 18%;
   /* NEUTRAL, not accent-tinted. This style promises a monochrome surface where
      the accent marks ONE thing; an accent-tinted --hover painted a coloured
      rectangle on every row in the app (nav, files, git, terminal, model list,
      preferences), which is the "Modern hover 露馅" report. Accent stays on
      .active / .sel only. */
-  --hover: rgba(16, 18, 24, .045);
-  --active: rgba(16, 18, 24, .085);
-  --titlebar: #fafafa;
-  /* The BASE, not --code-bg: tokens.css derives --code-bg from this and the
-     palette, so a palette re-tints the code ground under Modern too. */
-  --code-bg-base: #f5f6f9;
+  --mix-hover: 0%;
+  --mix-active: 0%;
 }
 
-/* Modern dark: true black-ish canvas, text-led. */
+/* Modern dark: same idea. The text ramp is the shared dark one, which is a
+   near-white body colour - the style used to force --text-dim on every process
+   block, so most of the screen read as dark grey on black. */
 :root[data-style="modern"][data-mode="dark"] {
-  --bg: #0e0f11;
-  --panel: #141519;
-  --panel-2: #191b20;
-  --panel-3: color-mix(in srgb, var(--accent) 8%, #101114);
-  --border: #262a31;
-  --border-strong: #343a44;
-  --accent-soft: color-mix(in srgb, var(--accent) 22%, #141519);
-  --sel: color-mix(in srgb, var(--accent) 30%, #141519);
-  --hover: rgba(255, 255, 255, .055);
-  --active: rgba(255, 255, 255, .10);
-  --titlebar: #0e0f11;
-  --code-bg-base: #121317;
+  --mix-panel-3: 8%;
+  --mix-code-bg: 4%;
+  --mix-accent-soft: 22%;
+  --mix-sel: 30%;
 }
 
 /* ---- structure: no boxes, more air ------------------------------------- */
@@ -165,7 +157,11 @@
 :root[data-style="modern"] .tb-body {
   background: transparent;
   border: 0;
-  color: var(--text-dim);
+  /* BODY copy, not --text-dim. Because this style renders process as text, the
+     process IS most of the screen; forcing --text-dim on it is what made the
+     whole page read as dark grey on black ("Modern 文字对比度太低几乎看不清").
+     The heads stay dim so the hierarchy still exists. */
+  color: var(--text);
 }
 /* The expanded work log is separated from the answer by a hairline on its
    left edge only - a guide rail, not a box. */

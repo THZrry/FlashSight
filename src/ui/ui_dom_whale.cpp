@@ -657,9 +657,8 @@ class WhaleDom : public IDom {
     }
     // A palette is a class; the resolved mode is an attribute, so the two
     // compose (palette = which hues, mode = light/dark of that palette).
-    std::string want = a.palette.empty() || a.palette == "default"
-                           ? std::string()
-                           : ("palette-" + a.palette);
+    std::string want = a.palette.empty() ? std::string()
+                                          : ("palette-" + a.palette);
     std::string classes;
     {
       std::string cur = str_of(whaleui_dom_get_attribute(root, "class"));

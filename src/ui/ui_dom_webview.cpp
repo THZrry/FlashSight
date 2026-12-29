@@ -1077,7 +1077,7 @@ const char* kGlueJs = R"JS(
           var c = root.classList[ci];
           if (c.indexOf('palette-') !== 0) cls.push(c);
         }
-        if (pal && pal !== 'default') cls.push('palette-' + pal);
+        if (pal) cls.push('palette-' + pal);
         root.className = cls.join(' ');
         root.setAttribute('data-mode', mode);
         root.setAttribute('data-style', style);

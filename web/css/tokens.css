@@ -6,41 +6,38 @@
  *
  *   data-mode  : light | dark            (the app resolves "auto" itself)
  *   data-style : classic | material | modern
- *   palette-*  : accent + the text / code / syntax tint derived from it
+ *   palette-*  : the accent only
  *
- * WHO OWNS WHAT
- *   tokens.css  - every colour. The mode owns the neutral scale, the palette
- *                 owns the accent and re-tints text/code/syntax from it.
- *   theme-*.css - structure (radii, spacing, shadows) and at most a DERIVED
- *                 colour (color-mix over a token). A theme never hard-codes a
- *                 text colour: that is what made Material/Modern look off.
+ * HOW A COLOUR IS MADE
+ *   There is ONE literal per colour role and it is the NEUTRAL RAMP (--n-*):
+ *   the greys of light mode and of dark mode. Everything else is
+ *
+ *       color-mix(in srgb, var(--accent) <ratio>, <ramp step>)
+ *
+ *   so picking any accent re-tints the whole page - text, code, syntax,
+ *   surfaces, borders - and the mode still decides light vs dark. The ratio
+ *   is a token too (--mix-*), which is the ONLY colour knob a theme gets:
+ *
+ *       classic   default ratios
+ *       material  higher ratios  -> tonal surfaces, stronger hairlines
+ *       modern    ratios near 0  -> the accent marks ONE thing, the rest is grey
+ *
+ *   That is why there is no per-palette table any more. It used to be 11
+ *   palettes x 2 modes x 5 hand-picked values (accent, hover, soft, sel,
+ *   accent-text) - 110 literals that only moved the buttons and left text and
+ *   code on the neutral scale ("换配色只看到按钮变色").
  *
  * SPECIFICITY LADDER (why the selectors below look the way they do)
- *   :root[data-mode]                                   0,2,0  neutral scale + default blue
- *   :root[data-style="material"]                       0,2,0  the theme's own default accent
- *   :root[data-style][data-mode].palette-x             0,4,0  a palette beats both
- *   :root[data-style][data-mode="dark"].palette-x      0,4,0  (later in the file: wins)
- *   :root[data-style][data-mode][class*="palette-"]    0,4,0  the tint derived from the accent
+ *   :root                                       0,1,0  ramp defaults + ratios
+ *   :root[data-style="material"]                0,2,0  the style's own accent
+ *   :root[data-mode="dark"]                     0,2,0  dark accent (after the styles)
+ *   :root[data-style][data-mode="dark"]         0,3,0  a style's dark accent
+ *   :root[data-style][data-mode].palette-x      0,4,0  a palette beats all of them
+ *   :root[data-style][data-mode="dark"].palette-x 0,4,0 (later in the file: wins)
  *
  * The theme default accent used to live in `:where(...)` (0,0,0) inside the
  * theme files, which lost to the 0,2,0 mode block here - so Material's purple
  * and Modern's blue never applied and every style ran on the default blue.
- */
-/* FlashSight UI - desktop-native style (NOT Material Design).
- *
- * Theming is variable-driven, and the app sets the variables on <html> (see
- * IDom::set_appearance / fs_dom_appearance):
- *   * `data-mode` picks light or dark for the CURRENT palette. The app resolves
- *     "auto" against the OS preference before writing it, so the CSS needs no
- *     theme media query - only the unset default below does (a page that has
- *     never been told, e.g. before the app mounts).
- *   * `palette-<name>` overrides the accent/hue variables of a palette; the
- *     greys come from the mode, so every palette has a light and a dark face.
- *   * `--font-user` / `--mono-user` / `--font-size-user` carry the user's font
- *     choices (empty = the built-in stack).
- *
- * Layout: single top tab strip (closable tabs + "+"), home with centered
- * title buttons, project cards, article-style chat, free side-panel tabs.
  */
 :root {
   /* ---- built-in stacks (the user setting layers on top of these) ---- */
@@ -71,35 +68,47 @@
   --drag-handle-w: 100px;
 }
 
-/* ---- default palette: neutral greys + a single blue accent ---- */
+/* ==========================================================================
+   THE NEUTRAL RAMP - the only colour literals in the stylesheet.
+   A ramp step says "how far from the page background is this surface", not
+   "what colour is this". The accent is mixed in afterwards, on top.
+   ========================================================================== */
 :root,
 :root[data-mode="light"] {
-  --bg: #f4f5f7;
-  --panel: #fbfbfc;
-  --panel-2: #ffffff;
-  --panel-3: #f0f1f4;
-  --border: #e2e4e9;
-  --border-strong: #c9cdd6;
-  /* The neutral scale is the "深浅色" layer. A palette re-tints it from its
-     accent (see the derivation rule at the end of this file), so the literal
-     stays here and nothing else needs a text colour of its own. */
-  --text-base: #16181d;
-  --text-dim-base: #5c6270;
-  --text-faint-base: #656b77;
-  --text: var(--text-base);
-  --text-dim: var(--text-dim-base);
-  --text-faint: var(--text-faint-base);
-  --accent: #2f6fed;
-  --accent-hover: #2559c8;
-  --accent-soft: #e8effd;
-  --accent-text: #ffffff;
-  --sel: #d6e4fb;
-  --hover: rgba(16, 18, 24, .05);
-  --active: rgba(16, 18, 24, .09);
-  --code-bg-base: #f6f8fa;
-  --code-text-base: #24292f;
-  --code-bg: var(--code-bg-base);
-  --code-text: var(--code-text-base);
+  /* surfaces, from the page out to the raised ones */
+  --n-bg: #f7f8fa;
+  --n-panel: #fdfefe;
+  --n-panel-2: #ffffff;
+  --n-panel-3: #eef0f4;
+  /* the code ground sits below the page: code is inset, not raised */
+  --n-code: #eef0f4;
+  --n-line: #e3e6ec;
+  --n-line-strong: #c2c8d3;
+  /* text, from body copy down to the quietest hint */
+  --n-text: #14161a;
+  --n-text-dim: #454b56;
+  --n-text-faint: #565d69;
+  --n-code-text: #33383f;
+  /* the ink used ON a filled accent (buttons, the active tab) */
+  --n-on-accent: #ffffff;
+  /* which way "hover" and "pressed" move the accent */
+  --n-shift: #000000;
+  /* the neutral wash behind a hovered row, before any accent is mixed in */
+  --n-hover: rgba(16, 18, 24, .05);
+  --n-active: rgba(16, 18, 24, .09);
+  --warn-bg: #fff5d9;
+  --warn-text: #6a5200;
+  --ok: #0d753e;
+  --err: #b93227;
+  --danger: #b8322c;
+  --danger-soft: rgba(217, 83, 79, .12);
+  --waiting: #d9a400;
+  --waiting-text: #8a6500;
+  --caution: #d08700;
+  --caution-soft: rgba(208, 135, 0, .10);
+  --caution-text: #8a5a00;
+  --shadow-1: 0 1px 2px rgba(16, 18, 24, .06);
+  --shadow-2: 0 4px 14px rgba(16, 18, 24, .10);
   /* Syntax highlighting: one set per mode, because the block's ground
      (--code-bg) is light in light mode and dark in dark mode. base.css reads
      these tokens and has no colour of its own. */
@@ -107,67 +116,24 @@
   --hl-nu-base: #0550ae; --hl-cm-base: #57606a; --hl-pp-base: #953800;
   --hl-fn-base: #8250df; --hl-at-base: #0550ae; --hl-tg-base: #116329;
   --hl-me-base: #0550ae; --hl-ad-base: #116329; --hl-de-base: #cf222e;
-  --hl-kw: var(--hl-kw-base); --hl-ty: var(--hl-ty-base);
-  --hl-st: var(--hl-st-base); --hl-nu: var(--hl-nu-base);
-  --hl-cm: var(--hl-cm-base); --hl-pp: var(--hl-pp-base);
-  --hl-fn: var(--hl-fn-base); --hl-at: var(--hl-at-base);
-  --hl-tg: var(--hl-tg-base); --hl-me: var(--hl-me-base);
-  --hl-ad: var(--hl-ad-base); --hl-de: var(--hl-de-base);
-  --titlebar: #eceef2;
-  --warn-bg: #fff5d9;
-  --warn-text: #6a5200;
-  --ok: #0d753e;
-  --err: #b93227;
-  /* Semantic status colours. These used to be literals scattered through
-     base.css, which meant a theme could not touch them. */
-  --danger: #b8322c;
-  --danger-soft: rgba(217, 83, 79, .12);
-  --waiting: #d9a400;
-  --waiting-text: #8a6500;
-  --background: #a06cd5;
-  --caution: #d08700;
-  --caution-soft: rgba(208, 135, 0, .10);
-  --caution-text: #8a5a00;
-  --shadow-1: 0 1px 2px rgba(16, 18, 24, .06);
-  --shadow-2: 0 4px 14px rgba(16, 18, 24, .10);
-  --focus-ring: 0 0 0 3px var(--accent-soft);
 }
 
 :root[data-mode="dark"] {
-  --bg: #16181c;
-  --panel: #1c1f24;
-  --panel-2: #22262c;
-  --panel-3: #191c21;
-  --border: #2c3038;
-  --border-strong: #3c424c;
-  --text-base: #e8eaef;
-  --text-dim-base: #a2a8b4;
-  --text-faint-base: #8b93a3;
-  --text: var(--text-base);
-  --text-dim: var(--text-dim-base);
-  --text-faint: var(--text-faint-base);
-  --accent: #5b9dff;
-  --accent-hover: #7db1ff;
-  --accent-soft: #1b2c47;
-  --accent-text: #0b1523;
-  --sel: #2a4570;
-  --hover: rgba(255, 255, 255, .06);
-  --active: rgba(255, 255, 255, .11);
-  --code-bg-base: #121418;
-  --code-text-base: #d6d8de;
-  --code-bg: var(--code-bg-base);
-  --code-text: var(--code-text-base);
-  --hl-kw-base: #c678dd; --hl-ty-base: #e5c07b; --hl-st-base: #98c379;
-  --hl-nu-base: #d19a66; --hl-cm-base: #8b939f; --hl-pp-base: #d19a66;
-  --hl-fn-base: #61afef; --hl-at-base: #e06c75; --hl-tg-base: #e06c75;
-  --hl-me-base: #56b6c2; --hl-ad-base: #98c379; --hl-de-base: #e06c75;
-  --hl-kw: var(--hl-kw-base); --hl-ty: var(--hl-ty-base);
-  --hl-st: var(--hl-st-base); --hl-nu: var(--hl-nu-base);
-  --hl-cm: var(--hl-cm-base); --hl-pp: var(--hl-pp-base);
-  --hl-fn: var(--hl-fn-base); --hl-at: var(--hl-at-base);
-  --hl-tg: var(--hl-tg-base); --hl-me: var(--hl-me-base);
-  --hl-ad: var(--hl-ad-base); --hl-de: var(--hl-de-base);
-  --titlebar: #1f2227;
+  --n-bg: #111316;
+  --n-panel: #16181c;
+  --n-panel-2: #1c1f24;
+  --n-panel-3: #191c21;
+  --n-code: #121418;
+  --n-line: #2a2e36;
+  --n-line-strong: #3c424d;
+  --n-text: #f4f6fa;
+  --n-text-dim: #c9d0dc;
+  --n-text-faint: #9aa2b0;
+  --n-code-text: #dfe3ea;
+  --n-on-accent: #0b0c0e;
+  --n-shift: #ffffff;
+  --n-hover: rgba(255, 255, 255, .06);
+  --n-active: rgba(255, 255, 255, .11);
   --warn-bg: #3d3316;
   --warn-text: #e8d18a;
   --ok: #4ec97e;
@@ -177,144 +143,182 @@
   --waiting-text: #e0b23a;
   --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
   --shadow-2: 0 4px 16px rgba(0, 0, 0, .5);
-  --focus-ring: 0 0 0 3px rgba(91, 157, 255, .18);
+  --hl-kw-base: #c678dd; --hl-ty-base: #e5c07b; --hl-st-base: #98c379;
+  --hl-nu-base: #d19a66; --hl-cm-base: #8b939f; --hl-pp-base: #d19a66;
+  --hl-fn-base: #61afef; --hl-at-base: #e06c75; --hl-tg-base: #e06c75;
+  --hl-me-base: #56b6c2; --hl-ad-base: #98c379; --hl-de-base: #e06c75;
 }
 
 /* Before the app tells us anything, follow the OS (this is the only theme
-   media query left: once data-mode is set it always wins). */
+   media query left: once data-mode is set it always wins). Only the RAMP is
+   repeated here - the derived colours below recompute themselves from it. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-mode]) {
-    --bg: #16181c; --panel: #1c1f24; --panel-2: #22262c; --panel-3: #191c21;
-    --border: #2c3038; --border-strong: #3c424c;
-    --text-base: #e8eaef; --text-dim-base: #a2a8b4; --text-faint-base: #8b93a3;
-    --text: var(--text-base); --text-dim: var(--text-dim-base);
-    --text-faint: var(--text-faint-base);
-    --accent: #5b9dff; --accent-hover: #7db1ff; --accent-soft: #1b2c47;
-    --accent-text: #0b1523; --sel: #2a4570;
-    --hover: rgba(255, 255, 255, .06); --active: rgba(255, 255, 255, .11);
-    --code-bg-base: #121418; --code-text-base: #d6d8de;
-    --code-bg: var(--code-bg-base); --code-text: var(--code-text-base);
-    --hl-kw-base: #c678dd; --hl-ty-base: #e5c07b; --hl-st-base: #98c379;
-    --hl-nu-base: #d19a66; --hl-cm-base: #8b939f; --hl-pp-base: #d19a66;
-    --hl-fn-base: #61afef; --hl-at-base: #e06c75; --hl-tg-base: #e06c75;
-    --hl-me-base: #56b6c2; --hl-ad-base: #98c379; --hl-de-base: #e06c75;
-    --hl-kw: var(--hl-kw-base); --hl-ty: var(--hl-ty-base);
-    --hl-st: var(--hl-st-base); --hl-nu: var(--hl-nu-base);
-    --hl-cm: var(--hl-cm-base); --hl-pp: var(--hl-pp-base);
-    --hl-fn: var(--hl-fn-base); --hl-at: var(--hl-at-base);
-    --hl-tg: var(--hl-tg-base); --hl-me: var(--hl-me-base);
-    --hl-ad: var(--hl-ad-base); --hl-de: var(--hl-de-base);
-    --titlebar: #1f2227;
+    --n-bg: #111316; --n-panel: #16181c; --n-panel-2: #1c1f24;
+    --n-panel-3: #191c21; --n-code: #121418;
+    --n-line: #2a2e36; --n-line-strong: #3c424d;
+    --n-text: #f4f6fa; --n-text-dim: #c9d0dc; --n-text-faint: #9aa2b0;
+    --n-code-text: #dfe3ea; --n-on-accent: #0b0c0e; --n-shift: #ffffff;
+    --n-hover: rgba(255, 255, 255, .06); --n-active: rgba(255, 255, 255, .11);
     --warn-bg: #3d3316; --warn-text: #e8d18a; --ok: #4ec97e; --err: #ff7368;
     --danger: #ff7368; --caution-text: #e0a94f; --waiting-text: #e0b23a;
     --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
     --shadow-2: 0 4px 16px rgba(0, 0, 0, .5);
-    --focus-ring: 0 0 0 3px rgba(91, 157, 255, .18);
+    --hl-kw-base: #c678dd; --hl-ty-base: #e5c07b; --hl-st-base: #98c379;
+    --hl-nu-base: #d19a66; --hl-cm-base: #8b939f; --hl-pp-base: #d19a66;
+    --hl-fn-base: #61afef; --hl-at-base: #e06c75; --hl-tg-base: #e06c75;
+    --hl-me-base: #56b6c2; --hl-ad-base: #98c379; --hl-de-base: #e06c75;
   }
 }
 
-/* ---- theme default accents ----------------------------------------------
-   A style has an identity hue, but it is a DEFAULT: a palette must be able to
-   replace it. 0,2,0 beats the mode block above by order and loses to the
-   0,4,0 palette rules below. (These used to live in `:where(...)` inside the
-   theme files, where 0,0,0 lost to the 0,2,0 mode block - so Material's purple
-   and Modern's blue never applied at all.) */
-:root[data-style="material"] {
-  --accent: #6750a4;
-  --accent-hover: #4f378b;
-  --accent-text: #ffffff;
-}
-:root[data-style="material"][data-mode="dark"] {
-  /* MD3 dark baseline: the purple has to LIGHTEN on a dark surface or it reads
-     as a hole. Never got a chance to be wrong before - the :where() rule lost. */
-  --accent: #d0bcff;
-  --accent-hover: #e8ddff;
-  --accent-text: #381e72;
-}
-:root[data-style="modern"] {
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-text: #ffffff;
-}
-:root[data-style="modern"][data-mode="dark"] {
-  --accent: #60a5fa;
-  --accent-hover: #93c5fd;
-  --accent-text: #0b1523;
+/* ==========================================================================
+   THE MIX RATIOS - how much accent each colour role carries.
+   This is the whole colour vocabulary a theme has: a theme sets ratios, never
+   a colour. The numbers were chosen so the worst case (every palette, both
+   modes) still clears WCAG AA - see tests/test_css_tokens.cpp.
+   ========================================================================== */
+:root {
+  --mix-bg: 6%;
+  --mix-panel: 3%;
+  --mix-panel-2: 1%;
+  --mix-panel-3: 7%;
+  --mix-code-bg: 14%;
+  --mix-line: 24%;
+  --mix-line-strong: 42%;
+  --mix-text: 8%;
+  --mix-text-dim: 14%;
+  --mix-text-faint: 16%;
+  --mix-code-text: 10%;
+  --mix-titlebar: 8%;
+  --mix-accent-soft: 14%;
+  --mix-sel: 26%;
+  --mix-hover: 0%;
+  --mix-active: 0%;
+  --mix-hl: 18%;
 }
 
-/* ---- palettes: accent per mode ------------------------------------------
-   The `[data-style]` + `[data-mode]` in the selector is deliberate: 0,4,0 puts
-   a palette above the theme's default accent (0,2,0) AND above the theme's own
-   light/dark token block (0,3,0), so picking a palette wins regardless of load
-   order and for every style. The dark rules come after the light ones and win
-   on equal specificity. ---- */
-:root[data-style][data-mode].palette-slate   { --accent: #5b7a99; --accent-hover: #4d6b88; --accent-soft: #e7edf3; --sel: #d3dfe9; --accent-text: #ffffff; }
-:root[data-style][data-mode].palette-forest  { --accent: #2f8f5b; --accent-hover: #26794c; --accent-soft: #e3f2e9; --sel: #cfe8da; --accent-text: #ffffff; }
-:root[data-style][data-mode].palette-plum    { --accent: #8b4a9c; --accent-hover: #774084; --accent-soft: #f2e7f5; --sel: #e4d2ea; --accent-text: #ffffff; }
-:root[data-style][data-mode].palette-amber   { --accent: #b5761b; --accent-hover: #9a6416; --accent-soft: #fbf0dc; --sel: #f0dfc0; --accent-text: #ffffff; }
-:root[data-style][data-mode].palette-teal    { --accent: #0f8b8d; --accent-hover: #0c7577; --accent-soft: #e0f2f2; --sel: #cbe6e6; --accent-text: #ffffff; }
-:root[data-style][data-mode].palette-rose    { --accent: #c0346b; --accent-hover: #a52a5b; --accent-soft: #fde8f0; --sel: #f7d3e1; --accent-text: #ffffff; }
-:root[data-style][data-mode].palette-indigo  { --accent: #4f46e5; --accent-hover: #4338ca; --accent-soft: #e9e7fd; --sel: #d7d4fb; --accent-text: #ffffff; }
-:root[data-style][data-mode].palette-sand    { --accent: #8a6d3b; --accent-hover: #755c31; --accent-soft: #f5efe3; --sel: #e9dfca; --accent-text: #ffffff; }
-/* 黑白：无彩色强调，靠对比度而不是色相区分。 */
-:root[data-style][data-mode].palette-mono    { --accent: #2b2d33; --accent-hover: #16181d; --accent-soft: #e8e9ec; --sel: #d8dade; --accent-text: #ffffff; }
-/* 系统配色：用系统的强调色（CSS Color 4 的 AccentColor 关键字，WebView2 与
-   浏览器都支持）。派生色用 color-mix；不支持时退回默认蓝。 */
-:root[data-style][data-mode].palette-system  {
-  --accent: AccentColor;
-  --accent-hover: color-mix(in srgb, AccentColor 84%, black);
-  --accent-soft: color-mix(in srgb, AccentColor 14%, white);
-  --sel: color-mix(in srgb, AccentColor 24%, white);
-  --accent-text: #ffffff;
+/* ==========================================================================
+   THE ACCENT - the single source every colour above derives from.
+   A palette only sets this one value; hover / soft / sel / on-accent and the
+   entire surface + text + syntax scale are computed from it below.
+   ========================================================================== */
+:root {
+  --accent: #2f6fed;
 }
-:root[data-style][data-mode="dark"].palette-slate  { --accent: #8fb0cc; --accent-hover: #a6c3da; --accent-soft: #24313c; --sel: #2b3d4c; --accent-text: #0d151c; }
-:root[data-style][data-mode="dark"].palette-forest { --accent: #5cc98a; --accent-hover: #7ad7a1; --accent-soft: #1c3327; --sel: #234434; --accent-text: #08160e; }
-:root[data-style][data-mode="dark"].palette-plum   { --accent: #c48fd4; --accent-hover: #d3a5e0; --accent-soft: #2e2133; --sel: #3d2b45; --accent-text: #170d1a; }
-:root[data-style][data-mode="dark"].palette-amber  { --accent: #e0a94f; --accent-hover: #eabb6c; --accent-soft: #332a18; --sel: #453823; --accent-text: #1a1206; }
-:root[data-style][data-mode="dark"].palette-teal   { --accent: #4fd1d3; --accent-hover: #6fdcde; --accent-soft: #12302f; --sel: #1a3f3e; --accent-text: #06201f; }
-:root[data-style][data-mode="dark"].palette-rose   { --accent: #f472a6; --accent-hover: #f78fba; --accent-soft: #3a1a2a; --sel: #4a2135; --accent-text: #2a0d19; }
-:root[data-style][data-mode="dark"].palette-indigo { --accent: #a5a0ff; --accent-hover: #bcb8ff; --accent-soft: #23214a; --sel: #2c2a5c; --accent-text: #0e0d26; }
-:root[data-style][data-mode="dark"].palette-sand   { --accent: #d8c08a; --accent-hover: #e3cfa0; --accent-soft: #2f2a1e; --sel: #3d3626; --accent-text: #1c1608; }
-:root[data-style][data-mode="dark"].palette-mono   { --accent: #d9dbe0; --accent-hover: #f0f1f4; --accent-soft: #2a2c31; --sel: #35383e; --accent-text: #14161a; }
-:root[data-style][data-mode="dark"].palette-system {
-  --accent: AccentColor;
-  --accent-hover: color-mix(in srgb, AccentColor 80%, white);
-  --accent-soft: color-mix(in srgb, AccentColor 26%, black);
-  --sel: color-mix(in srgb, AccentColor 40%, black);
-  --accent-text: #ffffff;
+/* A style's identity hue is a DEFAULT for when no palette class is present.
+   The app always writes one (including `palette-default`), so in practice the
+   palette wins - which is the point: the colour scheme owns the colour, the
+   style only owns how much of it to use. */
+:root[data-style="material"] { --accent: #6750a4; }
+:root[data-style="modern"] { --accent: #2563eb; }
+
+/* Dark accents come AFTER the light style defaults: same specificity (0,2,0),
+   later in the file, so a dark mode never ends up on a light style's hue.
+   A dark surface needs a LIGHTER accent or it reads as a hole. */
+:root[data-mode="dark"] { --accent: #5b9dff; }
+:root[data-style="material"][data-mode="dark"] { --accent: #d0bcff; }
+:root[data-style="modern"][data-mode="dark"]   { --accent: #60a5fa; }
+
+/* ---- palettes: ONE value each, per mode --------------------------------
+   The preset hues live in a single table so the appearance page's preview dots
+   read the SAME literal as the live accent (base.css used to carry a second
+   copy of all 11). A palette rule therefore only assigns --accent; everything
+   else - surfaces, text, code, syntax - is derived from it in one place.
+
+   0,4,0 puts a palette above the style default accent (0,2,0) and above the
+   style's dark accent (0,3,0), so picking a palette wins for every style and
+   regardless of load order. The dark rules come after the light ones. ---- */
+:root {
+  --accent-default: #2f6fed;
+  --accent-slate: #54718f;
+  --accent-forest: #257a4c;
+  --accent-plum: #8b4a9c;
+  --accent-amber: #9a6112;
+  --accent-teal: #0b7476;
+  --accent-rose: #c0346b;
+  --accent-indigo: #4f46e5;
+  --accent-sand: #8a6d3b;
+  /* 黑白：无彩色强调，靠对比度而不是色相区分。 */
+  --accent-mono: #2b2d33;
+  /* 系统配色：用系统的强调色（CSS Color 4 的 AccentColor 关键字，WebView2 与
+     浏览器都支持）。派生色用 color-mix；不支持时退回默认蓝。 */
+  --accent-system: AccentColor;
+}
+:root[data-mode="dark"] {
+  /* A dark surface needs a LIGHTER accent or it reads as a hole. */
+  --accent-default: #5b9dff;
+  --accent-slate: #8fb0cc;
+  --accent-forest: #5cc98a;
+  --accent-plum: #c48fd4;
+  --accent-amber: #e0a94f;
+  --accent-teal: #4fd1d3;
+  --accent-rose: #f472a6;
+  --accent-indigo: #a5a0ff;
+  --accent-sand: #d8c08a;
+  --accent-mono: #d9dbe0;
 }
 
-/* ---- palette tint: text, code and syntax follow the accent --------------
-   A palette used to move ONLY --accent / --accent-soft / --sel, while text and
-   code stayed on the neutral scale - so switching palette changed the buttons
-   and nothing else ("全是中间颜色"). These mixes derive the rest from the same
-   accent against the mode's neutral base, so a palette shifts the hue of the
-   whole page and the mode still decides light vs dark.
+:root[data-style][data-mode].palette-default { --accent: var(--accent-default); }
+:root[data-style][data-mode].palette-slate   { --accent: var(--accent-slate); }
+:root[data-style][data-mode].palette-forest  { --accent: var(--accent-forest); }
+:root[data-style][data-mode].palette-plum    { --accent: var(--accent-plum); }
+:root[data-style][data-mode].palette-amber   { --accent: var(--accent-amber); }
+:root[data-style][data-mode].palette-teal    { --accent: var(--accent-teal); }
+:root[data-style][data-mode].palette-rose    { --accent: var(--accent-rose); }
+:root[data-style][data-mode].palette-indigo  { --accent: var(--accent-indigo); }
+:root[data-style][data-mode].palette-sand    { --accent: var(--accent-sand); }
+:root[data-style][data-mode].palette-mono    { --accent: var(--accent-mono); }
+:root[data-style][data-mode].palette-system  { --accent: var(--accent-system); }
 
-   Ratios are low on purpose: a palette shifts the hue, it does not recolour the
-   page. Text stays near the neutral end so contrast is unchanged; the syntax
-   colours get a larger share because they are already saturated.
+/* ==========================================================================
+   THE DERIVATION - every colour in the app, from --accent and the ramp.
+   Declared at 0,1,0 and never overridden: the inputs (--accent, --n-*, --mix-*)
+   are what change, so there is exactly one place a colour can come from.
+   ========================================================================== */
+:root {
+  --bg: color-mix(in srgb, var(--accent) var(--mix-bg), var(--n-bg));
+  --panel: color-mix(in srgb, var(--accent) var(--mix-panel), var(--n-panel));
+  --panel-2: color-mix(in srgb, var(--accent) var(--mix-panel-2), var(--n-panel-2));
+  --panel-3: color-mix(in srgb, var(--accent) var(--mix-panel-3), var(--n-panel-3));
+  --border: color-mix(in srgb, var(--accent) var(--mix-line), var(--n-line));
+  --border-strong: color-mix(in srgb, var(--accent) var(--mix-line-strong),
+                             var(--n-line-strong));
+  --text: color-mix(in srgb, var(--accent) var(--mix-text), var(--n-text));
+  --text-dim: color-mix(in srgb, var(--accent) var(--mix-text-dim), var(--n-text-dim));
+  --text-faint: color-mix(in srgb, var(--accent) var(--mix-text-faint),
+                          var(--n-text-faint));
+  --code-bg: color-mix(in srgb, var(--accent) var(--mix-code-bg), var(--n-code));
+  --code-text: color-mix(in srgb, var(--accent) var(--mix-code-text), var(--n-code-text));
+  --titlebar: color-mix(in srgb, var(--accent) var(--mix-titlebar), var(--n-bg));
 
-   --code-bg is NOT here: it is a SURFACE, and surfaces belong to the theme
-   (Material/Modern already derive theirs from the accent). Mixing it here as
-   well would tint the code ground twice. */
-:root[data-style][data-mode][class*="palette-"] {
-  --text: color-mix(in srgb, var(--accent) 8%, var(--text-base));
-  --text-dim: color-mix(in srgb, var(--accent) 12%, var(--text-dim-base));
-  --text-faint: color-mix(in srgb, var(--accent) 14%, var(--text-faint-base));
-  --code-text: color-mix(in srgb, var(--accent) 8%, var(--code-text-base));
-  --hl-kw: color-mix(in srgb, var(--accent) 18%, var(--hl-kw-base));
-  --hl-ty: color-mix(in srgb, var(--accent) 18%, var(--hl-ty-base));
-  --hl-st: color-mix(in srgb, var(--accent) 18%, var(--hl-st-base));
-  --hl-nu: color-mix(in srgb, var(--accent) 18%, var(--hl-nu-base));
-  --hl-cm: color-mix(in srgb, var(--accent) 18%, var(--hl-cm-base));
-  --hl-pp: color-mix(in srgb, var(--accent) 18%, var(--hl-pp-base));
-  --hl-fn: color-mix(in srgb, var(--accent) 18%, var(--hl-fn-base));
-  --hl-at: color-mix(in srgb, var(--accent) 18%, var(--hl-at-base));
-  --hl-tg: color-mix(in srgb, var(--accent) 18%, var(--hl-tg-base));
-  --hl-me: color-mix(in srgb, var(--accent) 18%, var(--hl-me-base));
-  --hl-ad: color-mix(in srgb, var(--accent) 18%, var(--hl-ad-base));
-  --hl-de: color-mix(in srgb, var(--accent) 18%, var(--hl-de-base));
+  --accent-hover: color-mix(in srgb, var(--accent) 84%, var(--n-shift));
+  --accent-soft: color-mix(in srgb, var(--accent) var(--mix-accent-soft), var(--n-panel-2));
+  --accent-text: var(--n-on-accent);
+  --sel: color-mix(in srgb, var(--accent) var(--mix-sel), var(--n-panel-2));
+  /* --mix-hover / --mix-active default to 0%, which makes these exactly the
+     neutral wash. A style that wants tonal hover raises the ratio; Modern
+     keeps it at 0 so the accent never paints a rectangle on every row. */
+  --hover: color-mix(in srgb, var(--accent) var(--mix-hover), var(--n-hover));
+  --active: color-mix(in srgb, var(--accent) var(--mix-active), var(--n-active));
+  /* "background work" dot: the accent, muted, so it reads as a quieter state
+     of the same colour instead of a second unrelated hue. */
+  --background: color-mix(in srgb, var(--accent) 55%, var(--n-text-dim));
+  --focus-ring: 0 0 0 3px var(--accent-soft);
+
+  /* Syntax: the mode's semantic hue + a share of the accent, so a palette
+     shifts the whole block's temperature without destroying the meaning. */
+  --hl-kw: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-kw-base));
+  --hl-ty: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-ty-base));
+  --hl-st: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-st-base));
+  --hl-nu: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-nu-base));
+  --hl-cm: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-cm-base));
+  --hl-pp: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-pp-base));
+  --hl-fn: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-fn-base));
+  --hl-at: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-at-base));
+  --hl-tg: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-tg-base));
+  --hl-me: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-me-base));
+  --hl-ad: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-ad-base));
+  --hl-de: color-mix(in srgb, var(--accent) var(--mix-hl), var(--hl-de-base));
 }
 
 * { box-sizing: border-box; }

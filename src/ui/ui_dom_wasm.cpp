@@ -1185,7 +1185,7 @@ EM_JS(void, fs_dom_appearance, (const char* palette, const char* mode,
     if (c.indexOf('palette-') === 0) stale.push(c);
   }
   for (var k = 0; k < stale.length; k++) root.classList.remove(stale[k]);
-  if (pal && pal !== 'default') root.classList.add('palette-' + pal);
+  if (pal) root.classList.add('palette-' + pal);
   root.setAttribute('data-mode', m);
   var st = UTF8ToString(style);
   root.setAttribute('data-style', st || 'classic');
