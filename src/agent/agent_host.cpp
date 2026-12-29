@@ -2477,9 +2477,22 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   // actually ran.
   const ContextInput env = seed_for(sid);
   std::string eff_model = model;
+  // THE PROVIDER IS PART OF THE CHOICE. A role model picked in the settings /
+  // picker stores only the model id, so the request went to the SESSION's
+  // provider ("模型名称走选择的，供应商走主会话的"). Read the provider that was
+  // stored next to the model, and only when the role model is actually in use.
+  std::string eff_provider = env.provider;
   if (eff_model.empty() && deps_.setting) {
-    Json rv = deps_.setting(env.pid, role_model_key(role), Json(""));
+    const std::string mkey = role_model_key(role);
+    Json rv = deps_.setting(env.pid, mkey, Json(""));
     if (rv.is_string()) eff_model = rv.get<std::string>();
+    if (!eff_model.empty()) {
+      Json pv = deps_.setting(env.pid, mkey + ".provider", Json(""));
+      if (pv.is_string()) {
+        const std::string p = pv.get<std::string>();
+        if (!p.empty()) eff_provider = p;
+      }
+    }
   }
   if (eff_model.empty()) eff_model = env.model;
   const auto started = std::chrono::steady_clock::now();
@@ -2550,6 +2563,9 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   //     agent id for a nested one. That is what the panel draws as the tree.
   const std::string route = seed.sid.empty() ? sid : seed.sid;
   seed.sid = route;
+  // The role's provider (when a role model was picked with one) travels with
+  // the seed so the subagent's loop posts to the SAME provider as its model.
+  if (!eff_provider.empty()) seed.provider = eff_provider;
   // `parentId` + `depth` travel with the event so the panel can draw the
   // nesting: a subagent spawned by a subagent has that agent as its parent.
   std::string parent_agent;

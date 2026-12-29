@@ -14991,6 +14991,11 @@ VNodePtr UiApp::build_settings() {
         while (ang < 0) ang += 360.0;
         while (ang >= 360.0) ang -= 360.0;
         double r = std::sqrt((x - 0.5) * (x - 0.5) + (y - 0.5) * (y - 0.5)) * 2.0;
+        // ONLY THE INNER DISC PICKS A COLOUR. The wheel's box is a square, so its
+        // corners and the preset ring are outside the disc; treating them as a
+        // hue/lightness position made a click in the empty corner change the
+        // accent ("空白地方居然还能选择颜色"). The disc is inset 26px of 210px.
+        if (r > 0.7524) return;
         if (r > 1.0) r = 1.0;
         // Lightness follows the radius: the centre is the dark end, the rim the
         // pure hue. The accent itself stays readable on both modes.
@@ -15015,15 +15020,27 @@ VNodePtr UiApp::build_settings() {
           const char* tip;
         };
         static const Preset kPresets[] = {
-            {"default", "--accent-default", "默认"},
-            {"slate", "--accent-slate", "石板"},
-            {"forest", "--accent-forest", "森林"},
-            {"plum", "--accent-plum", "梅紫"},
+            // ORDERED BY HUE so the ring reads as a hue ring: each dot sits at
+            // the hue it applies, matching the field inside it. The classic blue
+            // (`default`) is the anchor at ~220 deg and stays.
+            {"red", "--accent-red", "红"},
+            {"orange", "--accent-orange", "橙"},
             {"amber", "--accent-amber", "琥珀"},
+            {"yellow", "--accent-yellow", "黄"},
+            {"lime", "--accent-lime", "青柠"},
+            {"green", "--accent-green", "绿"},
+            {"forest", "--accent-forest", "森林"},
             {"teal", "--accent-teal", "青绿"},
+            {"cyan", "--accent-cyan", "青"},
+            {"blue", "--accent-blue", "蓝"},
+            {"default", "--accent-default", "默认"},
+            {"indigo", "--accent-indigo", "靛蓝"},
+            {"violet", "--accent-violet", "紫"},
+            {"plum", "--accent-plum", "梅紫"},
+            {"magenta", "--accent-magenta", "洋红"},
             {"rose", "--accent-rose", "玫红"},
-            {"indigo", "--accent-indigo", "靖蓝"},
             {"sand", "--accent-sand", "沙金"},
+            {"slate", "--accent-slate", "石板"},
             {"mono", "--accent-mono", "黑白"},
         };
         const int n = static_cast<int>(sizeof(kPresets) / sizeof(kPresets[0]));
@@ -17569,6 +17586,12 @@ void UiApp::pick_model(const std::string& provider_id, const std::string& model_
     const std::string key = role_setting_key(st_.model_picker_role);
     if (!key.empty()) {
       set_setting(key, model_id);
+      // THE PROVIDER TRAVELS WITH THE MODEL. A role model is stored as a plain
+      // id, so the subagent posted it to the SESSION's provider - a model on a
+      // different vendor failed or silently ran another one ("模型名称走选择的，
+      // 供应商走主会话的"). Stored next to the model in its own key (empty =
+      // inherit the session provider).
+      set_setting(key + ".provider", provider_id);
       toast(tr("已设为 ") + model_id);
     }
     return;
@@ -17720,8 +17743,11 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
   std::string shown_model = current;
   std::string shown_provider = current_provider;
   if (session_picker && st_.model_picker_role != "main") {
-    shown_model = sv_str(st_.settings_values, role_setting_key(st_.model_picker_role), "");
-    shown_provider.clear();
+    const std::string rk = role_setting_key(st_.model_picker_role);
+    shown_model = sv_str(st_.settings_values, rk, "");
+    // The role's own provider, so the picker opens on the vendor the model
+    // really lives on (empty = inherit the session's provider).
+    shown_provider = sv_str(st_.settings_values, rk + ".provider", "");
   }
   H pop = el("div", session_picker ? "model-picker" : "model-picker plain");
   pop.key("model-picker:" + owner);

@@ -246,6 +246,18 @@
   --accent-sand: #8a6d3b;
   /* 黑白：无彩色强调，靠对比度而不是色相区分。 */
   --accent-mono: #2b2d33;
+  /* The rest of the hue wheel. The preset ring is a HUE RING, so it needs a
+     colour per hue sector - without these the ring had gaps where a hue simply
+     had no preset ("原来的经典的蓝就没了"). */
+  --accent-red: #c62828;
+  --accent-orange: #c2571a;
+  --accent-yellow: #96760a;
+  --accent-lime: #4f8a1c;
+  --accent-green: #1f8a4c;
+  --accent-cyan: #0b7d8f;
+  --accent-blue: #1f6fd0;
+  --accent-violet: #6b46c1;
+  --accent-magenta: #a8338c;
   /* 系统配色：用系统的强调色（CSS Color 4 的 AccentColor 关键字，WebView2 与
      浏览器都支持）。派生色用 color-mix；不支持时退回默认蓝。 */
   --accent-system: AccentColor;
@@ -262,6 +274,15 @@
   --accent-indigo: #a5a0ff;
   --accent-sand: #d8c08a;
   --accent-mono: #d9dbe0;
+  --accent-red: #ff8a80;
+  --accent-orange: #ffab6b;
+  --accent-yellow: #e8c95a;
+  --accent-lime: #a6d96a;
+  --accent-green: #6fd39a;
+  --accent-cyan: #5fd0e0;
+  --accent-blue: #7fb2ff;
+  --accent-violet: #b39bff;
+  --accent-magenta: #e79ad6;
 }
 
 :root[data-style][data-mode].palette-default { --accent: var(--accent-default); }
@@ -275,6 +296,15 @@
 :root[data-style][data-mode].palette-sand    { --accent: var(--accent-sand); }
 :root[data-style][data-mode].palette-mono    { --accent: var(--accent-mono); }
 :root[data-style][data-mode].palette-system  { --accent: var(--accent-system); }
+:root[data-style][data-mode].palette-red     { --accent: var(--accent-red); }
+:root[data-style][data-mode].palette-orange  { --accent: var(--accent-orange); }
+:root[data-style][data-mode].palette-yellow  { --accent: var(--accent-yellow); }
+:root[data-style][data-mode].palette-lime    { --accent: var(--accent-lime); }
+:root[data-style][data-mode].palette-green   { --accent: var(--accent-green); }
+:root[data-style][data-mode].palette-cyan    { --accent: var(--accent-cyan); }
+:root[data-style][data-mode].palette-blue    { --accent: var(--accent-blue); }
+:root[data-style][data-mode].palette-violet  { --accent: var(--accent-violet); }
+:root[data-style][data-mode].palette-magenta { --accent: var(--accent-magenta); }
 
 /* ==========================================================================
    THE DERIVATION - every colour in the app, from --accent and the ramp.
