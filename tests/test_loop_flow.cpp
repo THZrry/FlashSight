@@ -599,6 +599,71 @@ FS_TEST(host_send_wires_tools_and_system_prompt) {
   EXPECT_TRUE(user.find("hello") != std::string::npos);
 }
 
+// ---------- manual 模式：工具表里没有可写的派活工具 ----------
+//
+// 用户要求：“manual 模式禁用可写子代理，只有只读的能留下来”。之前只删了
+// research_step，complete_step / emit_steps（都是可写的）还在工具表里，而提示词
+// 又写着 manual 不派活。
+FS_TEST(host_manual_mode_has_no_writable_delegation_tools) {
+  Json full = Json::object();
+  full["meta"] = Json{{"sid", "s_manual"}, {"pid", "p1"}, {"cwd", "C:/proj"},
+                      {"title", "t"}};
+  full["sessionSettings"] = Json{{"model", "model-x"}, {"filePerm", "approve"}};
+  full["turns"] = Json::array();
+  std::vector<ModelCallRequest> requests;
+  AgentHostDeps deps;
+  deps.load_full = [&full](const std::string&, Json* out) -> FsResult {
+    *out = full;
+    return FsResult::success();
+  };
+  deps.append_turn = [&full](const std::string&, const Json& turn) -> FsResult {
+    full["turns"].push_back(turn);
+    return FsResult::success();
+  };
+  deps.call_model = [&requests](const ModelCallRequest& req, ModelCallResult* out,
+                                const std::function<void(const std::string&)>&) {
+    requests.push_back(req);
+    out->text = "ok";
+    return FsResult::success();
+  };
+  AgentHost host(std::move(deps));
+  host.register_builtin_tools(nullptr);
+
+  ASSERT_TRUE(host.send("s_manual", "hello", Json::object(), false, "approve",
+                        "model-x").ok());
+  ASSERT_TRUE(!requests.empty());
+  bool has_complete = false, has_emit = false, has_research = false;
+  bool has_spawn = false, has_read = false;
+  for (auto& t : requests[0].tools) {
+    std::string n = jsonutil::get<std::string>(t, "name", "");
+    if (n == "complete_step") has_complete = true;
+    if (n == "emit_steps") has_emit = true;
+    if (n == "research_step") has_research = true;
+    if (n == "subagent_spawn") has_spawn = true;
+    if (n == "read_file") has_read = true;
+  }
+  EXPECT_FALSE(has_complete);
+  EXPECT_FALSE(has_emit);
+  EXPECT_FALSE(has_research);
+  // The read-only route stays: subagent_spawn is still there, and the spawn op
+  // rejects every writable preset.
+  EXPECT_TRUE(has_spawn);
+  EXPECT_TRUE(has_read);
+  const std::string sys = jsonutil::get<std::string>(requests[0].messages[0], "content", "");
+  EXPECT_TRUE(sys.find("readonly-research") != std::string::npos);
+  EXPECT_TRUE(sys.find("FIRST choice") == std::string::npos);
+
+  // A writable preset cannot be spawned in manual mode: a background agent has
+  // nobody to approve the write.
+  ToolContext ctx = host.test_tool_ctx("s_manual", false);
+  ASSERT_TRUE(static_cast<bool>(ctx.subagent_op));
+  FsResult denied = ctx.subagent_op(
+      Json{{"op", "spawn"}, {"kind", "local-research"}, {"task", "write it"}}, nullptr);
+  EXPECT_FALSE(denied.ok());
+  EXPECT_EQ(static_cast<int>(denied.code),
+            static_cast<int>(ErrCode::kPermissionDenied));
+}
+
 // A fired wake must actually START the next turn. wake.fired used to be emitted
 // into the void: the scheduler fired, the UI showed nothing, and the task never
 // resumed ("没能计划唤醒").

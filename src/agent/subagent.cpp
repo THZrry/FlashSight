@@ -310,10 +310,14 @@ std::vector<PresetAgent> builtin_preset_agents() {
   // The ORIGINAL local-research: cannot write at all (see read_only_tool).
   v.push_back(PresetAgent{"readonly-research", "只读检查本地代码库（找 bug、代码分析、文件行数据）",
                           true, false, true, true, ""});
-  // research_step's own agent. Read-only: it answers a question and the plan /
-  // todo list stay the main agent's job.
-  v.push_back(PresetAgent{"research", "调研（只读子代理，结果回主代理）",
-                          true, false, true, true, ""});
+  // research_step's own agent. It is a FORK (the main agent continuing in an
+  // isolated context), so it inherits the session's full tool set and
+  // permission: a research agent that cannot run a command or write a scratch
+  // script has to guess about what it was asked to inspect. The read-only
+  // variant is `readonly-research` below; that is where the permission is
+  // narrowed, and it is the only preset that is narrowed.
+  v.push_back(PresetAgent{"research", "调研（子代理，结果回主代理）",
+                          true, false, false, true, ""});
   v.push_back(PresetAgent{"explore", "通用探索（预置）", true, false, false, true, ""});
   // complete_step's agent and emit_steps' parallel worker. Both are INTERNAL:
   // the tools that use them are the public interface, so they are hidden from

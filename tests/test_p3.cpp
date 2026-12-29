@@ -753,12 +753,14 @@ FS_TEST(preset_agents_cover_addon1) {
   for (auto& p : v) {
     if (p.name == "complete-step") EXPECT_FALSE(p.parallel);
   }
-  // local-research inherits the session's permission; readonly-research and
-  // research cannot write at all.
+  // local-research and research inherit the session's permission; only
+  // readonly-research cannot write at all. research_step's agent is a fork of
+  // the main agent, so it gets the full tool set - the permission narrowing
+  // lives in readonly-research, and nowhere else.
   for (auto& p : v) {
     if (p.name == "local-research") EXPECT_FALSE(p.read_only);
     if (p.name == "readonly-research") EXPECT_TRUE(p.read_only);
-    if (p.name == "research") EXPECT_TRUE(p.read_only);
+    if (p.name == "research") EXPECT_FALSE(p.read_only);
   }
 }
 

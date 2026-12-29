@@ -957,3 +957,89 @@ FS_TEST(context_runtime_nudge_names_delegation) {
   EXPECT_TRUE(frt.find("FIRST choice is delegation") == std::string::npos);
   EXPECT_TRUE(frt.find("research_step") == std::string::npos);
 }
+
+// ---------- 派活规则只在一处说，且强度只有一种 ----------
+//
+// 用户反馈：模型依旧不积极调 complete_step / emit_steps，“提示词拼接可能有问题，
+// 应该放的集中一点并且上下文不要有矛盾说法”。根因是同一件事被说了四遍，强度还
+// 不一样：tool_hint 里是 MUST，决策顺序里是“需求不清楚”，runtime 里是“默认”。
+// 模型读到冲突就挑最省事的那条：自己在主会话里把整轮做完。
+FS_TEST(context_delegation_rules_are_stated_once) {
+  ContextInput in = make_ctx(ContextLang::kEn);
+  in.allow_subagents = true;
+  std::string sys = AgentContext::build_system(in);
+  auto count = [&sys](const std::string& needle) {
+    size_t n = 0, p = 0;
+    while ((p = sys.find(needle, p)) != std::string::npos) {
+      ++n;
+      p += needle.size();
+    }
+    return n;
+  };
+  // The strength is stated ONCE. Two statements of it with different wording is
+  // what the model resolved by doing the work itself.
+  EXPECT_EQ(count("FIRST choice"), static_cast<size_t>(1));
+  EXPECT_EQ(count("SCHEDULER"), static_cast<size_t>(1));
+  EXPECT_EQ(count("decision order"), static_cast<size_t>(1));
+  EXPECT_EQ(count("Anti-pattern"), static_cast<size_t>(1));
+  EXPECT_EQ(count("Default next action"), static_cast<size_t>(1));
+  // The tool index says what a tool IS, never how strongly to use it.
+  EXPECT_TRUE(sys.find("MUST call this before writing the todo") == std::string::npos);
+  EXPECT_TRUE(sys.find("the FIRST choice after planning") == std::string::npos);
+  EXPECT_TRUE(sys.find("the FIRST choice for independent items") == std::string::npos);
+  // The rules that used to say "do it with read_file / find_files / terminal"
+  // now name the delegation for the main conversation instead, so they no longer
+  // contradict the scheduling rule 20 lines below.
+  EXPECT_TRUE(sys.find("Investigate before acting") != std::string::npos);
+  EXPECT_TRUE(sys.find("research_step") != std::string::npos);
+
+  ContextInput zh = in;
+  zh.lang = ContextLang::kZh;
+  std::string zsys = AgentContext::build_system(zh);
+  auto zcount = [&zsys](const std::string& needle) {
+    size_t n = 0, p = 0;
+    while ((p = zsys.find(needle, p)) != std::string::npos) {
+      ++n;
+      p += needle.size();
+    }
+    return n;
+  };
+  EXPECT_EQ(zcount("第一选择"), static_cast<size_t>(1));
+  EXPECT_EQ(zcount("调度者"), static_cast<size_t>(1));
+  EXPECT_EQ(zcount("决策顺序"), static_cast<size_t>(1));
+  EXPECT_EQ(zcount("反模式"), static_cast<size_t>(1));
+  EXPECT_TRUE(zsys.find("写 todo 之前**必须**先用它调研") == std::string::npos);
+}
+
+// ---------- manual 模式：只留只读子代理 ----------
+//
+// 用户要求：“manual 模式禁用可写子代理，只有只读的能留下来”。之前只删了
+// research_step，complete_step / emit_steps（都是可写的）还在工具表里，
+// 提示词也还在教模型派活。
+FS_TEST(context_manual_mode_keeps_only_read_only_agents) {
+  ContextInput in = make_ctx(ContextLang::kEn);
+  in.allow_subagents = true;
+  in.disabled_tools.push_back("research_step");
+  in.disabled_tools.push_back("complete_step");
+  in.disabled_tools.push_back("emit_steps");
+  std::string sys = AgentContext::build_system(in);
+  // No scheduling rule at all: those tools are gone from the tool list.
+  EXPECT_TRUE(sys.find("FIRST choice") == std::string::npos);
+  EXPECT_TRUE(sys.find("SCHEDULER") == std::string::npos);
+  EXPECT_TRUE(sys.find("decision order") == std::string::npos);
+  // The read-only preset is still reachable and is named as the alternative.
+  EXPECT_TRUE(sys.find("readonly-research") != std::string::npos);
+
+  RuntimeState st;
+  std::string rt = AgentContext::build_runtime(in, st);
+  EXPECT_TRUE(rt.find("manual mode") != std::string::npos);
+  EXPECT_TRUE(rt.find("readonly-research") != std::string::npos);
+  EXPECT_TRUE(rt.find("complete_step") == std::string::npos);
+
+  ContextInput zh = in;
+  zh.lang = ContextLang::kZh;
+  std::string zsys = AgentContext::build_system(zh);
+  EXPECT_TRUE(zsys.find("第一选择") == std::string::npos);
+  EXPECT_TRUE(zsys.find("调度者") == std::string::npos);
+  EXPECT_TRUE(zsys.find("readonly-research") != std::string::npos);
+}

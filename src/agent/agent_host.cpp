@@ -694,19 +694,28 @@ ContextInput AgentHost::build_context(const std::string& sid, bool auto_mode,
   }
 
   in.tools = tools_.neutral_defs();
-  // `research_step` is a delegation, and delegation is an AUTOMATIC-mode tool.
+  // MANUAL MODE (permission=approve) HAS NO WRITABLE SUBAGENTS.
   //
-  // A manual round is one exchange the user drives and watches; handing the
-  // reading to a background agent hides the work from them and returns a summary
-  // they cannot inspect. The other two modes are "放手" by definition, so the
-  // tool is available there and only there.
+  // A manual round is one exchange the user drives and watches, and every write
+  // in it needs their approval - a background agent has nobody to ask. So the
+  // delegation tools that spawn a WRITABLE agent are removed: complete_step,
+  // emit_steps and research_step (its preset `research` is a fork with the full
+  // tool set). `subagent_spawn` stays and the spawn op rejects writable kinds,
+  // so `readonly-research` - the one preset that cannot write - is what is left.
+  //
+  // This used to drop only research_step, which left complete_step / emit_steps
+  // (both writable) in the tool list while the prompt said manual mode does not
+  // delegate.
   const bool manual_mode = permission == "approve";
   if (auto_mode || manual_mode) {
     Json filtered = Json::array();
     for (auto& t : in.tools) {
       std::string n = jsonutil::get<std::string>(t, "name", "");
       if (auto_mode && n == "ask") continue;
-      if (manual_mode && n == "research_step") continue;
+      if (manual_mode &&
+          (n == "research_step" || n == "complete_step" || n == "emit_steps")) {
+        continue;
+      }
       filtered.push_back(t);
     }
     in.tools = filtered;
@@ -714,7 +723,11 @@ ContextInput AgentHost::build_context(const std::string& sid, bool auto_mode,
       in.allow_ask = false;
       in.disabled_tools.push_back("ask");
     }
-    if (manual_mode) in.disabled_tools.push_back("research_step");
+    if (manual_mode) {
+      in.disabled_tools.push_back("research_step");
+      in.disabled_tools.push_back("complete_step");
+      in.disabled_tools.push_back("emit_steps");
+    }
   }
   in.skills = skills_.list_json(parse_think_lang(tl.empty() ? "auto" : tl));
 
@@ -1254,12 +1267,10 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
                                                       Json* out) -> FsResult {
     std::string op = jsonutil::get<std::string>(args, "op", "");
     if (op == "research") {
-      // READ-ONLY research. A research agent that can write is a research agent
-      // that will "fix" what it was asked to inspect, and it must never tick a
-      // checklist item - the plan and the todo list belong to the caller.
-      //
-      // Its own preset (`research`), NOT `local-research`: that name now means
-      // a normal writable agent, and research_step must stay read-only.
+      // The research fork. Its preset (`research`) inherits the session's full
+      // tool set and permission - the read-only variant is `readonly-research`,
+      // reached through subagent_spawn. It must never tick a checklist item:
+      // the plan and the todo list belong to the caller.
       return do_spawn("research", "researchStep", args, /*force_wait=*/true, out);
     }
     if (op == "complete") {
@@ -1283,6 +1294,21 @@ ToolContext AgentHost::make_ctx(const std::string& sid, bool auto_mode) {
             "kind \"" + kind +
                 "\" is internal to complete_step / emit_steps; use that tool, "
                 "or pick local-research / readonly-research / research / explore");
+      }
+      // MANUAL MODE KEEPS ONLY THE READ-ONLY PRESET.
+      //
+      // build_context removes complete_step / emit_steps / research_step in
+      // manual mode, but subagent_spawn is still there and its `kind` is a free
+      // string: without this check the model could hand the write to a
+      // background agent that has nobody to approve it. The same gate is
+      // checked here rather than in the tool layer, because the tool layer does
+      // not know the session's permission.
+      const ContextInput env = seed_for(sid);
+      if (env.permission == "approve" && !preset_read_only(kind)) {
+        return FsResult::error(
+            ErrCode::kPermissionDenied,
+            "manual mode: only the read-only preset (readonly-research) may be "
+            "spawned - a background agent has nobody to approve a write");
       }
       return do_spawn(kind, "main", args, /*force_wait=*/false, out);
     }
