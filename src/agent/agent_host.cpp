@@ -770,6 +770,15 @@ ContextInput AgentHost::build_context(const std::string& sid, bool auto_mode,
       in.session_title = jsonutil::get<std::string>(full["meta"], "title", "");
       pid = jsonutil::get<std::string>(full["meta"], "pid", "");
     }
+    // 工作偏好是会话级设置（与 model / thinking / permission 同级）。
+    // 它曾经只存在全局设置里，于是一个会话里选的「不用子代理」把所有会话都
+    // 改了；全局值现在是新会话的默认。
+    if (full.contains("sessionSettings") && full["sessionSettings"].is_object()) {
+      const Json& ss = full["sessionSettings"];
+      in.work_delegation = jsonutil::get<std::string>(ss, "workDelegation", "");
+      in.work_cadence = jsonutil::get<std::string>(ss, "workCadence", "");
+      in.work_design = jsonutil::get<std::string>(ss, "workDesign", "");
+    }
   }
   in.pid = pid;
   if (deps_.setting) {
@@ -779,14 +788,19 @@ ContextInput AgentHost::build_context(const std::string& sid, bool auto_mode,
     if (dep.is_number()) in.max_subagent_depth = static_cast<int>(dep.get<int64_t>());
     Json mem = deps_.setting(pid, "model.longMemory", Json::object());
     if (mem.is_object()) in.memory = mem;
-    // 工作偏好：两个轴都从设置读。空/未知值 = 默认（一步步做 + 及时汇报），
-    // 与 UI 的默认选项一致。
-    Json wd = deps_.setting("", "work.delegation", Json(""));
-    if (wd.is_string()) in.work_delegation = wd.get<std::string>();
-    Json wc = deps_.setting("", "work.cadence", Json(""));
-    if (wc.is_string()) in.work_cadence = wc.get<std::string>();
-    Json wds = deps_.setting("", "work.design", Json(""));
-    if (wds.is_string()) in.work_design = wds.get<std::string>();
+    // 全局 work.* 只是新会话的默认：会话自己选过就以会话为准（见上）。
+    if (in.work_delegation.empty()) {
+      Json wd = deps_.setting("", "work.delegation", Json(""));
+      if (wd.is_string()) in.work_delegation = wd.get<std::string>();
+    }
+    if (in.work_cadence.empty()) {
+      Json wc = deps_.setting("", "work.cadence", Json(""));
+      if (wc.is_string()) in.work_cadence = wc.get<std::string>();
+    }
+    if (in.work_design.empty()) {
+      Json wds = deps_.setting("", "work.design", Json(""));
+      if (wds.is_string()) in.work_design = wds.get<std::string>();
+    }
   }
   in.os = platform_name();
   // GIT SUMMARY: CACHED, and never inside the backend lock.
@@ -904,10 +918,8 @@ RuntimeState AgentHost::collect_runtime(const std::string& sid) {
     j["status"] = subagent_status_str(r.status);
     st.subagents.push_back(j);
   }
-  // 工作偏好的变更备注：取一次就清（下一轮不再重复）。
   auto lit = loops_.find(sid);
   if (lit != loops_.end() && lit->second) {
-    st.work_pref_note = lit->second->take_work_pref_note();
     // 权限 / 模式是 LOOP 上的当前值（set_permission / set_auto_mode 立即生效），
     // 比上一次 send 的上下文快。
     st.permission = lit->second->context().permission;
@@ -2240,42 +2252,6 @@ void AgentHost::set_session_auto_mode(const std::string& sid, bool on) {
   if (it != loops_.end() && it->second) it->second->set_auto_mode(on);
 }
 
-// 工作偏好的改动：记一条待追加的备注，下一轮带一次。
-//
-// This is the append-only half of the preference feature. The setting itself is
-// written by the UI (settings.set) and read by build_context on every send, so
-// the SYSTEM PROMPT already carries the current value - but the running
-// conversation was built with the OLD one, and rewriting the prefix would throw
-// away the provider's prompt cache. A one-shot note tells the model what
-// changed; the next compaction rebuilds the prompt from the settings and the
-// note is no longer needed.
-FsResult AgentHost::note_work_pref(const std::string& sid, const std::string& axis,
-                                  const std::string& value) {
-  std::lock_guard<std::recursive_mutex> host_lock(lock());
-  auto it = loops_.find(sid);
-  if (it == loops_.end() || !it->second) {
-    // No loop yet: the setting is already stored and the FIRST context built for
-    // this session will read it, so nothing is lost.
-    return FsResult::success(Json{{"applied", false}});
-  }
-  const bool zh = it->second->context().lang == ContextLang::kZh;
-  std::string label;
-  if (axis == "cadence") {
-    label = value == "long" ? (zh ? "长时间执行" : "long run")
-                             : (zh ? "及时汇报" : "report promptly");
-  } else {
-    label = value == "none" ? (zh ? "不用子代理" : "no subagents")
-            : value == "parallel" ? (zh ? "并行高效完成" : "parallel")
-                                   : (zh ? "一步步做" : "one step at a time");
-  }
-  std::string note = zh
-      ? ("SYSTEM: 用户把工作偏好改变成为了「" + label + "」。从本轮开始按这个方式工作。")
-      : ("SYSTEM: the user changed the work preference to \"" + label +
-         "\". Work that way from this round on.");
-  it->second->set_work_pref_note(note);
-  return FsResult::success(Json{{"applied", true}, {"note", note}});
-}
-
 // 下一轮备注：自动模式下用户留给下一轮的输入。
 //
 // It is stored on the LOOP (not in the transcript) because it belongs to a round
@@ -2495,6 +2471,14 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
     }
   }
   if (eff_model.empty()) eff_model = env.model;
+  // 思考档位也是角色级的（model.role.<role>.thinking）：空 = 用该模型自己的默认档。
+  std::string eff_thinking;
+  if (deps_.setting) {
+    const std::string mkey = role_model_key(role);
+    Json tv = deps_.setting(env.pid, mkey + ".thinking", Json(""));
+    if (tv.is_string()) eff_thinking = tv.get<std::string>();
+  }
+  if (eff_thinking.empty()) eff_thinking = env.thinking;
   const auto started = std::chrono::steady_clock::now();
   std::string id;
   for (;;) {
@@ -2599,6 +2583,7 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
   req["kind"] = kind;
   req["task"] = task;
   req["model"] = eff_model;
+  req["thinking"] = eff_thinking;
   if (extra.is_object()) {
     for (auto it = extra.begin(); it != extra.end(); ++it) req[it.key()] = it.value();
   }
@@ -2841,6 +2826,9 @@ FsResult AgentHost::run_subagent(const Json& req, const ContextInput& seed, Json
   opts.cwd = ctx.cwd;
   opts.model = ctx.model;
   opts.provider = ctx.provider;
+  // 角色自己的思考档（model.role.<role>.thinking，空 = 模型默认）。
+  opts.thinking = jsonutil::get<std::string>(req, "thinking", "");
+  if (opts.thinking.empty()) opts.thinking = seed.thinking;
   // A subagent's permission never exceeds its parent's. A read-only preset is
   // clamped further: it may not write at all, regardless of the parent.
   opts.permission = read_only ? "permissive" : seed.permission;

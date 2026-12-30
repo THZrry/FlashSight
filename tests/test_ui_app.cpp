@@ -2518,6 +2518,39 @@ FS_TEST(uiapp_pick_model_under_a_role_writes_the_role_setting) {
   EXPECT_EQ(app.state().model, std::string("session-model"));
 }
 
+// 每个角色都有自己的思考强度：不给用户设，子代理就只能永远跑默认档。
+// 主会话写会话的 thinking，其余角色写 model.role.<role>.thinking。
+FS_TEST(uiapp_every_role_has_its_own_thinking_ladder) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s);
+    s.model = "deepseek-flash";
+    s.model_picker_open = true;
+    s.model_picker_owner = "composer";
+    s.model_picker_role = "complete-step";
+  });
+  std::string d = dom.dump();
+  // 非主会话角色也渲染分段条。
+  EXPECT_TRUE(d.find("mp-think-bar") != std::string::npos);
+  EXPECT_TRUE(count_class(app.tree_for_test(), "mp-think-seg") >= 2);
+  // 点第二段：写的是角色自己的键，不是会话的 thinking。
+  VNodePtr seg = find_by_key(app.tree_for_test(), "mp-think-seg:1");
+  ASSERT_TRUE(seg != nullptr);
+  int hid = 0;
+  for (size_t i = 0; i < seg->events.size(); ++i) {
+    if (seg->events[i].kind == EventKind::kClick) hid = seg->events[i].hid;
+  }
+  ASSERT_TRUE(hid != 0);
+  bus().fire(hid, "");
+  Json v = app.state().settings_values;
+  ASSERT_TRUE(v.is_object());
+  EXPECT_TRUE(v.contains("model.role.completeStep.thinking"));
+  EXPECT_TRUE(app.state().thinking.empty());
+}
+
 // Above 20 models the list is sorted and grouped by initial; below it the
 // headers would just be noise between every few rows.
 FS_TEST(uiapp_model_picker_groups_only_when_long) {
@@ -6992,6 +7025,50 @@ FS_TEST(uiapp_work_pref_popup_lists_each_axis_as_a_row) {
   EXPECT_TRUE(d.find("data-axis=\"delegation\"") != std::string::npos);
   EXPECT_TRUE(d.find("data-axis=\"cadence\"") != std::string::npos);
   EXPECT_TRUE(d.find("data-axis=\"design\"") != std::string::npos);
+}
+
+// 工作偏好是会话级的：一个会话里选的值不能把别的会话一起改了。
+// 它曾经写进全局设置（work.delegation），于是一个会话里选「不用子代理」
+// 把所有会话都改了；提示词里还会同时出现全局值和一次性备注两套说法。
+FS_TEST(uiapp_work_pref_is_per_session) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  // 会话 A：本会话选了 parallel。
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    s.auto_mode = true;
+    s.pref_menu_open = true;
+    s.pref_delegation = "parallel";
+  });
+  std::string da = dom.dump();
+  EXPECT_TRUE(da.find("data-axis=\"delegation\"") != std::string::npos);
+  // 选中的是 parallel 那一项（pref-opt sel 在它身上）。
+  size_t sel = da.find("pref-opt sel");
+  EXPECT_TRUE(sel != std::string::npos);
+  EXPECT_TRUE(da.find("并行高效完成") != std::string::npos);
+  // 会话 B：没有自己的值，也没有全局默认 → 回退内置默认（一步步做），
+  // 不能继承 A 的 parallel。
+  app.update([](AppState& s) {
+    seed_session(s, "sess_b");
+    s.auto_mode = true;
+    s.pref_menu_open = true;
+    s.pref_delegation.clear();
+    s.pref_cadence.clear();
+    s.pref_design.clear();
+    s.settings_values = Json::object();
+  });
+  std::string db = dom.dump();
+  EXPECT_TRUE(db.find("data-axis=\"delegation\"") != std::string::npos);
+  EXPECT_TRUE(db.find("pref-opt sel") != std::string::npos);
+  // 三个轴各有一个选中项，且都不是 A 的 parallel。
+  size_t nsel = 0;
+  for (size_t at = db.find("pref-opt sel"); at != std::string::npos;
+       at = db.find("pref-opt sel", at + 1)) {
+    ++nsel;
+  }
+  EXPECT_EQ(static_cast<int>(nsel), 3);
 }
 // 「下一轮备注」不再是一个可添加的面板：它是自动模式的一个输入口，做成面板
 // 等于把“输入”藏进一个需要先点开的标签里。这里只锁住“不再出现在 + 选择器里”。

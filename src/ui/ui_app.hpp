@@ -342,6 +342,11 @@ struct SessionView {
   bool schedule_open = false;
   std::string schedule_text;
   std::string enter_send = "enter";
+  // 工作偏好（会话级）：空 = 用设置页里的全局默认。用户在一个会话里改的偏好
+  // 只影响这个会话——它曾经写进全局设置，于是所有会话一起变。
+  std::string pref_delegation;
+  std::string pref_cadence;
+  std::string pref_design;
   // Water level. 0 = "cannot be computed" (the session has no usable usage row
   // yet) - never a negative sentinel and never an estimate: compaction reads the
   // same number, so a guessed value could fold history nobody asked to fold.
@@ -610,15 +615,14 @@ struct AppState : SessionView {
   // ---- composer / skill picker ----
   // The unified 手动/半自动/自动 picker (rich rows: icon + name + description).
   bool mode_menu_open = false;
-  // 工作偏好: how this session wants the work done. Two independent axes, each
-  // stored as a setting so the prompt can be appended with "改变成为 xxx" instead
-  // of being rebuilt (the context is append-only until the next compaction).
+  // 工作偏好: how this session wants the work done. Three independent axes,
+  // stored per SESSION (sessionSettings.workDelegation / workCadence /
+  // workDesign) - a choice made in one conversation must not change another.
+  // The settings page holds the default a NEW session starts from.
+  //   delegation: none | step | parallel  (不用子代理 / 一步步做 / 并行高效完成)
   //   cadence:    report | long          (及时汇报 / 长时间执行)
   //   design:     model | user           (模型设计 / 用户指定)
   bool pref_menu_open = false;
-  std::string pref_delegation = "step";
-  std::string pref_cadence = "report";
-  std::string pref_design = "model";
   // 下一轮备注：自动模式下给下一轮的输入。提交后清空（备注只用一次）。
   std::string next_note;
   // The 思考档位 list opened by the composer's thinking button. It is the ONLY

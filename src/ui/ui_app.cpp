@@ -2404,6 +2404,10 @@ void UiApp::load_session(const std::string& sid) {
       std::string es = jsonutil::get<std::string>(ss, "enterSend", "enter");
       v.enter_send = es == "ctrlEnter" ? "ctrlEnter" : "enter";
     }
+    // 工作偏好是会话级的：空 = 用设置页里的全局默认。
+    v.pref_delegation = jsonutil::get<std::string>(ss, "workDelegation", "");
+    v.pref_cadence = jsonutil::get<std::string>(ss, "workCadence", "");
+    v.pref_design = jsonutil::get<std::string>(ss, "workDesign", "");
     if (st_.active_tab == sid) {
       st_.session_ops = ops;
       if (!pid.empty()) st_.active_pid = pid;
@@ -2418,6 +2422,9 @@ void UiApp::load_session(const std::string& sid) {
       st_.perm_index = v.perm_index;
       st_.auto_mode = v.auto_mode;
       st_.enter_send = v.enter_send;
+      st_.pref_delegation = v.pref_delegation;
+      st_.pref_cadence = v.pref_cadence;
+      st_.pref_design = v.pref_design;
       // The wake list is per session, so it has to be re-read when a session is
       // opened - a scheduled task survives a reload and must still be visible.
       refresh_pending_wakes();
@@ -10325,10 +10332,19 @@ VNodePtr UiApp::build_session() {
       };
       for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
         const AxisRow& ax = rows[i];
-        const std::string cur =
+        // 本会话选过的值优先；没选过就用设置页里的全局默认（新会话默认）；
+        // 两者都没有时用内置默认（一步步做 / 及时汇报 / 模型设计）。
+        const std::string own =
             ax.axis[0] == 'd' && ax.axis[1] == 'e' && ax.axis[2] == 'l'
                 ? st_.pref_delegation
                 : (ax.axis[1] == 'a' ? st_.pref_cadence : st_.pref_design);
+        const std::string builtin =
+            ax.axis[0] == 'd' && ax.axis[1] == 'e' && ax.axis[2] == 'l'
+                ? std::string("step")
+                : (ax.axis[1] == 'a' ? std::string("report") : std::string("model"));
+        std::string cur = own;
+        if (cur.empty()) cur = sv_str(st_.settings_values, std::string("work.") + ax.axis, "");
+        if (cur.empty()) cur = builtin;
         H sec = el("div", "pref-axis");
         sec.key(std::string("pref-axis:") + ax.axis);
         // data-axis is the stable hook: the key is diff identity and does not
@@ -12844,16 +12860,8 @@ void UiApp::apply_settings(const Json& values) {
   // thinking language is host-side too
   std::string lang = sv_str(st_.settings_values, "model.thinkingLang", "");
   if (!lang.empty()) st_.thinking_lang = lang;
-  // 工作偏好：两个轴的当前值（默认：一步步做 + 及时汇报）
-  {
-    std::string wd = sv_str(st_.settings_values, "work.delegation", "");
-    st_.pref_delegation =
-        (wd == "none" || wd == "parallel" || wd == "step") ? wd : "step";
-    std::string wc = sv_str(st_.settings_values, "work.cadence", "");
-    st_.pref_cadence = (wc == "long" || wc == "report") ? wc : "report";
-    std::string wds = sv_str(st_.settings_values, "work.design", "");
-    st_.pref_design = (wds == "user" || wds == "model") ? wds : "model";
-  }
+  // 工作偏好：会话级。sessionSettings 里的值在 load_session_info 里写进
+  // pref_*；空 = 继承设置页里的全局默认（见 work_pref_value）。
   // ui.language drives this process's own i18n table (the backend persists it
   // and pushes it back on every dump, so a reload keeps the choice)
   {
@@ -15346,14 +15354,13 @@ VNodePtr UiApp::build_settings() {
         set_setting("session.default.autoMode", v == "auto");
       }));
     }
-    // 工作偏好：三个轴的默认值。
+    // 工作偏好：新会话的默认值。
     //
-    // 输入框上的那个 popup 是“现在就改”的快捷入口，这里是“以后都这样”——
-    // 两者写同一组 work.* 键，所以改这里等于改默认，改 popup 等于改当前选择。
-    // 与上面的模型/模式不同，这三个键是全局读的（build_context 每轮读一次），
-    // 所以改完对现有会话的下一轮也生效，不只是新会话。
+    // 输入框上的 popup 改的是**当前会话**（sessionSettings），这里改的是
+    // **新会话**的默认（全局 work.*）。两者曾经写同一组键，于是一个会话里
+    // 选的东西把所有会话都改了。
     body.add(comp::section_title(tr("工作偏好")));
-    body.add(comp::hint(tr("输入框旁的 popup 是临时改；这里改的是默认，对所有会话的下一轮生效。")));
+    body.add(comp::hint(tr("输入框旁的 popup 只改当前会话；这里改的是新会话的默认。")));
     {
       struct PrefAxis {
         std::string key;
@@ -17850,13 +17857,28 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
   // <input type=range>：range 的 max 是「档位数-1」，拉到最右时轨道只填到
   // 倒数第二格，看着像没满；分段条每格都是独立的一段，满就是满。
   //
-  // 只对主会话角色显示：思考强度是会话级设置，子代理角色没有自己的档位。
-  if (session_picker && st_.model_picker_role == "main") {
-    std::vector<std::string> levels = st_.model_thinking_levels;
-    std::string want_default = st_.model_thinking_default;
-    if (levels.empty() && !st_.model.empty()) {
-      levels = thinking_levels_for(st_.model);
-      if (want_default.empty()) want_default = default_thinking_for(st_.model);
+  // EVERY role has its own ladder: 主会话写会话的 thinking，其余角色写
+  // model.role.<role>.thinking（空 = 用该模型自己的默认档）。不给用户设，
+  // 子代理就只能永远跑默认档。
+  if (session_picker) {
+    const bool main_role = (st_.model_picker_role == "main");
+    const std::string rkey = main_role ? std::string()
+                                       : role_setting_key(st_.model_picker_role);
+    // 该角色的模型：主会话看会话的 model，其余看 model.role.<role>。
+    std::string role_model = st_.model;
+    if (!main_role) {
+      role_model = sv_str(st_.settings_values, rkey, "");
+      if (role_model.empty()) role_model = st_.model;  // 空 = 继承会话模型
+    }
+    std::vector<std::string> levels;
+    std::string want_default;
+    if (main_role) {
+      levels = st_.model_thinking_levels;
+      want_default = st_.model_thinking_default;
+    }
+    if (levels.empty() && !role_model.empty()) {
+      levels = thinking_levels_for(role_model);
+      if (want_default.empty()) want_default = default_thinking_for(role_model);
       if (levels.empty()) {
         levels.push_back("disable");
         levels.push_back("enable");
@@ -17865,8 +17887,12 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
     H think = el("div", "mp-think");
     think.add(el("span", "mp-think-label").text(tr("思考强度：")));
     if (!levels.empty()) {
+      // 当前值：主会话读会话的 thinking，其余读 model.role.<role>.thinking。
+      std::string want = main_role
+          ? st_.thinking
+          : sv_str(st_.settings_values, rkey + ".thinking", "");
+      if (want.empty()) want = want_default;
       int sel = 0;
-      std::string want = st_.thinking.empty() ? want_default : st_.thinking;
       for (size_t i = 0; i < levels.size(); ++i) {
         if (levels[i] == want) { sel = static_cast<int>(i); break; }
       }
@@ -17879,13 +17905,18 @@ H UiApp::build_model_picker(const std::string& owner, const std::string& current
         seg.key("mp-think-seg:" + itos(static_cast<int>(i)));
         std::string lv = levels[i];
         seg.attr("title", thinking_label(lv));
-        seg.on(EventKind::kClick, [this, lv](const std::string&) {
-          if (lv == st_.thinking) return;
-          std::string sid = active_sid();
-          update([&](AppState& s) { s.thinking = lv; });
-          if (!sid.empty()) {
-            call_async("session.setThinking", Json{{"sid", sid}, {"thinking", lv}});
+        seg.on(EventKind::kClick, [this, lv, main_role, rkey](const std::string&) {
+          if (main_role) {
+            if (lv == st_.thinking) return;
+            std::string sid = active_sid();
+            update([&](AppState& s) { s.thinking = lv; });
+            if (!sid.empty()) {
+              call_async("session.setThinking", Json{{"sid", sid}, {"thinking", lv}});
+            }
+            return;
           }
+          // 子代理角色：自己的设置键，不动会话的档位。
+          if (!rkey.empty()) set_setting(rkey + ".thinking", lv);
         });
         bar.add(seg);
       }
@@ -18111,28 +18142,17 @@ void UiApp::apply_enter_binding(const std::string& mode) {
                Json{{"sid", sid}, {"enterSend", ctrl ? "ctrlEnter" : "enter"}});
   }
 }
-// 工作偏好：写设置并让下一轮把“改变成为 xxx”追加进上下文。
-//
-// Append-only is the point. Rebuilding the system prompt on every preference
-// change would invalidate the provider's prompt cache and (worse) rewrite the
-// rules the model already reasoned about. Instead the change is a NOTE the next
-// round carries, and the next compaction bakes the current value into the
-// rebuilt prompt - so the note is never needed twice.
+// 工作偏好：会话级。写 sessionSettings（与 model / thinking / permission 同级），
+// 不碰全局设置——全局 work.* 只是新会话的默认值。
 void UiApp::apply_work_pref(const std::string& axis, const std::string& value) {
   const std::string sid = active_sid();
-  const std::string key = axis == "cadence" ? "work.cadence"
-                          : axis == "design" ? "work.design"
-                                              : "work.delegation";
   update([&](AppState& s) {
     if (axis == "cadence") s.pref_cadence = value;
     else if (axis == "design") s.pref_design = value;
     else s.pref_delegation = value;
     // Keep the popup open: the axes are picked in one visit.
   });
-  set_setting(key, value);
   if (!sid.empty()) {
-    // The append note is a per-session event so it lands in THAT session's next
-    // round, not in every session's.
     call_async("session.workPref",
                Json{{"sid", sid}, {"axis", axis}, {"value", value}});
   }

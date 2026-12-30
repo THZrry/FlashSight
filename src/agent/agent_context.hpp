@@ -109,9 +109,6 @@ struct RuntimeState {
   int64_t context_tokens = 0;        // last request's prompt tokens (water level)
   int64_t context_limit = 0;
   std::string turn_note;             // e.g. "resumed after interruption"
-  // 工作偏好的变更通知（“改变成为 xxx”）。只在设置改动后的下一轮带一次：
-  // 上下文仅追加，不重建；下一次压缩后由系统提示词里的当前值接管。
-  std::string work_pref_note;
 
   // 会话级配置：切模式 / 改标题 / 改长期记忆 / 改工作偏好都会变，所以只能出现在
   // 这里——系统提示词前缀必须字节稳定，否则 provider 的 prompt 缓存从改动处失效。

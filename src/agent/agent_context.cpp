@@ -1104,8 +1104,6 @@ std::string AgentContext::build_runtime(const ContextInput& in, const RuntimeSta
   // noise to the prompt. The UI still shows the water level to the USER.
 
   if (!st.turn_note.empty()) lines.push_back(st.turn_note);
-  // 工作偏好的变更：只追加，不重建提示词。
-  if (!st.work_pref_note.empty()) lines.push_back(st.work_pref_note);
 
   // A VERY short nudge, every round. It REFERS to the rules section in the system
   // prompt instead of restating it (long contexts make the model forget; a

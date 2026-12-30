@@ -1787,16 +1787,24 @@ FsResult FsApi::session_set_auto_mode(const std::string& sid, bool autoMode) {
 FsResult FsApi::session_set_enter_send(const std::string& sid, const std::string& enterSend) {
   return sessions_->set_enter_send(sid, enterSend);
 }
-// 工作偏好改动：只记一条“改变成为 xxx”的待追加备注，不重建提示词。
+// 工作偏好：会话级设置。写进 sessionSettings（与 model / thinking / filePerm
+// 同级），不碰全局 work.*——全局值只是新会话的默认。
 //
-// 上下文仅追加是硬约束：重建 system prompt 会让供应商的 prompt 缓存失效，
-// 也会把模型已经推理过的规则改写掉。备注只带一轮，下一次压缩后由
-// build_system 里的当前值接管。
+// 它曾经只写全局设置，于是一个会话里选的「不用子代理」把所有会话都改了；
+// 同时 build_context 也读全局值，而 session.workPref 只记一条备注，
+// 于是提示词里同时出现「全局值」和「本会话备注」两套矛盾的说法。
 FsResult FsApi::session_work_pref(const std::string& sid, const std::string& axis,
                                  const std::string& value) {
   if (sid.empty()) return FsResult::error(ErrCode::kInvalidArg, "empty sid");
-  if (!agent_host_) return FsResult::error(ErrCode::kNotFound, "no agent host");
-  return agent_host_->note_work_pref(sid, axis, value);
+  if (!sessions_) return FsResult::error(ErrCode::kNotFound, "no session manager");
+  const char* key = axis == "cadence" ? "workCadence"
+                    : axis == "design" ? "workDesign"
+                                        : "workDelegation";
+  FsResult r = sessions_->update_session_settings(sid, Json{{key, value}});
+  if (!r.ok()) return r;
+  // 不再记一次性备注：runtime block 每一轮都带着当前值，再叠一条
+  // 「改变成为 xxx」只会让提示词里出现两份可能不一致的说法。
+  return FsResult::success(Json{{"axis", axis}, {"value", value}});
 }
 FsResult FsApi::session_refresh_config(const std::string& sid) {
   return sessions_->refresh_config(sid);

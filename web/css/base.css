@@ -3345,8 +3345,11 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   border-radius: 50%;
   background:
     /* the radius is LIGHTNESS: dark in the middle, the pure hue at the rim
-       ("朝外的扩展是从暗色变亮"). */
-    radial-gradient(circle at 50% 50%,
+       ("朝外的扩展是从暗色变亮"). `closest-side` is REQUIRED: the default
+       ending shape is farthest-corner, so 100% would be 1.41x the disc radius
+       and the whole gradient would be squeezed into the middle - the rim never
+       reached pure hue and the band below was masked away entirely. */
+    radial-gradient(circle closest-side at 50% 50%,
       rgba(0, 0, 0, .82) 0%,
       rgba(0, 0, 0, .55) 34%,
       rgba(0, 0, 0, .18) 62%,
@@ -3368,9 +3371,9 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   position: absolute; inset: 0;
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--border);
-  -webkit-mask: radial-gradient(circle at 50% 50%,
+  -webkit-mask: radial-gradient(circle closest-side at 50% 50%,
     transparent 0 74%, #000 74% 100%);
-  mask: radial-gradient(circle at 50% 50%,
+  mask: radial-gradient(circle closest-side at 50% 50%,
     transparent 0 74%, #000 74% 100%);
 }
 .color-wheel-dot {
