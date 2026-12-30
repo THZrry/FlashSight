@@ -15110,13 +15110,18 @@ VNodePtr UiApp::build_settings() {
       // preset half a sector off its own colour, so the sector under the pointer
       // was never the one you picked.
       {
+        // A GAP between sectors: a bare conic-gradient has no edge, so the
+        // presets read as one continuous blur. A 1.5deg transparent slice
+        // between neighbours draws each sector's outline.
+        const double gap = 1.5;
         std::string grad = "conic-gradient(from -90deg";
         for (int i = 0; i < n_presets; ++i) {
-          char seg[96];
-          std::snprintf(seg, sizeof(seg), ",var(%s) %.3fdeg %.3fdeg",
-                        kPresets[i].var,
-                        360.0 * i / n_presets,
-                        360.0 * (i + 1) / n_presets);
+          char seg[128];
+          double a = 360.0 * i / n_presets;
+          double b = 360.0 * (i + 1) / n_presets;
+          std::snprintf(seg, sizeof(seg), ",var(%s) %.3fdeg %.3fdeg,transparent %.3fdeg %.3fdeg",
+                        kPresets[i].var, a + gap / 2, b - gap / 2, b - gap / 2,
+                        b + gap / 2);
           grad += seg;
         }
         grad += ")";
@@ -15127,16 +15132,21 @@ VNodePtr UiApp::build_settings() {
         wheel.add(ring);
       }
       wheel.add(el("div", "color-wheel-inner"));
-      // Mark the preset in force: one dot in the middle of ITS sector.
+      // Mark the preset in force: ITS SECTOR, outlined and thickened - a dot
+      // in the middle of the band read as a separate control.
       for (int i = 0; i < n_presets; ++i) {
         if (st_.ui_theme != kPresets[i].id) continue;
-        double deg = -90.0 + 360.0 * (i + 0.5) / n_presets;
-        double rad = deg * 3.14159265358979 / 180.0;
-        char style[64];
-        std::snprintf(style, sizeof(style), "left:%.2f%%;top:%.2f%%;",
-                      50.0 + std::cos(rad) * 44.0,
-                      50.0 + std::sin(rad) * 44.0);
-        wheel.add(el("div", "color-preset active").attr("style", style));
+        double a = 360.0 * i / n_presets;
+        double b = 360.0 * (i + 1) / n_presets;
+        char style[256];
+        std::snprintf(style, sizeof(style),
+                      "background:conic-gradient(from -90deg,transparent %.3fdeg,"
+                      "var(--accent) %.3fdeg %.3fdeg,transparent %.3fdeg);",
+                      a, a, b, b);
+        H mark = el("div", "color-preset-ring");
+        mark.key("color-preset-ring");
+        mark.attr("style", style);
+        wheel.add(mark);
         break;
       }
       // Mark the accent that is in force now. A hex value is placed by its hue

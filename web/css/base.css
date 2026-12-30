@@ -3385,8 +3385,20 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   box-shadow: 0 0 0 1px var(--border-strong);
   pointer-events: none;
 }
-/* The marker for the preset in force, sitting in the middle of its sector.
-   It is a MARKER, not a button: the whole ring is the control now. */
+/* The marker for the preset in force: ITS SECTOR, drawn as a tinted slice
+   with a bright outline. A dot in the middle of the band read as a separate
+   control; the sector is what you clicked, so the sector is what is marked. */
+.color-preset-ring {
+  position: absolute; inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  -webkit-mask: radial-gradient(circle closest-side at 50% 50%,
+    transparent 0 74%, #000 74% 100%);
+  mask: radial-gradient(circle closest-side at 50% 50%,
+    transparent 0 74%, #000 74% 100%);
+  box-shadow: inset 0 0 0 2px var(--accent);
+  opacity: .85;
+}
 .color-preset {
   position: absolute;
   width: 14px; height: 14px;
