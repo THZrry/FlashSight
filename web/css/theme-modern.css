@@ -116,6 +116,11 @@
      focus ring is the ONE state signal, which is what this style wants. */
   border: 0;
 }
+/* The composer already carries the radius; the textarea inside it must NOT draw
+   a second one - the inner corners clipped the first characters of a line. */
+:root[data-style="modern"] .composer textarea.text-area {
+  border-radius: 0;
+}
 :root[data-style="modern"] .composer:focus-within {
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
@@ -185,10 +190,11 @@
    left instead of floating at the right edge. */
 :root[data-style="modern"] .tb-ico,
 :root[data-style="modern"] .work-head > .fa { order: -2; }
+/* The fold caret is GONE here: a tiny triangle floating next to a borderless
+   line reads as a stray glyph. The row itself is the fold control. */
 :root[data-style="modern"] .tb-caret,
 :root[data-style="modern"] .think-caret {
-  margin-left: 0;
-  order: -1;
+  display: none;
 }
 :root[data-style="modern"] .tb-open {
   margin-left: 0;

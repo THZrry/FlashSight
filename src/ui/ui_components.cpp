@@ -739,11 +739,22 @@ H chat_message(const ChatMsg& m, EventFn on_copy, EventFn on_tool_toggle,
     // viewport and buried the answer; the bubble now clamps at 8 lines with an
     // explicit expand control, and the state lives on the message (the same
     // place every other fold in this renderer keeps it).
-    size_t bubble_lines = 1;
-    for (size_t i = 0; i < m.text.size(); ++i) {
-      if (m.text[i] == '\n') ++bubble_lines;
-    }
-    const bool long_bubble = bubble_lines > 8;
+    // FOLD BY VISUAL LINE, not by newline count: a 15-line paste with no hard
+    // breaks (one long paragraph) produced bubble_lines == 1 and never folded.
+    // ~46 CJK-ish columns per line at the bubble's 72% width.
+    auto visual_lines = [](const std::string& t) -> size_t {
+      const size_t kCols = 46;
+      size_t lines = 0;
+      size_t start = 0;
+      for (size_t i = 0; i <= t.size(); ++i) {
+        if (i != t.size() && t[i] != '\n') continue;
+        size_t len = i - start;
+        lines += len == 0 ? 1 : (len + kCols - 1) / kCols;
+        start = i + 1;
+      }
+      return lines;
+    };
+    const bool long_bubble = visual_lines(m.text) > 8;
     const bool bubble_open = m.bubble_open;
     H buf = el("div", long_bubble && !bubble_open ? "bubble folded" : "bubble");
     // 文本是子节点（不是 .text()）：气泡里还要放展开按钮，而 .text() 会把节点

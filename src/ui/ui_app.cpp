@@ -5849,15 +5849,17 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
     std::string mode = jsonutil::get<std::string>(payload, "mode", "full");
     int dropped = static_cast<int>(jsonutil::get_int(payload, "droppedTurns", 0));
     int64_t est = jsonutil::get_int(payload, "estTokens", -1);
+    // A NOTICE IN THE WORK LOG, not a toast: a toast is transient and belongs to
+    // whatever tab is open, so "正在压缩" was either missed entirely or shown on
+    // the wrong conversation. The transcript is where the user looks for "what is
+    // it doing now".
+    const std::string note =
+        mode == "short-view"
+            ? tr("上下文窗口不足：已把全部历史压缩成摘要（完整记录仍在会话里）")
+            : (tr("上下文已压缩：全部历史 → 摘要") +
+               (dropped > 0 ? tr("（本次折叠 ") + itos(dropped) + tr(" 条）") : ""));
     if (is_active) {
-      if (mode == "short-view") {
-        st_.toast = "上下文窗口不足：已把全部历史进一步压缩成摘要（完整记录仍在会话里，未截断消息）";
-        st_.toast_deadline_ms = now_ms() + kToastMs * 2;
-      } else {
-        st_.toast = "上下文已压缩：全部历史 → 摘要（完整记录仍在会话里）" +
-                    (dropped > 0 ? "（本次折叠 " + itos(dropped) + " 条）" : "");
-        st_.toast_deadline_ms = now_ms() + kToastMs;
-      }
+      add_work_notice(note);
       st_.context_compacted = true;
       // The level must reflect the NEXT request (the summary), not the request
       // that triggered compaction. Otherwise the UI keeps showing 80%/54% next
@@ -15061,6 +15063,7 @@ VNodePtr UiApp::build_settings() {
           {"sand", "--accent-sand", "沙金"},
           {"slate", "--accent-slate", "石板"},
           {"mono", "--accent-mono", "黑白"},
+          {"black", "--accent-black", "黑"},
       };
       const int n_presets = static_cast<int>(sizeof(kPresets) / sizeof(kPresets[0]));
       wheel.on(EventKind::kClick, [this](const std::string& v) {
@@ -15102,9 +15105,12 @@ VNodePtr UiApp::build_settings() {
         set_setting("ui.theme", hex);
         apply_appearance();
       });
-      // THE RING IS PAINTED BELOW, from the same table the click handler uses.
+      // `from -90deg` puts sector 0 at 12 o'clock - the SAME origin the click
+      // handler computes its angle from (atan2 + 90). Starting at 0deg put every
+      // preset half a sector off its own colour, so the sector under the pointer
+      // was never the one you picked.
       {
-        std::string grad = "conic-gradient(from 0deg";
+        std::string grad = "conic-gradient(from -90deg";
         for (int i = 0; i < n_presets; ++i) {
           char seg[96];
           std::snprintf(seg, sizeof(seg), ",var(%s) %.3fdeg %.3fdeg",
@@ -16174,7 +16180,11 @@ VNodePtr UiApp::build_overlays() {
       });
     }));
   }
-  if (!st_.toast.empty()) {
+  // TOASTS ARE HIDDEN. A toast is a single global slot, so a message raised by
+  // ANOTHER session ("子代理已收到引导") appeared on whatever tab was open and
+  // read as if it belonged to that conversation. Everything that matters is now
+  // a work-log notice in its own transcript (see context.compressed).
+  if (false && !st_.toast.empty()) {
     H t = el("div", "toast");
     t.text(st_.toast);
     layer.add(t);

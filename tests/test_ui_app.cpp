@@ -1724,13 +1724,14 @@ FS_TEST(uiapp_toast_has_deadline) {
   UiApp app(dom, st, nullptr);
   app.mount();
   app.toast("hello");
-  EXPECT_TRUE(dump_has(dom, "hello"));
+  // TOASTS ARE HIDDEN: one global slot meant another session's message showed
+  // up on whatever tab was open. The state and its deadline still work (the
+  // text is used by the work-log notices), but nothing is drawn.
+  EXPECT_FALSE(dump_has(dom, "hello"));
   EXPECT_TRUE(app.state().toast_deadline_ms > 0);
-  // pump() clears an expired toast (deadline forced into the past)
   app.state().toast_deadline_ms = 0;
   app.pump();
   EXPECT_TRUE(app.state().toast.empty());
-  EXPECT_FALSE(dump_has(dom, "hello"));
 }
 
 // The plan is a DOCUMENT (.flashsight/plans/<sid>.md), not a panel: there is no

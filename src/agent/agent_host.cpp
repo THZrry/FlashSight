@@ -2623,9 +2623,16 @@ FsResult AgentHost::subagent_spawn(const std::string& sid, const std::string& ki
       } catch (...) {
         rr = FsResult::error(ErrCode::kInternal, "subagent internal error");
       }
-      if (rr.ok()) break;
-      const bool transport = subagent_transport_error(rr);
-      if (!transport || attempt >= kSubagentRetries) break;
+      // AN EMPTY RESULT IS RETRIABLE TOO. A subagent that ended without a
+      // report produced nothing for the parent, and the parent only sees the
+      // summary - so ending the step here silently lost the work. Ask it once
+      // more (resuming its own transcript) instead of failing the step.
+      const bool empty_result =
+          rr.ok() && jsonutil::get<bool>(out, "noReport", false);
+      if (rr.ok() && !empty_result) break;
+      const bool transport = !rr.ok() && subagent_transport_error(rr);
+      if (!empty_result && !transport) break;
+      if (attempt >= kSubagentRetries) break;
       // Cancelled by the user (or shutdown) while failing: do not retry.
       if (shutting_down_.load()) break;
       {

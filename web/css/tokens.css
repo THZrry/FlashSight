@@ -246,6 +246,8 @@
   --accent-sand: #8a6d3b;
   /* 黑白：无彩色强调，靠对比度而不是色相区分。 */
   --accent-mono: #2b2d33;
+  /* 纯黑（暗色模式里反过来用近白，否则强调色在深底上看不见）。 */
+  --accent-black: #0d0f12;
   /* The rest of the hue wheel. The preset ring is a HUE RING, so it needs a
      colour per hue sector - without these the ring had gaps where a hue simply
      had no preset ("原来的经典的蓝就没了"). */
@@ -274,6 +276,7 @@
   --accent-indigo: #a5a0ff;
   --accent-sand: #d8c08a;
   --accent-mono: #d9dbe0;
+  --accent-black: #f2f4f8;
   --accent-red: #ff8a80;
   --accent-orange: #ffab6b;
   --accent-yellow: #e8c95a;
@@ -295,6 +298,7 @@
 :root[data-style][data-mode].palette-indigo  { --accent: var(--accent-indigo); }
 :root[data-style][data-mode].palette-sand    { --accent: var(--accent-sand); }
 :root[data-style][data-mode].palette-mono    { --accent: var(--accent-mono); }
+:root[data-style][data-mode].palette-black   { --accent: var(--accent-black); }
 :root[data-style][data-mode].palette-system  { --accent: var(--accent-system); }
 :root[data-style][data-mode].palette-red     { --accent: var(--accent-red); }
 :root[data-style][data-mode].palette-orange  { --accent: var(--accent-orange); }

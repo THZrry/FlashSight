@@ -417,9 +417,10 @@ FS_TEST(css_modern_process_body_is_body_text) {
 }
 
 // Modern has no boxes, so a caret pinned to the far right of a borderless row
-// floats in empty space. The fold caret and the subagent hint move to the LEFT
-// in this style; the other two keep them on the right.
-FS_TEST(css_modern_moves_row_affordances_left) {
+// floats in empty space - and a tiny triangle next to a borderless line reads
+// as a stray glyph. The caret is HIDDEN in this style (the row is the fold
+// control); the other two keep it on the right.
+FS_TEST(css_modern_hides_the_fold_caret) {
   std::string mod = strip_comments(css("theme-modern.css"));
   if (mod.empty()) return;
   size_t at = mod.find(".tb-caret,");
@@ -427,8 +428,7 @@ FS_TEST(css_modern_moves_row_affordances_left) {
   size_t body_end = mod.find('}', at);
   ASSERT_TRUE(body_end != std::string::npos);
   std::string body = mod.substr(at, body_end - at);
-  EXPECT_TRUE(body.find("margin-left: 0") != std::string::npos);
-  EXPECT_TRUE(body.find("order: -1") != std::string::npos);
+  EXPECT_TRUE(body.find("display: none") != std::string::npos);
   // base.css still right-aligns it for the framed styles.
   std::string base = strip_comments(css("base.css"));
   EXPECT_TRUE(base.find(".tb-caret { margin-left: auto;") != std::string::npos);

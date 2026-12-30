@@ -2124,14 +2124,56 @@ FsResult FsApi::session_live_turn(const std::string& sid) {
   if (running) return FsResult::success(in_mem);
   // Nothing is running in memory. There may still be a CRASHED turn on disk: a
   // snapshot written while the turn was streaming but never cleared because the
-  // process died. Handing it back lets the reopened session show what was lost
-  // instead of silently dropping it - which is what the user saw after the crash.
+  // process died.
+  //
+  // RECOVER IT INTO THE TRANSCRIPT. Handing the snapshot back as a live view only
+  // lasted until the next reload: turns/ still had nothing, so a crash (or a
+  // reboot) after hours of work lost the whole turn - the user's question
+  // included, because the user turn used to be written at the END of a turn.
+  // The snapshot is the only surviving copy, so it becomes real turns here, once,
+  // and is then cleared so this can never double up.
   Json crashed = sessions_->read_live_snapshot(sid);
   if (crashed.is_object() && !crashed.empty() &&
       jsonutil::get<bool>(crashed, "running", false)) {
     Json out = crashed;
     out["running"] = false;   // the process is gone: it is not running now
     out["crashed"] = true;    // the UI labels it "interrupted, can continue"
+    const std::string user_text =
+        jsonutil::get<std::string>(crashed, "userText", "");
+    const int64_t ts = jsonutil::get_int(crashed, "ts", 0);
+    if (!user_text.empty()) {
+      Json ut = Json::object();
+      ut["role"] = "user";
+      ut["promptRaw"] = user_text;
+      if (ts > 0) ut["ts"] = ts;
+      const int ar = static_cast<int>(jsonutil::get_int(crashed, "autoRound", 0));
+      if (ar > 0) {
+        ut["autoRound"] = ar;
+        ut["system"] = true;
+      }
+      sessions_->append_turn(sid, ut);
+    }
+    Json at = Json::object();
+    at["role"] = "assistant";
+    at["streamSummary"] = jsonutil::get<std::string>(crashed, "text", "");
+    if (crashed.contains("thoughts") && crashed["thoughts"].is_array()) {
+      at["thoughts"] = crashed["thoughts"];
+    }
+    if (crashed.contains("tools") && crashed["tools"].is_array()) {
+      at["toolCalls"] = crashed["tools"];
+    }
+    if (crashed.contains("interim") && crashed["interim"].is_array()) {
+      at["interim"] = crashed["interim"];
+    }
+    if (crashed.contains("interimAfter") && crashed["interimAfter"].is_array()) {
+      at["interimAfter"] = crashed["interimAfter"];
+    }
+    at["error"] = "进程中断（崩溃或重启），本轮已从快照恢复";
+    if (ts > 0) at["startedAt"] = ts;
+    sessions_->append_turn(sid, at);
+    // Turned into a real turn: clear the snapshot so a later reload cannot
+    // append the same work a second time.
+    sessions_->write_live_snapshot(sid, Json{{"running", false}});
     return FsResult::success(out);
   }
   return FsResult::success(Json{{"running", false}});
