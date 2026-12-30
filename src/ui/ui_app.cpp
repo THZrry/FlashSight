@@ -5742,6 +5742,48 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // No render per delta: the pump paints the live preview at a human pace.
       subagent_stream_dirty_ = true;
     }
+    if (event == "assistant.interim") {
+      // A ROUND OF THIS SUBAGENT ENDED AS NARRATION, NOT AS THE ANSWER.
+      //
+      // stream.delta had already appended that text to `live_text`, and the
+      // loop only learns at the end of the round that it was narration. Without
+      // this, every round's narration stayed in live_text and the detail page
+      // painted the whole thing as one growing answer at the bottom ("模型输出
+      // 不会正确渲染，而是全都堆在最下面"). Move it out to a work note, exactly
+      // like the main transcript does.
+      const std::string text = jsonutil::get<std::string>(payload, "text", "");
+      if (!sub_id.empty() && !text.empty()) {
+        auto move_out = [&](SubagentRow& row) {
+          std::string& ans = row.live_text;
+          if (ans.size() >= text.size() &&
+              ans.compare(ans.size() - text.size(), text.size(), text) == 0) {
+            ans.erase(ans.size() - text.size());
+          } else {
+            size_t at = ans.rfind(text);
+            if (at != std::string::npos) ans.erase(at, text.size());
+          }
+          comp::WorkNote wn;
+          wn.text = text;
+          row.live_interim.push_back(wn);
+          if (row.live_interim.size() > 40) row.live_interim.erase(row.live_interim.begin());
+        };
+        std::vector<SubagentRow>& rows =
+            is_active ? st_.subagents : views_.get_or_create(sid).subagents;
+        for (size_t k = 0; k < rows.size(); ++k) {
+          if (rows[k].id != sub_id) continue;
+          move_out(rows[k]);
+          break;
+        }
+        std::map<std::string, SessionView::SubagentDetail>& details =
+            is_active ? st_.subagent_details
+                      : views_.get_or_create(sid).subagent_details;
+        std::map<std::string, SessionView::SubagentDetail>::iterator dit =
+            details.find(sub_id);
+        if (dit != details.end()) move_out(dit->second.row);
+        subagent_stream_dirty_ = true;
+      }
+      return;
+    }
     return;
   }
   // A fast stream delivers hundreds of deltas in one poll burst. Rendering once
@@ -6419,6 +6461,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       // represented by the stored transcript the detail page fetches.
       subs[i].pending = false;
       subs[i].live_text.clear();
+      subs[i].live_interim.clear();
       std::vector<comp::ToolBlock>().swap(subs[i].live_tools);
       if (!summary.empty()) subs[i].summary = summary;
       if (ended > 0) subs[i].ended_at = ended;
@@ -6486,6 +6529,7 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
       d->second.row.status = failed ? "failed" : "done";
       d->second.row.pending = false;
       d->second.row.live_text.clear();
+      d->second.row.live_interim.clear();
       std::vector<comp::ToolBlock>().swap(d->second.row.live_tools);
       if (!summary.empty()) d->second.row.summary = summary;
       if (ended > 0) d->second.row.ended_at = ended;
@@ -11188,6 +11232,7 @@ VNodePtr UiApp::build_side_panel() {
             itos(static_cast<int64_t>(tools_hash)) + "|" +
             itos(static_cast<int>(row.transcript.size())) + "|" +
             itos(static_cast<int64_t>(tr_hash)) + "|" +
+            itos(static_cast<int>(row.live_interim.size())) + "|" +
             (row_running ? "1" : "0");
         if (det_m.built_sig != sig) {
           // The fold facts to carry across the rebuild, keyed by uid (and by
@@ -11242,6 +11287,15 @@ VNodePtr UiApp::build_side_panel() {
             }
             if (!row.live_text.empty()) lm->text = row.live_text;
             lm->streaming = row_running;
+            // The finished rounds' narration goes in the WORK LOG, not into the
+            // answer: without this the detail page painted every round's prose as
+            // one growing reply at the bottom.
+            for (size_t k = 0; k < row.live_interim.size(); ++k) {
+              if (row.live_interim[k].text.empty()) continue;
+              comp::WorkNote wn = row.live_interim[k];
+              wn.seq = lm->next_work_seq();
+              lm->interim.push_back(wn);
+            }
             for (size_t k = 0; k < row.live_tools.size(); ++k) {
               const comp::ToolBlock& src = row.live_tools[k];
               comp::ToolBlock* slot = nullptr;

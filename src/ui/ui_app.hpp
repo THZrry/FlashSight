@@ -233,6 +233,12 @@ struct SubagentRow {
   // from the tagged stream.delta events, so the panel can show live work
   // instead of just "running".
   std::string live_text;
+  // Narration of the rounds that already finished ("assistant.interim"). The
+  // loop clears its own live_text when a round turns out to be narration, but
+  // this copy is fed by stream.delta and nothing cleared it: every round's
+  // narration piled up in live_text and was painted as ONE growing answer at
+  // the bottom of the record. Now each interim moves out to a work note.
+  std::vector<comp::WorkNote> live_interim;
   // Real tool rows of the running subagent, built from its tool.start/update
   // events. The record's transcript only exists after it finishes, so without
   // this the detail page sat empty until the very end ("跑完才一块更新").
