@@ -3360,15 +3360,13 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--border);
 }
-/* the outer ring is a TRACK for the preset dots, not a second hue field:
-   the presets are discrete colours, so the band behind them is a quiet neutral
-   surface. (It used to be another conic gradient, which made the ring look
-   like a duplicate of the inner disc - the preset colours never appeared at
-   all.) */
+/* the outer ring is the PRESET RING: one sector per preset, painted by a
+   conic-gradient built in ui_app.cpp from the --accent-* literals (so a sector
+   and the accent it applies are the same colour in both modes). The band is
+   masked out of the disc's interior, leaving a continuous hue ring. */
 .color-wheel-ring {
   position: absolute; inset: 0;
   border-radius: 50%;
-  background: var(--panel-3);
   box-shadow: inset 0 0 0 1px var(--border);
   -webkit-mask: radial-gradient(circle at 50% 50%,
     transparent 0 74%, #000 74% 100%);
@@ -3384,21 +3382,17 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
   box-shadow: 0 0 0 1px var(--border-strong);
   pointer-events: none;
 }
-/* A preset colour sitting on the outer ring. Its colour comes from the style
-   attribute (var(--accent-*)), so the swatch and the accent it applies are the
-   same literal in both modes. */
+/* The marker for the preset in force, sitting in the middle of its sector.
+   It is a MARKER, not a button: the whole ring is the control now. */
 .color-preset {
   position: absolute;
-  width: 20px; height: 20px;
-  margin: -10px 0 0 -10px;
+  width: 14px; height: 14px;
+  margin: -7px 0 0 -7px;
   border-radius: 50%;
   border: 2px solid var(--panel-2);
-  box-shadow: 0 0 0 1px var(--border);
-  cursor: pointer;
-  transition: transform .1s ease;
+  box-shadow: 0 0 0 1px var(--border-strong);
+  pointer-events: none;
 }
-.color-preset:hover { transform: scale(1.12); }
-.color-preset.active { box-shadow: 0 0 0 2px var(--accent); }
 .color-panel { flex: 1; min-width: 0; }
 .color-follow {
   display: flex; align-items: center; gap: 10px;

@@ -9,7 +9,7 @@
 -- hardcoded paths). See rules/addon3.md.
 
 set_project("FlashSight")
-set_version("0.1.2")
+set_version("0.1.3")
 set_xmakever("2.8.0")
 
 -- ONE OUTPUT DIRECTORY, ALWAYS.
@@ -306,7 +306,7 @@ rule("buildinfo")
         local root = os.projectdir()
         -- The project version (set_version above), NOT a literal: a hardcoded
         -- fallback here said "0.1.1" in the About page of a 0.1.2 build.
-        local ver = os.getenv("FLASHSIGHT_VERSION") or "0.1.2"
+        local ver = os.getenv("FLASHSIGHT_VERSION") or "0.1.3"
         local hash = sh("git", {"-C", root, "rev-parse", "--short", "HEAD"})
         if hash == "" then hash = "unknown" end
         local dirty = sh("git", {"-C", root, "status", "--porcelain"})

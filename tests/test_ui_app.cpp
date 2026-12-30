@@ -7200,6 +7200,37 @@ FS_TEST(uiapp_subagent_attaches_by_call_id) {
   EXPECT_TRUE(tools[1].key.empty());
 }
 
+// A complete_step whose subagent.started carries NO parentCallId (a provider
+// that omits call ids, or a replayed call) must still adopt the running
+// complete_step row. Appending a second row is the "complete_step 渲染两次".
+FS_TEST(uiapp_inline_step_adopts_row_without_call_id) {
+  NullDom dom;
+  AppState st = AppState::make();
+  UiApp app(dom, st, nullptr);
+  app.mount();
+  app.update([](AppState& s) {
+    seed_session(s, "sess_a");
+    comp::ChatMsg m;
+    m.role = "assistant";
+    m.streaming = true;
+    m.work_open = true;
+    s.messages.push_back(m);
+  });
+  app.on_backend_event_for_test(
+      "tool.start",
+      Json{{"sid", "sess_a"}, {"name", "complete_step"},
+           {"args", Json{{"task", "A"}}}});
+  app.on_backend_event_for_test(
+      "subagent.started",
+      Json{{"sid", "sess_a"}, {"id", "sub_a"}, {"kind", "complete-step"},
+           {"task", "A"}});
+  const std::vector<comp::ToolBlock>& tools =
+      app.state().messages.back().tools;
+  ASSERT_TRUE(tools.size() == 1u);
+  EXPECT_EQ(tools[0].key, std::string("sub:sub_a"));
+  EXPECT_EQ(tools[0].subagent_id, std::string("sub_a"));
+}
+
 // A subagent row created BEFORE its parent call row (the parallel pre-pass
 // spawns first) is adopted by the call when tool.start arrives.
 FS_TEST(uiapp_subagent_row_is_adopted_by_late_call_row) {

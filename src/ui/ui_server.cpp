@@ -209,6 +209,22 @@ FsResult UiServer::bind_server(httplib::Server& svr, int port, int* actual) {
 // listened: a rebind creates a new instance and must re-register everything.
 void UiServer::configure(httplib::Server& svr) {
 
+  // ---- worker pool ----
+  //
+  // httplib's default pool is max(8, cores-1) threads, and ONE THREAD IS HELD
+  // FOR THE WHOLE LIFE OF A CONNECTION. /api/stream is a held-open SSE
+  // response, so every open tab permanently owns a thread; provider.balances
+  // then blocks a thread for up to 8 s per probe. With two tabs plus one
+  // balance refresh the pool was full and every other route - the provider
+  // list, the model list - sat in the queue: "新开一个 exe 连供应商都加载不
+  // 出来，而且要等非常久才能加载出模型列表".
+  //
+  // A bigger base keeps the short routes served while a few long ones run, and
+  // the dynamic ceiling covers a burst (the pool grows on demand).
+  svr.new_task_queue = [] {
+    return new httplib::ThreadPool(32, 128);
+  };
+
   // ---- auth gate ----
   //
   // Only remote access is gated. Loopback is always allowed: the desktop app

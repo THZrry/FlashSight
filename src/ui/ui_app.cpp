@@ -3514,12 +3514,44 @@ void UiApp::attach_live_turn(const std::string& sid) {
         tb.summary = tool_display_summary(tb.name, targs, tb.detail, tb.ok);
         tb.running = false;
         tb.subagent_id = jsonutil::get<std::string>(t, "subagentId", "");
+        // THE CALL ID AND THE AGENT KEY MUST SURVIVE THE REBUILD.
+        //
+        // This loop threw both away, so after a tab switch the rows came back
+        // with no identity: a later `tool.update` could not find its row (no
+        // call_id, and `running` is false here) and appended a SECOND one, the
+        // inline agent row lost `sub:<id>` so its inner rows fell out of the
+        // tree and every later event missed it. That is the "工具渲染顺序还有
+        // 问题" + "complete_step 渲染两次" pair after switching tabs.
+        tb.call_id = jsonutil::get<std::string>(t, "id", "");
+        if (!tb.subagent_id.empty() &&
+            (tb.name == "complete_step" || tb.name == "research_step")) {
+          tb.key = "sub:" + tb.subagent_id;
+        }
         if (t.contains("args") && t["args"].is_object() && !t["args"].empty()) {
           tb.input = cut_display(dump_safe(t["args"], 2), 6000,
                                  "\n… (输入已截断)");
         }
         tb.rev = next_msg_rev_++;
         if (!tb.name.empty()) a->tools.push_back(tb);
+        // emit_steps launched N workers: the snapshot carries their ids, so the
+        // rebuilt log gets the same child rows the live path had.
+        if (tb.name == "emit_steps" && t.contains("subagentIds") &&
+            t["subagentIds"].is_array()) {
+          const Json& ids = t["subagentIds"];
+          for (size_t w = 0; w < ids.size(); ++w) {
+            if (!ids[w].is_object()) continue;
+            std::string wid = jsonutil::get<std::string>(ids[w], "id", "");
+            if (wid.empty()) continue;
+            comp::ToolBlock child;
+            child.name = "step";
+            child.key = "sub:" + wid;
+            child.subagent_id = wid;
+            child.parent_call_id = tb.call_id;
+            child.ok = true;
+            child.rev = next_msg_rev_++;
+            a->tools.push_back(child);
+          }
+        }
       }
       a->streaming = running;  // a crashed turn is not still being written
       // The snapshot carries the same per-entry anchors a stored turn does, so
@@ -6495,10 +6527,24 @@ void UiApp::apply_session_event(const std::string& sid, const std::string& event
         // The call row is already there: it BECOMES the agent row. Its key is
         // what the inner tool rows name as their parent, and what stream.delta
         // looks up, so the inline work lands under the call that started it.
-        if (!exists && inline_kind && !parent_call.empty()) {
-          for (size_t k = 0; k < msg.tools.size(); ++k) {
+        //
+        // MATCHED BY CALL ID FIRST, THEN BY TOOL NAME. `parentCallId` is only
+        // present when the loop knew the call id, and a `complete_step` whose
+        // tool.start arrived without one (a provider that omits ids, a replayed
+        // call) fell through to the branch below and APPENDED A SECOND ROW with
+        // the same name - which is the "complete_step 渲染两次" the user kept
+        // seeing. The inline kinds own exactly one row per call, so adopting the
+        // newest running row of the same tool is the correct fallback.
+        if (!exists && inline_kind) {
+          const std::string want = subagent_kind_label(kind);
+          for (size_t k = msg.tools.size(); k-- > 0;) {
             comp::ToolBlock& tb = msg.tools[k];
-            if (tb.call_id != parent_call) continue;
+            if (!parent_call.empty()) {
+              if (tb.call_id != parent_call) continue;
+            } else if (!(tb.running && tb.name == want &&
+                         tb.subagent_id.empty())) {
+              continue;
+            }
             tb.key = "sub:" + id;
             tb.subagent_id = id;
             tb.running = true;
@@ -14976,6 +15022,39 @@ VNodePtr UiApp::build_settings() {
       H wheel = el("div", "color-wheel");
       wheel.key("color-wheel");
       wheel.attr("data-href", "wheel#xy");
+      // THE PRESETS ARE A RING, NOT A ROW OF DOTS. Each preset owns one SECTOR of
+      // the outer band, painted with its own --accent-* literal, so the band is a
+      // continuous hue ring around the disc ("连成环，而不是几个圆排成环").
+      struct Preset {
+        const char* id;
+        const char* var;
+        const char* tip;
+      };
+      static const Preset kPresets[] = {
+          // ORDERED BY HUE so the ring reads as a hue ring: each sector sits at
+          // the hue it applies, matching the field inside it. The classic blue
+          // (`default`) is the anchor at ~220 deg and stays.
+          {"red", "--accent-red", "红"},
+          {"orange", "--accent-orange", "橙"},
+          {"amber", "--accent-amber", "琥珀"},
+          {"yellow", "--accent-yellow", "黄"},
+          {"lime", "--accent-lime", "青柠"},
+          {"green", "--accent-green", "绿"},
+          {"forest", "--accent-forest", "森林"},
+          {"teal", "--accent-teal", "青绿"},
+          {"cyan", "--accent-cyan", "青"},
+          {"blue", "--accent-blue", "蓝"},
+          {"default", "--accent-default", "默认"},
+          {"indigo", "--accent-indigo", "靛蓝"},
+          {"violet", "--accent-violet", "紫"},
+          {"plum", "--accent-plum", "梅紫"},
+          {"magenta", "--accent-magenta", "洋红"},
+          {"rose", "--accent-rose", "玫红"},
+          {"sand", "--accent-sand", "沙金"},
+          {"slate", "--accent-slate", "石板"},
+          {"mono", "--accent-mono", "黑白"},
+      };
+      const int n_presets = static_cast<int>(sizeof(kPresets) / sizeof(kPresets[0]));
       wheel.on(EventKind::kClick, [this](const std::string& v) {
         // v is "wheel\t<x>\t<y>" in the wheel's own box, 0..1 for both.
         std::string rest = v;
@@ -14986,19 +15065,28 @@ VNodePtr UiApp::build_settings() {
         if (tab2 == std::string::npos) return;
         double x = std::atof(rest.substr(0, tab2).c_str());
         double y = std::atof(rest.substr(tab2 + 1).c_str());
-        // Angle: 0deg at 3 o'clock, increasing clockwise (matches conic-gradient).
+        // Angle: 0deg at 12 o'clock, increasing clockwise (matches conic-gradient).
         double ang = std::atan2(y - 0.5, x - 0.5) * 180.0 / 3.14159265358979 + 90.0;
         while (ang < 0) ang += 360.0;
         while (ang >= 360.0) ang -= 360.0;
         double r = std::sqrt((x - 0.5) * (x - 0.5) + (y - 0.5) * (y - 0.5)) * 2.0;
-        // ONLY THE INNER DISC PICKS A COLOUR. The wheel's box is a square, so its
-        // corners and the preset ring are outside the disc; treating them as a
-        // hue/lightness position made a click in the empty corner change the
-        // accent ("空白地方居然还能选择颜色"). The disc is inset 26px of 210px.
-        if (r > 0.7524) return;
-        if (r > 1.0) r = 1.0;
-        // Lightness follows the radius: the centre is the dark end, the rim the
-        // pure hue. The accent itself stays readable on both modes.
+        // THE BOX IS A SQUARE: its corners are outside both the disc and the
+        // ring, and a click there must do nothing ("空白地方居然还能选择颜色").
+        if (r > 1.0) return;
+        if (r > 0.7524) {
+          // Outer band = the preset ring, one sector per preset. The sector
+          // under the pointer IS the choice, so the ring is a real control.
+          int idx = static_cast<int>(ang / (360.0 / n_presets));
+          if (idx < 0) idx = 0;
+          if (idx >= n_presets) idx = n_presets - 1;
+          const std::string pid = kPresets[idx].id;
+          update([&](AppState& s) { s.ui_theme = pid; });
+          set_setting("ui.theme", pid);
+          apply_appearance();
+          return;
+        }
+        // Inner disc: radius is LIGHTNESS (dark at the centre, the pure hue at
+        // the rim), angle is the hue.
         int l = static_cast<int>(38.0 + r * 18.0);
         int h = static_cast<int>(ang);
         std::string hex = hsl_to_hex(h, 68, l);
@@ -15006,67 +15094,36 @@ VNodePtr UiApp::build_settings() {
         set_setting("ui.theme", hex);
         apply_appearance();
       });
-      wheel.add(el("div", "color-wheel-ring"));
-      wheel.add(el("div", "color-wheel-inner"));
-      // PRESETS on the outer ring. The ring is a track, and each preset sits on
-      // it at its own angle so the whole wheel reads as one control: the inner
-      // disc is the continuous hue/lightness field, the ring is the named
-      // colours. The colours come from tokens.css (--accent-*), so a preset dot
-      // and the accent it applies are the same literal in both modes.
+      // THE RING IS PAINTED BELOW, from the same table the click handler uses.
       {
-        struct Preset {
-          const char* id;
-          const char* var;
-          const char* tip;
-        };
-        static const Preset kPresets[] = {
-            // ORDERED BY HUE so the ring reads as a hue ring: each dot sits at
-            // the hue it applies, matching the field inside it. The classic blue
-            // (`default`) is the anchor at ~220 deg and stays.
-            {"red", "--accent-red", "红"},
-            {"orange", "--accent-orange", "橙"},
-            {"amber", "--accent-amber", "琥珀"},
-            {"yellow", "--accent-yellow", "黄"},
-            {"lime", "--accent-lime", "青柠"},
-            {"green", "--accent-green", "绿"},
-            {"forest", "--accent-forest", "森林"},
-            {"teal", "--accent-teal", "青绿"},
-            {"cyan", "--accent-cyan", "青"},
-            {"blue", "--accent-blue", "蓝"},
-            {"default", "--accent-default", "默认"},
-            {"indigo", "--accent-indigo", "靛蓝"},
-            {"violet", "--accent-violet", "紫"},
-            {"plum", "--accent-plum", "梅紫"},
-            {"magenta", "--accent-magenta", "洋红"},
-            {"rose", "--accent-rose", "玫红"},
-            {"sand", "--accent-sand", "沙金"},
-            {"slate", "--accent-slate", "石板"},
-            {"mono", "--accent-mono", "黑白"},
-        };
-        const int n = static_cast<int>(sizeof(kPresets) / sizeof(kPresets[0]));
-        for (int i = 0; i < n; ++i) {
-          // Start at 12 o'clock and go clockwise, matching the hue field.
-          // 44% of the box = the middle of the ring band (the ring spans 37%..50%).
-          double deg = -90.0 + 360.0 * static_cast<double>(i) / n;
-          double rad = deg * 3.14159265358979 / 180.0;
-          char style[160];
-          std::snprintf(style, sizeof(style),
-                        "left:%.2f%%;top:%.2f%%;background:var(%s);",
-                        50.0 + std::cos(rad) * 44.0,
-                        50.0 + std::sin(rad) * 44.0, kPresets[i].var);
-          std::string pid = kPresets[i].id;
-          bool on = (st_.ui_theme == pid);
-          H dot = el("div", on ? "color-preset active" : "color-preset");
-          dot.key("color-preset:" + pid);
-          dot.attr("style", style);
-          dot.attr("title", tr(kPresets[i].tip));
-          dot.on(EventKind::kClick, [this, pid](const std::string&) {
-            update([&](AppState& s) { s.ui_theme = pid; });
-            set_setting("ui.theme", pid);
-            apply_appearance();
-          });
-          wheel.add(dot);
+        std::string grad = "conic-gradient(from 0deg";
+        for (int i = 0; i < n_presets; ++i) {
+          char seg[96];
+          std::snprintf(seg, sizeof(seg), ",var(%s) %.3fdeg %.3fdeg",
+                        kPresets[i].var,
+                        360.0 * i / n_presets,
+                        360.0 * (i + 1) / n_presets);
+          grad += seg;
         }
+        grad += ")";
+        H ring = el("div", "color-wheel-ring");
+        ring.key("color-wheel-ring");
+        ring.attr("style", "background:" + grad + ";");
+        ring.attr("title", tr("预设颜色"));
+        wheel.add(ring);
+      }
+      wheel.add(el("div", "color-wheel-inner"));
+      // Mark the preset in force: one dot in the middle of ITS sector.
+      for (int i = 0; i < n_presets; ++i) {
+        if (st_.ui_theme != kPresets[i].id) continue;
+        double deg = -90.0 + 360.0 * (i + 0.5) / n_presets;
+        double rad = deg * 3.14159265358979 / 180.0;
+        char style[64];
+        std::snprintf(style, sizeof(style), "left:%.2f%%;top:%.2f%%;",
+                      50.0 + std::cos(rad) * 44.0,
+                      50.0 + std::sin(rad) * 44.0);
+        wheel.add(el("div", "color-preset active").attr("style", style));
+        break;
       }
       // Mark the accent that is in force now. A hex value is placed by its hue
       // (the angle) and its lightness (the radius); a named palette has no
