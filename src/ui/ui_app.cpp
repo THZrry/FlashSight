@@ -15143,22 +15143,25 @@ VNodePtr UiApp::build_settings() {
       // handler computes its angle from (atan2 + 90). Starting at 0deg put every
       // preset half a sector off its own colour, so the sector under the pointer
       // was never the one you picked.
+      // CSS conic-gradient 的 0deg 就在 12 点、顺时针递增，和点击处理器算出的
+      // ang（atan2 + 90）是同一个原点。这里写 from -90deg 会整体转 90 度，
+      // 于是每个预设扇区都不是它自己那个颜色（“颜色和实际选择不符”）。
       {
-        // A GAP between sectors: a bare conic-gradient has no edge, so the
-        // presets read as one continuous blur. A 1.5deg transparent slice
-        // between neighbours draws each sector's outline.
+        // 预设之间画一条真实的描边：扇区两端各留 1.5deg 用 --border-strong
+        // 填上，就是一条分界线（透明间隙只能看到页面底色，不是描边）。
         const double gap = 1.5;
-        std::string grad = "conic-gradient(from -90deg";
+        std::string grad = "conic-gradient(from 0deg";
         for (int i = 0; i < n_presets; ++i) {
-          char seg[128];
+          char seg[160];
           double a = 360.0 * i / n_presets;
           double b = 360.0 * (i + 1) / n_presets;
-          std::snprintf(seg, sizeof(seg), ",var(%s) %.3fdeg %.3fdeg,transparent %.3fdeg %.3fdeg",
-                        kPresets[i].var, a + gap / 2, b - gap / 2, b - gap / 2,
-                        b + gap / 2);
+          std::snprintf(seg, sizeof(seg),
+                        ",var(--border-strong) %.3fdeg %.3fdeg,"
+                        "var(%s) %.3fdeg %.3fdeg",
+                        a, a + gap, kPresets[i].var, a + gap, b);
           grad += seg;
         }
-        grad += ")";
+        grad += ",var(--border-strong) 358.500deg 360deg)";
         H ring = el("div", "color-wheel-ring");
         ring.key("color-wheel-ring");
         ring.attr("style", "background:" + grad + ";");
@@ -15174,7 +15177,7 @@ VNodePtr UiApp::build_settings() {
         double b = 360.0 * (i + 1) / n_presets;
         char style[256];
         std::snprintf(style, sizeof(style),
-                      "background:conic-gradient(from -90deg,transparent %.3fdeg,"
+                      "background:conic-gradient(from 0deg,transparent %.3fdeg,"
                       "var(--accent) %.3fdeg %.3fdeg,transparent %.3fdeg);",
                       a, a, b, b);
         H mark = el("div", "color-preset-ring");

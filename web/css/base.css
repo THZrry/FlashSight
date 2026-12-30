@@ -3286,12 +3286,14 @@ table.stat-table th { background: var(--panel); color: var(--text-dim); font-wei
 .about-page .about-tp { font-size: 13.5px; }
 .about-page .about-tp th { padding: 9px 14px 9px 0; }
 .about-page .about-tp td { padding: 8px 14px 8px 0; }
-/* ---- 外观：风格列表（可滚动，最多显示 4 项）---- */
+/* ---- 外观：风格列表 ----
+   NO inner scroll and no max-height: three rows fit on their own, and a nested
+   scroll box inside a page that already scrolls hid the list entirely whenever
+   the window was not maximised (the box collapsed to zero height in the short
+   body). The page scroll is the only scroll. */
 .style-list {
   display: flex; flex-direction: column;
   gap: 8px;
-  max-height: 268px;
-  overflow-y: auto;
   margin-bottom: 14px;
   padding-right: 4px;
 }
