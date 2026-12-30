@@ -752,6 +752,8 @@ struct AppState : SessionView {
   std::string pv_new_header_v;
   bool pv_send_session = false;  // legacy: 兼容旧配置（新配置走 {{SESSION}} 头）
   std::string pv_body_text;      // 请求体覆盖（JSON 文本草稿）
+  // 余额查询接口（"" = 自动按 endpoint 猜；否则是 balance_api_options() 里的 id）
+  std::string pv_balance_api;
   bool pv_advanced = false;                   // "高级" section expanded
   std::vector<std::string> provider_models;   // listModels result
   std::string provider_models_level;          // "api" | "preset"

@@ -128,6 +128,7 @@ Json ProviderConn::to_json() const {
   if (body_override.is_object() && !body_override.empty()) {
     j["bodyOverride"] = body_override;
   }
+  if (!balance_api.empty()) j["balanceApi"] = balance_api;
   return j;
 }
 
@@ -156,6 +157,7 @@ ProviderConn ProviderConn::from_json(const Json& j) {
   if (j.contains("bodyOverride") && j["bodyOverride"].is_object()) {
     p.body_override = j["bodyOverride"];
   }
+  p.balance_api = jsonutil::get<std::string>(j, "balanceApi", "");
   return p;
 }
 

@@ -95,6 +95,10 @@ struct ProviderConn {
   // 请求体覆盖（JSON 对象）：与默认构造出来的 body 做**浅合并**，让用户能加
   // 供应商特有的字段（如某些网关要求的 extra_body）。留空 = 不改。
   Json body_override = Json::object();
+  // 余额查询接口："" = 自动（按 endpoint 猜，内置各家的格式）；否则是
+  // balance_probe.cpp 里的一种兼容格式 id（"user-balance" / "newapi-token" /
+  // "openai-usage" …）。用户的网关可能有自己的余额接口，不能只靠猜。
+  std::string balance_api;
 
   // 套餐（quota）字段：三态（钱/额度/unknown），用量页成本表依赖（provider.md §1）
   bool has_quota = false;

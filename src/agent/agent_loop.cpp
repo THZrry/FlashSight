@@ -350,9 +350,13 @@ bool AgentLoop::apply_steering(Json* messages) {
   std::vector<int> ids;
   std::string combined = drain_pending_guidance(&ids);
   if (combined.empty()) return false;
-  // Guidance is the user's own words: it goes into history PLAIN (no runtime
-  // block). The block is attached to the request only, see call_model_once.
-  messages->push_back(Json{{"role", "user"}, {"content", combined}});
+  // Guidance is the user's own words, but it arrives MID-TURN, so a bare user
+  // message reads as if it were the question that started this round - the model
+  // then answered "the guidance" as a new request and lost the thread. The
+  // prefix marks it as an interjection on the SAME task. It goes into the
+  // message only; the UI's guidance block still shows the user's own text.
+  messages->push_back(Json{{"role", "user"},
+                           {"content", std::string("User Guidance: ") + combined}});
   size_t after =
       executed_calls_.is_array() ? static_cast<size_t>(executed_calls_.size()) : 0;
   applied_steering_.push_back(combined);
@@ -2552,10 +2556,11 @@ FsResult AgentLoop::continue_task(const std::string& guidance,
   if (!guidance.empty()) {
     // Guidance (the user's own words) becomes the next user message; an EMPTY
     // guidance continues the SAME task without putting an empty question in
-    // front of the model.
+    // front of the model. Prefixed like the mid-turn case: a bare user message
+    // here reads as a brand-new question and the model restarts the task.
     Json g = Json::object();
     g["role"] = "user";
-    g["content"] = guidance;
+    g["content"] = std::string("User Guidance: ") + guidance;
     msgs.push_back(g);
     last_user_text_ = guidance;
   }

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "common/fs_net.hpp"
 #include "provider/provider_types.hpp"
@@ -33,5 +34,16 @@ struct BalanceProbe {
 // Query one provider. Never throws; a network/parse/HTTP error becomes
 // status="failed" with the reason in `note`.
 BalanceProbe probe_balance(const ProviderConn& conn, const NetClient* net);
+
+// The balance APIs a user can pick in the provider form (id + human label).
+// Empty id = auto-detect from the endpoint (the historical behaviour).
+// Each id is a JSON SHAPE, not a vendor: several gateways speak the same one.
+struct BalanceApiOption {
+  const char* id;
+  const char* label;
+  const char* path;   // path appended to the API root
+  const char* hint;   // one line: which services answer in this shape
+};
+const std::vector<BalanceApiOption>& balance_api_options();
 
 }  // namespace fs

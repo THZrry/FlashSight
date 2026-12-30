@@ -184,12 +184,17 @@ void HistoryBuilder::turn_to_neutral(const Json& turn, Json* out) {
   if (role != "assistant") return;
 
   // Mid-turn user guidance was applied to the next model call of this turn. On
-  // replay it must be a user message again, not vanish from the transcript.
+  // replay it must be a user message again, not vanish from the transcript - and
+  // with the SAME prefix the live path uses, or a replayed turn reads as a new
+  // question and the model loses the thread it was on.
   if (turn.contains("guidance") && turn["guidance"].is_array()) {
     for (auto& g : turn["guidance"]) {
       if (!g.is_string()) continue;
       std::string text = g.get<std::string>();
-      if (!text.empty()) out->push_back(Json{{"role", "user"}, {"content", text}});
+      if (!text.empty()) {
+        out->push_back(Json{{"role", "user"},
+                            {"content", std::string("User Guidance: ") + text}});
+      }
     }
   }
 

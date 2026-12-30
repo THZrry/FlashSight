@@ -13989,6 +13989,40 @@ VNodePtr UiApp::build_settings() {
         st_.pv_key = v;
       }), creating ? "" : "回显为脱敏值；不改动则留空"));
 
+      // 余额查询接口：默认按 endpoint 自动猜（DeepSeek / OpenRouter / Moonshot /
+      // SiliconFlow / OpenAI 旧接口），但大多数网关（new-api / one-api / 自建中转）
+      // 的域名认不出来，以前只能永远“不支持”。这里让用户直接选一个兼容的 JSON
+      // 形状；同一形状被多家用，所以选项写的是接口路径而不是厂商名。
+      {
+        std::vector<std::string> bal_opts;
+        bal_opts.push_back(tr("自动（按 Endpoint 判断）"));
+        bal_opts.push_back(tr("不支持（不查余额）"));
+        bal_opts.push_back("/v1/user/balance（DeepSeek 及其克隆）");
+        bal_opts.push_back("/api/usage/token（new-api / one-api 网关）");
+        bal_opts.push_back("/v1/dashboard/billing/credit_grants（OpenAI 旧接口）");
+        bal_opts.push_back("/v1/user/info（SiliconFlow 及其克隆）");
+        bal_opts.push_back("/v1/users/me/balance（Moonshot）");
+        bal_opts.push_back("/api/v1/credits（OpenRouter）");
+        static const char* bal_ids[] = {"", "none", "user-balance", "newapi-token",
+                                        "credit-grants", "user-info",
+                                        "available-balance", "openrouter-credits"};
+        const int n_bal = static_cast<int>(sizeof(bal_ids) / sizeof(bal_ids[0]));
+        int bal_idx = 0;
+        for (int k = 0; k < n_bal; ++k) {
+          if (st_.pv_balance_api == bal_ids[k]) bal_idx = k;
+        }
+        form.add(comp::field(tr("查余额接口"),
+                             comp::select(bal_opts, bal_idx,
+                                          [this](const std::string& v) {
+          int i = std::atoi(v.c_str());
+          static const char* ids[] = {"", "none", "user-balance", "newapi-token",
+                                      "credit-grants", "user-info",
+                                      "available-balance", "openrouter-credits"};
+          int n = static_cast<int>(sizeof(ids) / sizeof(ids[0]));
+          st_.pv_balance_api = ids[i < 0 || i >= n ? 0 : i];
+        })));
+      }
+
       // ---- 高级（折叠）：自定义请求头 + 自定义 body ----
       H adv = el("div", "pv-advanced");
       H ahead = el("div", "pv-adv-head");
@@ -17065,6 +17099,7 @@ void UiApp::select_provider(const std::string& id) {
       s.pv_base_url = jsonutil::get<std::string>(r.data, "baseUrl", "");
       s.pv_key.clear();  // 留空 = 不修改（后端保留原密钥）
       s.pv_send_session = jsonutil::get<bool>(r.data, "sendSession", false);
+      s.pv_balance_api = jsonutil::get<std::string>(r.data, "balanceApi", "");
       s.pv_headers.clear();
       s.pv_new_header_k.clear();
       s.pv_new_header_v.clear();
@@ -17156,6 +17191,7 @@ void UiApp::save_provider() {
   conn["baseUrl"] = st_.pv_base_url;
   conn["enabled"] = true;
   conn["sendSession"] = st_.pv_send_session;
+  if (!st_.pv_balance_api.empty()) conn["balanceApi"] = st_.pv_balance_api;
   if (!st_.pv_key.empty()) conn["apiKey"] = st_.pv_key;  // 空 = 后端保留原值
   Json h = Json::object();
   for (size_t i = 0; i < st_.pv_headers.size(); ++i) {
