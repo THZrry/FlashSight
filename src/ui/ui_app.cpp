@@ -2109,6 +2109,22 @@ comp::ChatMsg UiApp::turn_to_message(const Json& t, int64_t abs_index) {
     return m;
   }
   if (is_system_turn && m.role == "user") m.role = "system";
+  // A WAKE PROMPT IS NOT A USER MESSAGE. `continue_task` stores the notice the
+  // host generated ("SYSTEM: 后台终端 … 已退出…") as an ordinary user turn with
+  // no autoRound, so on reload it rendered as a user bubble - the terminal-exit
+  // notice read as something the user said. A SYSTEM: line is a machine event:
+  // draw it as a divider, with the notice text as its label.
+  if (m.role == "user") {
+    const std::string raw = jsonutil::get<std::string>(t, "promptRaw", "");
+    if (raw.compare(0, 7, "SYSTEM:") == 0) {
+      m.role = "system";
+      m.text = raw.substr(7);
+      while (!m.text.empty() && m.text[0] == ' ') m.text.erase(0, 1);
+      m.started_at = jsonutil::get_int(t, "ts", 0);
+      m.rev = next_msg_rev_++;
+      return m;
+    }
+  }
   // A stored turn uses a different field per role: a user turn keeps the prompt
   // in `promptRaw`, an assistant turn keeps the reply in `streamSummary`. Reading
   // only `text`/`streamSummary` made every reloaded USER message empty - the

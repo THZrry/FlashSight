@@ -355,8 +355,15 @@ bool AgentLoop::apply_steering(Json* messages) {
   // then answered "the guidance" as a new request and lost the thread. The
   // prefix marks it as an interjection on the SAME task. It goes into the
   // message only; the UI's guidance block still shows the user's own text.
+  //
+  // A SYSTEM: line (a wake prompt such as the terminal-exit notice) travels the
+  // same queue and is NOT user guidance: prefixing it made a machine notice read
+  // as something the user said.
+  const bool system_nudge = combined.compare(0, 7, "SYSTEM:") == 0;
   messages->push_back(Json{{"role", "user"},
-                           {"content", std::string("User Guidance: ") + combined}});
+                           {"content", system_nudge
+                                           ? combined
+                                           : (std::string("User Guidance: ") + combined)}});
   size_t after =
       executed_calls_.is_array() ? static_cast<size_t>(executed_calls_.size()) : 0;
   applied_steering_.push_back(combined);
@@ -2556,11 +2563,18 @@ FsResult AgentLoop::continue_task(const std::string& guidance,
   if (!guidance.empty()) {
     // Guidance (the user's own words) becomes the next user message; an EMPTY
     // guidance continues the SAME task without putting an empty question in
-    // front of the model. Prefixed like the mid-turn case: a bare user message
-    // here reads as a brand-new question and the model restarts the task.
+    // front of the model.
+    //
+    // THE PREFIX ONLY APPLIES TO A REAL USER GUIDANCE. A SYSTEM wake prompt
+    // ("SYSTEM: 后台终端 … 已退出…") arrives through the same parameter, and
+    // prefixing it turned a machine notice into "User Guidance: SYSTEM: …" - the
+    // model then read the terminal-close notice as something the USER said.
+    // A SYSTEM: line is its own kind of message and keeps its own wording.
+    const bool system_nudge = guidance.compare(0, 7, "SYSTEM:") == 0;
     Json g = Json::object();
     g["role"] = "user";
-    g["content"] = std::string("User Guidance: ") + guidance;
+    g["content"] = system_nudge ? guidance
+                                : (std::string("User Guidance: ") + guidance);
     msgs.push_back(g);
     last_user_text_ = guidance;
   }

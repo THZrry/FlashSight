@@ -192,8 +192,12 @@ void HistoryBuilder::turn_to_neutral(const Json& turn, Json* out) {
       if (!g.is_string()) continue;
       std::string text = g.get<std::string>();
       if (!text.empty()) {
+        // A SYSTEM: wake prompt keeps its own wording (see apply_steering).
+        const bool system_nudge = text.compare(0, 7, "SYSTEM:") == 0;
         out->push_back(Json{{"role", "user"},
-                            {"content", std::string("User Guidance: ") + text}});
+                            {"content", system_nudge
+                                            ? text
+                                            : (std::string("User Guidance: ") + text)}});
       }
     }
   }
